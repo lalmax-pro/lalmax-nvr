@@ -1,6 +1,7 @@
 package gb28181
 
 import (
+	"context"
 	"fmt"
 	"sync"
 	"sync/atomic"
@@ -11,18 +12,26 @@ import (
 type Streams struct {
 	cleanupMu    sync.Mutex
 	dialogClosed atomic.Bool
-	DeviceID     string
-	ChannelID    string
-	InternalID   string
-	SSRC         string
-	SessionID    string
-	CallID       string
-	FromTag      string
-	ToTag        string
-	RemoteURI    string
-	InviteCSeq   uint32
-	Transport    string
-	StartedAt    time.Time
+	stopStage    atomic.Uint32
+	mediaStopped atomic.Bool
+	// The following dialog fields are protected by cleanupMu.
+	stopDone   chan struct{}
+	localCSeq  uint32
+	byeReplies [2]byeReply
+	stopCancel context.CancelFunc
+
+	DeviceID   string
+	ChannelID  string
+	InternalID string
+	SSRC       string
+	SessionID  string
+	CallID     string
+	FromTag    string
+	ToTag      string
+	RemoteURI  string
+	InviteCSeq uint32
+	Transport  string
+	StartedAt  time.Time
 }
 
 // streamsManager manages active streams.
@@ -69,7 +78,7 @@ func playStreamKey(deviceID, channelID string) string {
 	return "play:" + deviceID + ":" + channelID
 }
 
-func (m *streamsManager) isPlaying(deviceID, channelID string) bool {
+func (m *streamsManager) hasTrackedSession(deviceID, channelID string) bool {
 	// Keep offline-device removal blocked while receiver cleanup is pending.
 	_, ok := m.loadStream(playStreamKey(deviceID, channelID))
 	return ok
@@ -80,7 +89,7 @@ func (m *streamsManager) IsStreamPlaying(streamID string) bool {
 	found := false
 	m.streams.Range(func(_, value any) bool {
 		stream := value.(*Streams)
-		if !stream.dialogClosed.Load() && (StreamID(stream.DeviceID, stream.ChannelID) == streamID || stream.InternalID == streamID) {
+		if stream.isPlaying() && (StreamID(stream.DeviceID, stream.ChannelID) == streamID || stream.InternalID == streamID) {
 			found = true
 			return false
 		}

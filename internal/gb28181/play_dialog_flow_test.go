@@ -1,6 +1,7 @@
 package gb28181
 
 import (
+	"context"
 	"errors"
 	"os"
 	"strings"
@@ -62,7 +63,7 @@ func TestPlayFullDialogLifecycle(t *testing.T) {
 	require.NotEmpty(t, ssrc)
 	require.Equal(t, "udp", engine.lastRTPReq.Protocol)
 	require.Equal(t, "rtp", engine.lastRTPReq.AppName)
-	require.True(t, api.streams.isPlaying("34020000001320000001", "34020000001320000002"))
+	require.True(t, api.streams.hasTrackedSession("34020000001320000001", "34020000001320000002"))
 
 	stream, ok := api.streams.loadStream(playStreamKey("34020000001320000001", "34020000001320000002"))
 	require.True(t, ok)
@@ -94,7 +95,7 @@ func TestPlayFullDialogLifecycle(t *testing.T) {
 	require.Contains(t, infoBodies[3], "Range: npt=now-")
 
 	require.NoError(t, api.StopPlay(&StopPlayInput{DeviceID: stream.DeviceID, ChannelID: stream.ChannelID}))
-	require.False(t, api.streams.isPlaying(stream.DeviceID, stream.ChannelID))
+	require.False(t, api.streams.hasTrackedSession(stream.DeviceID, stream.ChannelID))
 	require.Contains(t, engine.stopped, "sess")
 	require.NoError(t, api.StopPlay(&StopPlayInput{DeviceID: stream.DeviceID, ChannelID: stream.ChannelID}))
 
@@ -102,7 +103,7 @@ func TestPlayFullDialogLifecycle(t *testing.T) {
 	for _, req := range requester.Requests() {
 		if req.Method == sip.BYE {
 			sawBye = true
-			require.Equal(t, stream.InviteCSeq+1, req.CSeq().SeqNo)
+			require.Equal(t, stream.InviteCSeq+5, req.CSeq().SeqNo)
 		}
 	}
 	require.True(t, sawBye, "StopPlay must terminate the SIP dialog")
@@ -190,7 +191,7 @@ func TestPlayInviteRejectedAndSendFailure(t *testing.T) {
 		api.client = client
 		_, err := api.Play(&PlayInput{DeviceID: "34020000001320000001", ChannelID: "34020000001320000002"})
 		require.ErrorContains(t, err, "INVITE rejected: 403")
-		require.False(t, api.streams.isPlaying("34020000001320000001", "34020000001320000002"))
+		require.False(t, api.streams.hasTrackedSession("34020000001320000001", "34020000001320000002"))
 		engine := api.mediaEngine.(*stubMediaEngine)
 		require.Contains(t, engine.stopped, "sess")
 	})
@@ -251,7 +252,7 @@ func TestSendPlayByeStatusHandling(t *testing.T) {
 		SessionID: "sess", Transport: "TCP", RemoteURI: "sip:34020000001320000002@192.0.2.20:5060",
 	}
 
-	require.NoError(t, api.sendPlayBye(stream))
+	require.NoError(t, api.sendPlayBye(context.Background(), stream, 1))
 	byes := 0
 	for _, req := range requester.Requests() {
 		if req.Method == sip.BYE {
@@ -267,18 +268,18 @@ func TestSendPlayByeStatusHandling(t *testing.T) {
 		return []*sip.Response{sip.NewResponseFromRequest(req, 481, "Call/Transaction Does Not Exist", nil)}
 	})
 	api.client = client481
-	require.NoError(t, api.sendPlayBye(stream))
+	require.NoError(t, api.sendPlayBye(context.Background(), stream, 1))
 
 	// A real rejection must be surfaced so the session is retained.
 	client500, _ := newTestSIPClient(t, func(req *sip.Request) []*sip.Response {
 		return []*sip.Response{sip.NewResponseFromRequest(req, 500, "Server Error", nil)}
 	})
 	api.client = client500
-	require.ErrorContains(t, api.sendPlayBye(stream), "SIP BYE rejected")
+	require.ErrorContains(t, api.sendPlayBye(context.Background(), stream, 1), "SIP BYE rejected")
 
 	clientFail, _ := newTestSIPClientFailing(t, errors.New("network down"))
 	api.client = clientFail
-	require.ErrorContains(t, api.sendPlayBye(stream), "SIP BYE")
+	require.ErrorContains(t, api.sendPlayBye(context.Background(), stream, 1), "SIP BYE")
 
 	// An unparsable RemoteURI falls back to the device address.
 	api.client = originalClient
@@ -286,7 +287,7 @@ func TestSendPlayByeStatusHandling(t *testing.T) {
 		DeviceID: "34020000001320000001", ChannelID: "34020000001320000002",
 		CallID: "call-id", FromTag: "from", ToTag: "to", RemoteURI: "::not a uri::",
 	}
-	require.NoError(t, api.sendPlayBye(noRemote))
+	require.NoError(t, api.sendPlayBye(context.Background(), noRemote, 1))
 }
 
 // The fixture exercises the wire parser and the channel-to-platform direction.
@@ -340,15 +341,15 @@ func TestHandlerByeStopsMatchingStream(t *testing.T) {
 	tx := newFakeServerTx()
 	api.handlerBye(deviceByeFixture(t), tx)
 	require.Equal(t, []int{200}, tx.StatusCodes())
-	require.False(t, api.streams.isPlaying(device, channel))
-	require.True(t, api.streams.isPlaying(device, otherChannel))
+	require.False(t, api.streams.hasTrackedSession(device, channel))
+	require.True(t, api.streams.hasTrackedSession(device, otherChannel))
 
 	api.streams.storeStream(key, &Streams{
 		DeviceID: device, ChannelID: channel, SessionID: "sess-new",
 		CallID: "new-call", FromTag: "local-new", ToTag: "remote-new",
 	})
 	require.Equal(t, 481, bye(device, api.cfg.ID, "test-call-id", "remote-a", "local-a"))
-	require.True(t, api.streams.isPlaying(device, channel))
+	require.True(t, api.streams.hasTrackedSession(device, channel))
 	require.Equal(t, []string{"sess-a"}, engine.stopped)
 	require.Equal(t, 200, bye(device, otherChannel, "call-b", "", ""))
 	require.Equal(t, []string{"sess-a", "sess-b"}, engine.stopped)
@@ -380,7 +381,7 @@ func TestConcurrentByeAndStopCloseReceiverOnce(t *testing.T) {
 	}()
 	wg.Wait()
 	require.NoError(t, stopErr)
-	require.False(t, api.streams.isPlaying(device, channel))
+	require.False(t, api.streams.hasTrackedSession(device, channel))
 	require.Equal(t, []string{"sess-a"}, api.mediaEngine.(*stubMediaEngine).stopped)
 }
 
@@ -397,11 +398,11 @@ func TestStopPlayRetriesReceiverCleanupWithoutResendingBye(t *testing.T) {
 	in := &StopPlayInput{DeviceID: device, ChannelID: channel}
 	require.ErrorContains(t, api.StopPlay(in), "receiver unavailable")
 	require.True(t, stream.dialogClosed.Load())
-	require.True(t, api.streams.isPlaying(device, channel), "retain cleanup state")
+	require.True(t, api.streams.hasTrackedSession(device, channel), "retain cleanup state")
 	require.False(t, api.streams.IsStreamPlaying(StreamID(device, channel)))
 	engine.stopRTPErr = nil
 	require.NoError(t, api.StopPlay(in))
-	require.False(t, api.streams.isPlaying(device, channel))
+	require.False(t, api.streams.hasTrackedSession(device, channel))
 	require.Len(t, requester.requests, 1)
 }
 
@@ -418,12 +419,12 @@ func TestIncomingByeRetriesReceiverCleanup(t *testing.T) {
 	tx := newFakeServerTx()
 	api.handlerBye(deviceByeFixture(t), tx)
 	require.Equal(t, []int{200}, tx.StatusCodes())
-	require.True(t, api.streams.isPlaying(device, channel), "keep the receiver available for cleanup retry")
+	require.True(t, api.streams.hasTrackedSession(device, channel), "keep the receiver available for cleanup retry")
 	require.False(t, api.streams.IsStreamPlaying(StreamID(device, channel)))
 
 	engine.stopRTPErr = nil
 	require.NoError(t, api.StopPlay(&StopPlayInput{DeviceID: device, ChannelID: channel}))
-	require.False(t, api.streams.isPlaying(device, channel))
+	require.False(t, api.streams.hasTrackedSession(device, channel))
 	require.Empty(t, requester.requests, "a remotely closed dialog must not send a second BYE")
 }
 

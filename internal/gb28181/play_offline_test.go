@@ -1,6 +1,7 @@
 package gb28181
 
 import (
+	"context"
 	"errors"
 	"testing"
 	"time"
@@ -115,10 +116,10 @@ func TestPlayControlAndStopWithoutSIP(t *testing.T) {
 func TestStopPlayRTPReceiverAndSendPlayByeGuards(t *testing.T) {
 	api := &GB28181API{store: NewDeviceStore(nil, nil), streams: &streamsManager{}}
 	require.NoError(t, api.stopPlayRTPReceiver(&Streams{}))
-	require.ErrorContains(t, api.sendPlayBye(&Streams{DeviceID: "d", ChannelID: "c"}), "missing confirmed SIP dialog")
-	require.ErrorContains(t, api.sendPlayBye(&Streams{
+	require.ErrorContains(t, api.sendPlayBye(context.Background(), &Streams{DeviceID: "d", ChannelID: "c"}, 1), "missing confirmed SIP dialog")
+	require.ErrorContains(t, api.sendPlayBye(context.Background(), &Streams{
 		DeviceID: "missing", ChannelID: "c", CallID: "cid", FromTag: "f", ToTag: "t",
-	}), "device unavailable")
+	}, 1), "device unavailable")
 
 	engine := &stubMediaEngine{stopRTPErr: errors.New("rtp stop failed")}
 	api.mediaEngine = engine

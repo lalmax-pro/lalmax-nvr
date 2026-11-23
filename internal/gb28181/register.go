@@ -1,6 +1,7 @@
 package gb28181
 
 import (
+	"context"
 	"fmt"
 	"log/slog"
 	"strconv"
@@ -24,6 +25,12 @@ type GB28181API struct {
 	mediaEngine      media.Engine
 	hub              *WSHub
 	digestNonces     *coreauth.DigestNonceStore
+	cleanupWorkers   sync.WaitGroup
+	cleanupWorkersMu sync.Mutex
+	cleanupShutdown  bool
+	cleanupCtx       context.Context
+	cleanupCancel    context.CancelFunc
+	cleanupTiming    *playCleanupTiming
 	recoveryAttempts sync.Map // stream key -> last automatic restart attempt
 }
 
@@ -139,6 +146,9 @@ func (g *GB28181API) logout(deviceID string) {
 			ch := value.(*Channel)
 			streamKey := "play:" + deviceID + ":" + ch.ChannelID
 			if stream, loaded := g.streams.loadStream(streamKey); loaded {
+				if stream.stopStage.Load() != stopPlaying {
+					return true // An explicit Stop owns recovery; REGISTER is not BYE confirmation.
+				}
 				if err := g.finishPlay(streamKey, stream); err != nil {
 					slog.Warn("[GB28181][STOP] logout cleanup failed", "device_id", deviceID, "channel_id", ch.ChannelID)
 				}

@@ -66,7 +66,9 @@ func (h *Handler) handleGB28181ListDevices(w http.ResponseWriter, r *http.Reques
 			}
 			for _, device := range devices {
 				for _, channel := range device["channels"].([]map[string]interface{}) {
-					channel["media_active"] = active[channel["stream_id"].(string)]
+					if _, known := channel["media_active"]; !known {
+						channel["media_active"] = active[channel["stream_id"].(string)]
+					}
 				}
 			}
 		}
@@ -129,6 +131,9 @@ func (h *Handler) handleGB28181Play(w http.ResponseWriter, r *http.Request) {
 		ssrc, err = h.gb28181Server.Play(playInput)
 	}
 	if err != nil {
+		if writeGB28181CleanupError(w, err, http.StatusConflict) {
+			return
+		}
 		log.Warn("[GB28181][PLAY]", "phase", "invite", "result", "failed")
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -250,6 +255,18 @@ func (h *Handler) syncGB28181Camera(ctx context.Context, streamID string, archiv
 	return nil
 }
 
+func writeGB28181CleanupError(w http.ResponseWriter, err error, status int) bool {
+	var cleanup *gb28181.CleanupStatus
+	if !errors.As(err, &cleanup) {
+		return false
+	}
+	writeJSON(w, status, struct {
+		Error string `json:"error"`
+		*gb28181.CleanupStatus
+	}{Error: cleanup.Error(), CleanupStatus: cleanup})
+	return true
+}
+
 func (h *Handler) handleGB28181StopPlay(w http.ResponseWriter, r *http.Request) {
 	if h.gb28181Server == nil {
 		writeError(w, http.StatusServiceUnavailable, "GB28181 server not available")
@@ -268,6 +285,9 @@ func (h *Handler) handleGB28181StopPlay(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	if err := h.gb28181Server.StopPlay(&gb28181.StopPlayInput{DeviceID: req.DeviceID, ChannelID: req.ChannelID}); err != nil {
+		if writeGB28181CleanupError(w, err, http.StatusInternalServerError) {
+			return
+		}
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
@@ -355,6 +375,9 @@ func (h *Handler) handleGB28181Playback(w http.ResponseWriter, r *http.Request) 
 		EndTime:    endTime,
 	})
 	if err != nil {
+		if writeGB28181CleanupError(w, err, http.StatusConflict) {
+			return
+		}
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}

@@ -64,7 +64,13 @@ func NewServerChecked(cfg *Config, mediaEngine media.Engine, db storage.GB28181R
 		sipHost = cfg.MediaIP
 	}
 
+	var api *GB28181API
 	ua, err := sipgo.NewUA(
+		sipgo.WithUserAgentTransactionLayerOptions(sip.WithTransactionLayerUnhandledResponseHandler(func(resp *sip.Response) {
+			if api == nil || !api.handleLatePlayByeResponse(resp) {
+				slog.Debug("unhandled SIP response", "sip_status", resp.StatusCode)
+			}
+		})),
 		sipgo.WithUserAgent("lalmax-nvr"),
 		sipgo.WithUserAgentHostname(sipHost),
 	)
@@ -98,7 +104,7 @@ func NewServerChecked(cfg *Config, mediaEngine media.Engine, db storage.GB28181R
 		hub:    hub,
 	}
 
-	api := NewGB28181API(cfg, store, client, mediaEngine)
+	api = NewGB28181API(cfg, store, client, mediaEngine)
 	api.svr = s
 	s.gb = api
 
@@ -619,20 +625,27 @@ func (s *Server) handlerAck(req *sip.Request, tx sip.ServerTransaction) {
 // ListDevices returns all registered devices with their channels.
 func (s *Server) ListDevices() []map[string]interface{} {
 	var result []map[string]interface{}
+	streams := globalStreams
+	if s.gb != nil {
+		streams = s.gb.streams
+	}
 	s.store.RangeDevices(func(deviceID string, dev *Device) bool {
 		channels := make([]map[string]interface{}, 0)
 		dev.Channels.Range(func(k, v any) bool {
 			ch := v.(*Channel)
 			streamID := StreamID(deviceID, ch.ChannelID)
-			session, found := globalStreams.loadStream(playStreamKey(deviceID, ch.ChannelID))
-			playing := found && !session.dialogClosed.Load()
+			session, found := streams.loadStream(playStreamKey(deviceID, ch.ChannelID))
+			state := &CleanupStatus{State: "stopped", MediaStopped: true}
+			if found {
+				state = session.Lifecycle()
+			}
 			if found && session.InternalID != "" {
 				streamID = session.InternalID
 			}
 			chInfo := map[string]interface{}{
 				"channel_id": ch.ChannelID,
 				"name":       ch.Name,
-				"is_playing": playing,
+				"is_playing": state.State == "playing" && !state.DialogClosed,
 				"stream_id":  streamID,
 
 				// 2016标准字段
@@ -646,6 +659,12 @@ func (s *Server) ListDevices() []map[string]interface{} {
 				// 2022标准新增字段
 				"stream_number_list": ch.StreamNumberList,
 				"encode_type":        ch.EncodeType,
+			}
+			chInfo["stop_state"] = state.State
+			chInfo["dialog_closed"] = state.DialogClosed
+			chInfo["cleanup_pending"] = state.Retryable
+			if found && state.MediaStopped {
+				chInfo["media_active"] = false
 			}
 			channels = append(channels, chInfo)
 			return true
@@ -689,6 +708,9 @@ func (s *Server) Stop() {
 	slog.Info("[SIP] stopping GB28181 server")
 	if s.cancel != nil {
 		s.cancel()
+	}
+	if s.gb != nil {
+		s.gb.stopCleanupWorkers()
 	}
 	if s.hub != nil { s.hub.Stop() }
 	if s.udpListener != nil { _ = s.udpListener.Close() }

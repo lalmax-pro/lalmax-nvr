@@ -180,7 +180,7 @@ func TestHandlerRegisterLogoutStopsChannelStreams(t *testing.T) {
 
 	logout := registerRequest(deviceID, "0")
 	require.Equal(t, []int{200}, answerDigestChallenge(t, api, logout, "secret").StatusCodes())
-	require.False(t, api.streams.isPlaying(deviceID, channelID))
+	require.False(t, api.streams.hasTrackedSession(deviceID, channelID))
 }
 
 func TestHandlerMessageDispatch(t *testing.T) {

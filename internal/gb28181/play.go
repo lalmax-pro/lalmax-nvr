@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/emiago/sipgo"
 	"github.com/emiago/sipgo/sip"
 	"github.com/lalmax-pro/lalmax-nvr/internal/media"
 )
@@ -101,9 +102,7 @@ func (g *GB28181API) handlerBye(req *sip.Request, tx sip.ServerTransaction) {
 		if !matchesIncomingBye(req, stream, g.cfg.ID) {
 			return true
 		}
-		log := slog.With("device_id", stream.DeviceID, "channel_id", stream.ChannelID,
-			"call_id", stream.CallID, "from_tag", stream.ToTag, "to_tag", stream.FromTag,
-			"session_id", stream.SessionID, "matched_stream_key", key)
+		log := stream.cleanupLog()
 		status, reason = 200, "OK"
 		if err := g.finishPlay(key.(string), stream); err != nil {
 			log.Warn("[GB28181][BYE] RTP cleanup failed", "result", "matched")
@@ -118,22 +117,6 @@ func (g *GB28181API) handlerBye(req *sip.Request, tx sip.ServerTransaction) {
 	if err := tx.Respond(sip.NewResponseFromRequest(req, status, reason, nil)); err != nil {
 		slog.Warn("[GB28181][BYE] response failed", "sip_status", status)
 	}
-}
-
-// Serialize receiver cleanup and never delete a replacement dialog.
-func (g *GB28181API) finishPlay(key string, stream *Streams) error {
-	stream.cleanupMu.Lock()
-	defer stream.cleanupMu.Unlock()
-	current, ok := g.streams.loadStream(key)
-	if !ok || current != stream {
-		return nil
-	}
-	stream.dialogClosed.Store(true)
-	if err := g.stopPlayRTPReceiver(stream); err != nil {
-		return err
-	}
-	g.streams.streams.CompareAndDelete(key, stream)
-	return nil
 }
 
 // Play explicitly starts or restarts a GB28181 stream.
@@ -168,7 +151,17 @@ func (g *GB28181API) play(in *PlayInput, reuseExisting bool) (string, error) {
 		in.InternalID = StreamID(in.DeviceID, in.ChannelID)
 	}
 	existing, hasExisting := g.streams.loadStream(key)
-	if hasExisting && reuseExisting && !existing.dialogClosed.Load() &&
+	if hasExisting && existing.stopStage.Load() != stopPlaying {
+		if current, present := g.streams.loadStream(key); !present || current != existing {
+			hasExisting = false
+		} else {
+			state := existing.Lifecycle()
+			log.Info("[GB28181][PLAY]", "phase", "cleanup_conflict", "old_generation", existing.generation(),
+				"blocked_by_cleanup_pending", true, "stop_state", state.State, "result", "blocked")
+			return "", state
+		}
+	}
+	if hasExisting && reuseExisting && existing.isPlaying() &&
 		(existing.InternalID == "" || existing.InternalID == in.InternalID) {
 		if g.mediaEngine == nil {
 			return "", fmt.Errorf("media engine unavailable")
@@ -278,7 +271,7 @@ func (g *GB28181API) play(in *PlayInput, reuseExisting bool) (string, error) {
 	}
 	g.streams.storeStream(key, stream)
 
-	log.Info("[GB28181][PLAY]", "phase", "invite", "result", "ok", "stream_id", in.InternalID, "call_id", stream.CallID, "session_id", stream.SessionID)
+	stream.cleanupLog().Info("[GB28181][PLAY]", "phase", "invite", "result", "ok", "stream_id", in.InternalID, "new_generation", stream.generation())
 	return inviteResult.SSRC, nil
 }
 
@@ -480,9 +473,12 @@ func (g *GB28181API) sendSIPInfo(stream *Streams, body string, contentType strin
 		req.To().Params.Add("tag", stream.ToTag)
 	}
 
-	// Set CSeq
-	cseq := sip.CSeqHeader{SeqNo: uint32(time.Now().Unix() % 100000000), MethodName: sip.INFO}
-	req.AppendHeader(&cseq)
+	stream.cleanupMu.Lock()
+	defer stream.cleanupMu.Unlock()
+	if !stream.isPlaying() {
+		return stream.Lifecycle()
+	}
+	req.AppendHeader(&sip.CSeqHeader{SeqNo: stream.nextLocalCSeq(), MethodName: sip.INFO})
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -523,24 +519,6 @@ func (g *GB28181API) StopPlay(in *StopPlayInput) error {
 	return g.stopPlay(key, stream)
 }
 
-func (g *GB28181API) stopPlay(key string, stream *Streams) error {
-	log := slog.With("device_id", stream.DeviceID, "channel_id", stream.ChannelID,
-		"stream_id", StreamID(stream.DeviceID, stream.ChannelID), "call_id", stream.CallID)
-	if !stream.dialogClosed.Load() {
-		log.Info("[GB28181][STOP]", "phase", "send_bye")
-		if err := g.sendPlayBye(stream); err != nil && !stream.dialogClosed.Load() {
-			log.Warn("[GB28181][STOP]", "phase", "bye_response", "result", "failed")
-			return err
-		}
-	}
-	if err := g.finishPlay(key, stream); err != nil {
-		log.Warn("[GB28181][STOP]", "phase", "stop_rtp", "result", "failed")
-		return err
-	}
-	log.Info("[GB28181][STOP]", "phase", "delete_session", "result", "ok")
-	return nil
-}
-
 // stopPlayRTPReceiver is idempotent: an RTP receiver may have timed out
 // before its SIP dialog is closed. Only the exact lalmax 1003 condition is
 // accepted as "already gone"; transport failures and other errors must block
@@ -564,32 +542,77 @@ func byeConfirmsRemoteDialogGone(status int) bool {
 	return status >= 200 && status < 300 || status == 481
 }
 
-func (g *GB28181API) sendPlayBye(stream *Streams) error {
-	if stream.CallID == "" || stream.FromTag == "" || stream.ToTag == "" { return fmt.Errorf("missing confirmed SIP dialog for %s:%s", stream.DeviceID, stream.ChannelID) }
+// nextLocalCSeq is called with cleanupMu held.
+func (s *Streams) nextLocalCSeq() uint32 {
+	if s.localCSeq == 0 {
+		s.localCSeq = s.InviteCSeq
+	}
+	s.localCSeq++
+	return s.localCSeq
+}
+
+func (g *GB28181API) sendPlayBye(ctx context.Context, stream *Streams, attempt int) error {
+	if stream.CallID == "" || stream.FromTag == "" || stream.ToTag == "" {
+		return fmt.Errorf("missing confirmed SIP dialog for %s:%s", stream.DeviceID, stream.ChannelID)
+	}
 	dev, ok := g.store.Load(stream.DeviceID)
-	if !ok { return fmt.Errorf("device unavailable for BYE: %s", stream.DeviceID) }
-	recipient := sip.Uri{Scheme: "sip", User: stream.ChannelID, Host: getHost(dev.Address), Port: getPort(dev.Address)}
-	if stream.RemoteURI != "" { var uri sip.Uri; if err := sip.ParseUri(stream.RemoteURI, &uri); err == nil { recipient = uri } }
+	if !ok {
+		return fmt.Errorf("device unavailable for BYE: %s", stream.DeviceID)
+	}
+	dev.registerWithKeepaliveMutex.Lock()
+	address, deviceTransport := dev.Address, dev.Transport
+	dev.registerWithKeepaliveMutex.Unlock()
+	recipient := sip.Uri{Scheme: "sip", User: stream.ChannelID, Host: getHost(address), Port: getPort(address)}
+	if stream.RemoteURI != "" {
+		var uri sip.Uri
+		if err := sip.ParseUri(stream.RemoteURI, &uri); err == nil {
+			recipient = uri
+		}
+	}
 	req := sip.NewRequest(sip.BYE, recipient)
 	transport := stream.Transport
-	if transport == "" { transport = strings.ToUpper(dev.Transport) }
-	if transport == "TCP" || transport == "UDP" { req.SetTransport(transport) }
+	if transport == "" {
+		transport = strings.ToUpper(deviceTransport)
+	}
+	if transport == "TCP" || transport == "UDP" {
+		req.SetTransport(transport)
+	}
 	req.AppendHeader(&sip.FromHeader{Address: sip.Uri{Scheme: "sip", User: g.cfg.ID, Host: g.cfg.Host}, Params: sip.HeaderParams(sip.NewParams())})
 	req.From().Params.Add("tag", stream.FromTag)
-	req.AppendHeader(&sip.ToHeader{Address: sip.Uri{Scheme: "sip", User: stream.ChannelID, Host: getHost(dev.Address)}, Params: sip.HeaderParams(sip.NewParams())})
+	req.AppendHeader(&sip.ToHeader{Address: sip.Uri{Scheme: "sip", User: stream.ChannelID, Host: getHost(address)}, Params: sip.HeaderParams(sip.NewParams())})
 	req.To().Params.Add("tag", stream.ToTag)
 	callID := sip.CallIDHeader(stream.CallID)
 	req.AppendHeader(&callID)
-	req.AppendHeader(&sip.CSeqHeader{SeqNo: stream.InviteCSeq + 1, MethodName: sip.BYE})
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	resp, err := g.client.Do(ctx, req)
-	if err != nil { return fmt.Errorf("SIP BYE %s: %w", stream.CallID, err) }
-	if !byeConfirmsRemoteDialogGone(resp.StatusCode) { return fmt.Errorf("SIP BYE rejected %s: %d %s", stream.CallID, resp.StatusCode, resp.Reason) }
-	if resp.StatusCode == 481 {
-		slog.Info("[SIP] BYE remote dialog already absent, proceeding with local cleanup", "call_id", stream.CallID)
+	if g.client == nil {
+		return fmt.Errorf("SIP BYE client unavailable")
 	}
-	slog.Info("[SIP] BYE acknowledged", "call_id", stream.CallID, "device_id", stream.DeviceID, "channel_id", stream.ChannelID, "sip_status", resp.StatusCode)
+	req.SetBody(nil)
+	stream.cleanupMu.Lock()
+	if stream.dialogClosed.Load() || ctx.Err() != nil {
+		stream.cleanupMu.Unlock()
+		return context.Canceled
+	}
+	req.AppendHeader(&sip.CSeqHeader{SeqNo: stream.nextLocalCSeq(), MethodName: sip.BYE})
+	if err := sipgo.ClientRequestBuild(g.client, req); err != nil {
+		stream.cleanupMu.Unlock()
+		return err
+	}
+	reply := byeReplyKey(req)
+	stream.byeReplies[attempt-1] = reply
+	stream.cleanupMu.Unlock()
+
+	stream.cleanupLog().Info("[GB28181][STOP]", "phase", "bye_send", "attempt", attempt, "cseq", reply.cseq)
+	resp, err := g.client.Do(ctx, req)
+	if err != nil {
+		return fmt.Errorf("SIP BYE: %w", err)
+	}
+	if resp == nil || reply.branch == "" || reply != byeReplyKey(resp) {
+		return fmt.Errorf("SIP BYE response does not match dialog")
+	}
+	if !byeConfirmsRemoteDialogGone(resp.StatusCode) {
+		return fmt.Errorf("SIP BYE rejected: %d", resp.StatusCode)
+	}
+	stream.cleanupLog().Info("[GB28181][STOP]", "phase", "bye_confirmed", "attempt", attempt, "sip_status", resp.StatusCode)
 	return nil
 }
 

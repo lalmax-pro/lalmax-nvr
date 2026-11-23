@@ -3,7 +3,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import Devices from '../routes/Devices.svelte';
 import {
   listCameras, listGB28181Devices, playGB28181Stream, startCamera, stopCamera, stopGB28181Stream,
-  type Camera,
+  type Camera, type GB28181Channel,
 } from '$lib/api';
 import { t } from '$lib/i18n';
 
@@ -23,16 +23,18 @@ vi.mock('$lib/api', async (importOriginal) => ({
 }));
 
 let playing: boolean;
+let stopState: GB28181Channel['stop_state'];
 const camera = { id: 'device:channel', name: 'Channel camera', protocol: 'gb28181', enabled: true };
 
 beforeEach(() => {
   playing = true;
+  stopState = undefined;
   vi.clearAllMocks();
   vi.mocked(listCameras).mockResolvedValue([]);
   vi.mocked(listGB28181Devices).mockImplementation(async () => ({
     devices: [{
       device_id: 'device', is_online: true, address: 'local',
-      channels: [{ channel_id: 'channel', is_playing: playing, media_active: playing }],
+      channels: [{ channel_id: 'channel', is_playing: playing, media_active: playing, stop_state: stopState }],
     }],
   }));
   vi.mocked(stopGB28181Stream).mockImplementation(async () => {
@@ -95,4 +97,21 @@ it('shows the recorder independently and uses only Camera APIs to restart it', a
   expect(stopCamera).toHaveBeenCalledWith(camera.id);
   expect(playGB28181Stream).not.toHaveBeenCalled();
   expect(stopGB28181Stream).not.toHaveBeenCalled();
+});
+
+it('shows pending SIP cleanup after Stop and blocks play without changing recorder controls', async () => {
+  vi.mocked(stopGB28181Stream).mockImplementationOnce(async () => {
+    playing = false;
+    stopState = 'cleanup_pending';
+    throw new Error('gb28181_cleanup_pending');
+  });
+  vi.mocked(listCameras).mockResolvedValue([{ ...camera, status: 'recording' } as Camera]);
+  const view = render(Devices, { initialTab: 'gb28181' });
+  await fireEvent.click(await view.findByTitle('停止推流'));
+  expect(await view.findByText('会话清理待完成')).toBeTruthy();
+  expect(view.getByText('未检测到媒体')).toBeTruthy();
+  expect(view.getByText('录像中')).toBeTruthy();
+  expect((view.getByTitle('开始推流') as HTMLButtonElement).disabled).toBe(true);
+  expect((view.getByTitle('重启推流') as HTMLButtonElement).disabled).toBe(true);
+  expect(playGB28181Stream).not.toHaveBeenCalled();
 });

@@ -2096,8 +2096,21 @@ func TestIssue74GB28181StopPlayFailure(t *testing.T) {
 	body := fmt.Sprintf(`{"device_id":%q,"channel_id":%q}`, deviceID, channelID)
 
 	gb74Status(t, gb74Call(h.handleGB28181Play, "POST", "/play", body, nil), http.StatusOK)
-	// The device rejects the BYE, so the session is retained and the request fails.
-	gb74Status(t, gb74Call(h.handleGB28181StopPlay, "POST", "/stop", body, nil), http.StatusInternalServerError)
+	// The device rejects the BYE; retain only dialog recovery and report it.
+	res := gb74Call(h.handleGB28181StopPlay, "POST", "/stop", body, nil)
+	gb74Status(t, res, http.StatusInternalServerError)
+	var pending struct {
+		Error string `json:"error"`
+		gb28181.CleanupStatus
+	}
+	if err := json.Unmarshal(res.Body.Bytes(), &pending); err != nil {
+		t.Fatal(err)
+	}
+	if pending.Error != "gb28181_cleanup_pending" || pending.State != "cleanup_pending" ||
+		!pending.MediaStopped || pending.DialogClosed || !pending.Retryable {
+		t.Fatalf("unexpected Stop result: %+v", pending)
+	}
+	gb74Status(t, gb74Call(h.handleGB28181Play, "POST", "/play", body, nil), http.StatusConflict)
 }
 
 func TestIssue74GB28181CameraRegistrationFailure(t *testing.T) {

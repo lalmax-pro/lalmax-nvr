@@ -1,7 +1,8 @@
 <script lang="ts">
+  import { gb28181CleanupLabel, gb28181ControlError } from '$lib/api/gb28181';
   import { onMount } from 'svelte';
   import { 
-    listGB28181Devices, playGB28181Stream, stopGB28181Stream, deleteGB28181Device, 
+    listGB28181Devices, playGB28181Stream, stopGB28181Stream, deleteGB28181Device,
     listStreams, listCameras, deleteCamera, permanentlyDeleteCamera,
     startCamera, stopCamera, updateCamera, pauseRecording, resumeRecording,
     xiaomiDevices, getXiaomiSDRecordings, getXiaomiSDRecordingPlaybackUrl,
@@ -460,7 +461,7 @@
       }
       showToast(action === 'restart' ? '重启推流成功' : action === 'play' ? '点播会话已建立' : '点播会话已停止', 'success');
     } catch (e) {
-      showToast(e instanceof Error ? e.message : '国标点播操作失败', 'error');
+      showToast(gb28181ControlError(e), 'error');
     } finally {
       await loadGB28181Devices(true);
       pendingGBStreams = new Set([...pendingGBStreams].filter(id => id !== key));
@@ -1658,6 +1659,7 @@
                         {@const streamKey = `${device.device_id}:${channel.channel_id}`}
                         {@const channelCamera = getGB28181ChannelCamera(device, channel.channel_id)}
                         {@const isChannelPlaying = channel.is_playing === true}
+                        {@const cleanupLabel = gb28181CleanupLabel(channel.stop_state)}
                         {@const isChannelPaused = channelCamera && (channelCamera.recording_paused || pausedCameras.has(channelCamera.id))}
                         
                         <div class="bg-white dark:bg-gray-800 rounded-lg border th-border overflow-hidden">
@@ -1666,8 +1668,8 @@
                             <div class="flex items-center gap-2">
                               <Video class="w-4 h-4 th-text-tertiary" />
                               <span class="text-sm font-medium th-text-primary">{channel.name || channel.channel_id}</span>
-                              <span class="px-1.5 py-0.5 text-xs rounded {isChannelPlaying ? 'bg-green-100 text-green-800' : 'bg-gray-100 text-gray-600'}">
-                                {isChannelPlaying ? '点播会话已建立' : '未点播'}
+                              <span class="px-1.5 py-0.5 text-xs rounded {cleanupLabel ? 'bg-amber-100 text-amber-800' : isChannelPlaying ? 'bg-green-100 text-green-800' : 'bg-gray-100 text-gray-600'}">
+                                {cleanupLabel || (isChannelPlaying ? '点播会话已建立' : '未点播')}
                               </span>
                               <span class="px-1.5 py-0.5 text-xs rounded bg-gray-100 text-gray-600">
                                 {channel.media_active === true ? '媒体有数据' : channel.media_active === false ? '未检测到媒体' : '媒体状态未知'}
@@ -1746,7 +1748,7 @@
                               <button type="button"
                                 onclick={() => controlGB28181Stream(device, channel.channel_id, isChannelPlaying ? 'stop' : 'play')}
                                 class="btn btn-ghost px-2 py-1 text-sm"
-                                disabled={pendingGBStreams.has(streamKey) || (!isChannelPlaying && !device.is_online)}
+                                disabled={Boolean(cleanupLabel) || pendingGBStreams.has(streamKey) || (!isChannelPlaying && !device.is_online)}
                                 title={isChannelPlaying ? '停止推流' : '开始推流'}
                               >
                                 {#if isChannelPlaying}<Square size={14} />{:else}<Play size={14} />{/if}
@@ -1754,7 +1756,7 @@
                               <button type="button"
                                 onclick={() => controlGB28181Stream(device, channel.channel_id, 'restart')}
                                 class="btn btn-ghost px-2 py-1 text-sm"
-                                disabled={pendingGBStreams.has(streamKey) || !device.is_online}
+                                disabled={Boolean(cleanupLabel) || pendingGBStreams.has(streamKey) || !device.is_online}
                                 title="重启推流"
                               >
                                 <RotateCw size={14} />

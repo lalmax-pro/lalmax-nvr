@@ -533,7 +533,7 @@ func (s *DeviceStore) DeleteOfflineDevice(deviceID string) error {
 	hasActive := false
 	dev.Channels.Range(func(_, value any) bool {
 		ch := value.(*Channel)
-		if globalStreams.isPlaying(deviceID, ch.ChannelID) {
+		if globalStreams.hasTrackedSession(deviceID, ch.ChannelID) {
 			hasActive = true
 			return false
 		}

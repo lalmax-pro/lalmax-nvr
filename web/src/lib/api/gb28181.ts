@@ -5,9 +5,31 @@ export interface GB28181Channel {
   name?: string;
   is_playing?: boolean;
   media_active?: boolean;
+  stop_state?: 'playing' | 'stop_pending' | 'cleanup_pending' | 'cleanup_failed' | 'stopped';
+  dialog_closed?: boolean;
+  cleanup_pending?: boolean;
   stream_id?: string;
   stream_number_list?: string;
   encode_type?: string;
+}
+
+export function gb28181CleanupLabel(state: GB28181Channel['stop_state']): string | undefined {
+  switch (state) {
+    case 'stop_pending': return '停止中';
+    case 'cleanup_pending': return '会话清理待完成';
+    case 'cleanup_failed': return '会话清理失败';
+  }
+}
+
+export function gb28181ControlError(error: unknown): string {
+  if (!(error instanceof Error)) return '国标点播操作失败';
+  if (error.message === 'gb28181_cleanup_pending' || error.message === 'gb28181_stop_pending') {
+    return '会话正在清理，请等待状态更新后再点播';
+  }
+  if (error.message === 'gb28181_cleanup_failed') {
+    return '会话清理失败，请等待状态更新';
+  }
+  return error.message;
 }
 
 export interface GB28181Device {

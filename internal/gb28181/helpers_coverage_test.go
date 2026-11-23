@@ -62,11 +62,11 @@ func TestStreamHelpers(t *testing.T) {
 	require.Equal(t, "dev:ch", StreamID("dev", "ch"))
 	require.Equal(t, "play:dev:ch", playStreamKey("dev", "ch"))
 	mgr := &streamsManager{}
-	require.False(t, mgr.isPlaying("dev", "ch"))
+	require.False(t, mgr.hasTrackedSession("dev", "ch"))
 	require.False(t, mgr.IsStreamPlaying("dev:ch"))
 	stream := &Streams{DeviceID: "dev", ChannelID: "ch", SSRC: "ssrc"}
 	mgr.storeStream(playStreamKey("dev", "ch"), stream)
-	require.True(t, mgr.isPlaying("dev", "ch"))
+	require.True(t, mgr.hasTrackedSession("dev", "ch"))
 	require.True(t, mgr.IsStreamPlaying("dev:ch"))
 	got, ok := mgr.deleteStream(playStreamKey("dev", "ch"))
 	require.True(t, ok)
