@@ -2269,7 +2269,7 @@ func (cm *CameraManager) StopCamera(ctx context.Context, cameraID string) (retEr
 	unlockCam := cm.lockCamera(cameraID)
 	defer unlockCam()
 
-	cm.mu.Lock()
+	cm.mu.RLock()
 	var camCopy config.CameraConfig
 	var haveCam bool
 	for i := range cm.cfg.Cameras {
@@ -2279,40 +2279,63 @@ func (cm *CameraManager) StopCamera(ctx context.Context, cameraID string) (retEr
 			break
 		}
 	}
-	rec := cm.detachRecorderLocked(cameraID)
-	cm.mu.Unlock()
+	rec := cm.recorders[cameraID]
+	cm.mu.RUnlock()
 
-	if rec == nil && !haveCam {
-		if cm.db != nil {
-			row, err := cm.db.GetCamera(ctx, cameraID)
-			if err != nil {
-				return err
-			}
-			if row != nil {
-				return nil
-			}
+	var lookupErr error
+	if !haveCam && cm.db != nil {
+		var persisted *config.CameraConfig
+		persisted, lookupErr = cm.db.GetCameraIngestConfig(ctx, cameraID)
+		if persisted != nil {
+			camCopy, haveCam = *persisted, true
+		}
+	}
+	if !haveCam && rec == nil {
+		if lookupErr != nil {
+			return lookupErr
 		}
 		return &model.CameraNotFoundError{CameraID: cameraID}
 	}
 
+	// An explicit stream ID wins over the legacy binding index. When the lookup
+	// fails, stop the local recorder but do not guess which shared stream to stop.
+	streamID := strings.TrimSpace(camCopy.StreamID)
+	if haveCam && streamID == "" && cm.db != nil {
+		var binding *storage.StreamBinding
+		binding, lookupErr = cm.db.GetBindingByCameraID(ctx, cameraID)
+		if binding != nil {
+			streamID = binding.StreamID
+		}
+	}
+	if streamID == "" {
+		streamID = cameraID
+	}
+
 	cm.mu.Lock()
 	var pullErr error
-	if !haveCam || camCopy.Protocol != "gb28181" {
-		pullErr = cm.stopMediaPullLocked(ctx, cameraID)
+	if lookupErr == nil && camCopy.Protocol != string(model.ProtoGB28181) {
+		pullErr = cm.stopMediaPullStreamsLocked(ctx, streamID, cameraID)
 	}
-	if rec != nil && cm.metrics != nil {
-		cm.metrics.ActiveCameras.Dec()
-	}
+	writer := cm.groupWriter
 	cm.mu.Unlock()
+
 	recErr := stopDetachedRecorder(cameraID, rec)
-	if haveCam && cm.groupCovers(camCopy) && cm.groupWriter != nil {
-		cm.groupWriter.Detach(cameraID)
+	if rec != nil && recErr == nil {
+		cm.mu.Lock()
+		if cm.recorders[cameraID] == rec {
+			cm.detachRecorderLocked(cameraID)
+			if cm.metrics != nil {
+				cm.metrics.ActiveCameras.Dec()
+			}
+		}
+		cm.mu.Unlock()
 	}
+	writer.Detach(cameraID)
 	var taskErr error
-	if haveCam {
-		taskErr = cm.stopRecordTask(ctx, camCopy, recorder.ReasonDeviceStopped)
+	if tasks := cm.recordTaskManager(); lookupErr == nil && tasks != nil {
+		taskErr = tasks.Stop(ctx, streamID, recorder.ReasonDeviceStopped)
 	}
-	if err := errors.Join(pullErr, recErr, taskErr); err != nil {
+	if err := errors.Join(lookupErr, pullErr, recErr, taskErr); err != nil {
 		return err
 	}
 	logger.Info("stopped recorder for camera", "camera_id", cameraID)
@@ -2545,6 +2568,25 @@ func (cm *CameraManager) stopMediaPullLocked(ctx context.Context, cameraID strin
 		}
 	}
 	return nil
+}
+
+// stopMediaPullStreamsLocked stops the canonical relay and its legacy camera-ID alias.
+func (cm *CameraManager) stopMediaPullStreamsLocked(ctx context.Context, streamID, cameraID string) error {
+	if cm.mediaEngine == nil {
+		return nil
+	}
+	stop := func(id string) error {
+		err := cm.mediaEngine.StopPull(ctx, id)
+		if media.IsRelayPullNotFound(err) {
+			return nil
+		}
+		return err
+	}
+	err := stop(streamID)
+	if streamID != cameraID {
+		return errors.Join(err, stop(cameraID))
+	}
+	return err
 }
 
 // ingestStreamID is the lalmax group a camera ingests from.

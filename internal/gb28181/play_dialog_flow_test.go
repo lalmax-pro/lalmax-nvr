@@ -2,6 +2,7 @@ package gb28181
 
 import (
 	"errors"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -288,6 +289,20 @@ func TestSendPlayByeStatusHandling(t *testing.T) {
 	require.NoError(t, api.sendPlayBye(noRemote))
 }
 
+// The fixture exercises the wire parser and the channel-to-platform direction.
+// It is synthetic; no device capture is asserted by this test.
+func deviceByeFixture(t *testing.T) *sip.Request {
+	t.Helper()
+	wire, err := os.ReadFile("testdata/device-bye-synthetic.sip")
+	require.NoError(t, err)
+	msg, err := sip.ParseMessage([]byte(strings.ReplaceAll(string(wire), "\n", "\r\n") + "\r\n"))
+	require.NoError(t, err)
+	req, ok := msg.(*sip.Request)
+	require.True(t, ok)
+	require.Equal(t, sip.BYE, req.Method)
+	return req
+}
+
 func TestHandlerByeStopsMatchingStream(t *testing.T) {
 	api, _ := playDialogClient(t)
 	engine := api.mediaEngine.(*stubMediaEngine)
@@ -318,9 +333,13 @@ func TestHandlerByeStopsMatchingStream(t *testing.T) {
 	require.Equal(t, 481, bye("wrong-device", api.cfg.ID, "test-call-id", "remote-a", "local-a"))
 	require.Equal(t, 481, bye(otherChannel, api.cfg.ID, "test-call-id", "remote-a", "local-a"))
 	require.Equal(t, 481, bye(device, api.cfg.ID, "test-call-id", "local-a", "remote-a"))
+	require.Equal(t, 481, bye(device, api.cfg.ID, "test-call-id", "", "local-a"))
+	require.Equal(t, 481, bye(channel, api.cfg.ID, "test-call-id", "remote-a", ""))
 	require.Equal(t, 481, bye(device, api.cfg.ID, "test-call-id", "", ""))
 	require.Empty(t, engine.stopped)
-	require.Equal(t, 200, bye(device, api.cfg.ID, "test-call-id", "remote-a", "local-a"))
+	tx := newFakeServerTx()
+	api.handlerBye(deviceByeFixture(t), tx)
+	require.Equal(t, []int{200}, tx.StatusCodes())
 	require.False(t, api.streams.isPlaying(device, channel))
 	require.True(t, api.streams.isPlaying(device, otherChannel))
 
@@ -384,6 +403,28 @@ func TestStopPlayRetriesReceiverCleanupWithoutResendingBye(t *testing.T) {
 	require.NoError(t, api.StopPlay(in))
 	require.False(t, api.streams.isPlaying(device, channel))
 	require.Len(t, requester.requests, 1)
+}
+
+func TestIncomingByeRetriesReceiverCleanup(t *testing.T) {
+	api, requester := playDialogClient(t)
+	const device, channel = "34020000001320000001", "34020000001320000002"
+	key := playStreamKey(device, channel)
+	api.streams.storeStream(key, &Streams{
+		DeviceID: device, ChannelID: channel, SessionID: "sess-a",
+		CallID: "test-call-id", FromTag: "local-a", ToTag: "remote-a",
+	})
+	engine := api.mediaEngine.(*stubMediaEngine)
+	engine.stopRTPErr = errors.New("receiver unavailable")
+	tx := newFakeServerTx()
+	api.handlerBye(deviceByeFixture(t), tx)
+	require.Equal(t, []int{200}, tx.StatusCodes())
+	require.True(t, api.streams.isPlaying(device, channel), "keep the receiver available for cleanup retry")
+	require.False(t, api.streams.IsStreamPlaying(StreamID(device, channel)))
+
+	engine.stopRTPErr = nil
+	require.NoError(t, api.StopPlay(&StopPlayInput{DeviceID: device, ChannelID: channel}))
+	require.False(t, api.streams.isPlaying(device, channel))
+	require.Empty(t, requester.requests, "a remotely closed dialog must not send a second BYE")
 }
 
 func TestBuildPlaySDPStreamNumberAndPlaybackFields(t *testing.T) {

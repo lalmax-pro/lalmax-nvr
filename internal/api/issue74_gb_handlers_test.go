@@ -2245,32 +2245,122 @@ func TestIssue74GB28181TalkWebsocketStream(t *testing.T) {
 }
 
 func TestGB28181ControlRoutePermissions(t *testing.T) {
-	for _, tc := range []struct {
-		name string
-		role model.Role
-		want int
+	const prefix = "/api/gb28181"
+	routes := []struct {
+		method, path string
+		operator     bool
+		businessCode int // offline SIP server, empty DB and empty request body
 	}{
-		{"read-only", model.RoleUser, http.StatusForbidden},
-		{"administrator", model.RoleSuperAdmin, http.StatusServiceUnavailable},
-		{"legacy single-user", "", http.StatusServiceUnavailable},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			h := NewHandler(nil, nil, noopAuthMW(), nil, nil, "", nil, nil)
-			if tc.role != "" {
-				h.SetMultiUserAuthMW(middleware.InjectUser(&model.User{Role: tc.role, Enabled: true}))
+		{"GET", "/devices", false, 200},
+		{"DELETE", "/devices/{deviceID}", true, 503},
+		{"POST", "/play", true, 503},
+		{"POST", "/stop", true, 503},
+		{"POST", "/record_info", false, 503},
+		{"POST", "/playback", true, 503},
+		{"POST", "/playback/speed", true, 503},
+		{"POST", "/playback/seek", true, 503},
+		{"POST", "/playback/pause", true, 503},
+		{"POST", "/playback/resume", true, 503},
+		{"GET", "/platforms", false, 200},
+		{"POST", "/platforms", true, 503},
+		{"DELETE", "/platforms", true, 503},
+		{"POST", "/broadcast/start", true, 503},
+		{"POST", "/broadcast/stop", true, 503},
+		{"GET", "/talk/ws", true, 503},
+		{"POST", "/talk/start", true, 503},
+		{"POST", "/talk/stop", true, 503},
+		{"GET", "/alarms", false, 200},
+		{"GET", "/platform/events", false, 200},
+		{"GET", "/platform/status", false, 200},
+		{"POST", "/download/start", true, 503},
+		{"POST", "/download/batch", true, 503},
+		{"POST", "/download/stop", true, 503},
+		{"GET", "/downloads", false, 200},
+		{"GET", "/regions/tree", false, 200},
+		{"GET", "/regions/candidates", false, 200},
+		{"GET", "/regions/description", false, 400},
+		{"POST", "/regions", true, 400},
+		{"PUT", "/regions/{id}", true, 404},
+		{"DELETE", "/regions/{id}", true, 404},
+		{"POST", "/regions/sync", true, 200},
+		{"POST", "/regions/by-civil-code", true, 400},
+		{"GET", "/groups/tree", false, 200},
+		{"POST", "/groups", true, 400},
+		{"PUT", "/groups/{id}", true, 404},
+		{"DELETE", "/groups/{id}", true, 404},
+		{"GET", "/catalog/channels", false, 200},
+		{"POST", "/channels/region", true, 400},
+		{"DELETE", "/channels/region", true, 400},
+		{"POST", "/channels/group", true, 400},
+		{"DELETE", "/channels/group", true, 400},
+		{"POST", "/devices/{deviceID}/channels/{channelID}/ptz", true, 503},
+		{"POST", "/devices/{deviceID}/channels/{channelID}/ptz/position", true, 503},
+		{"GET", "/devices/{deviceID}/channels/{channelID}/ptz/position", false, 503},
+		{"POST", "/devices/{deviceID}/channels/{channelID}/preset/{presetID}", true, 503},
+		{"POST", "/devices/{deviceID}/channels/{channelID}/preset/{presetID}/call", true, 503},
+		{"DELETE", "/devices/{deviceID}/channels/{channelID}/preset/{presetID}", true, 503},
+		{"POST", "/devices/{deviceID}/channels/{channelID}/cruise/point", true, 503},
+		{"DELETE", "/devices/{deviceID}/channels/{channelID}/cruise/point", true, 503},
+		{"POST", "/devices/{deviceID}/channels/{channelID}/cruise/{cruiseID}/start", true, 503},
+		{"POST", "/devices/{deviceID}/channels/{channelID}/cruise/{cruiseID}/stop", true, 503},
+		{"POST", "/devices/{deviceID}/channels/{channelID}/snapshot", true, 503},
+		{"POST", "/devices/{deviceID}/channels/{channelID}/reset", true, 503},
+		{"POST", "/devices/{deviceID}/channels/{channelID}/record", true, 503},
+		{"POST", "/devices/{deviceID}/channels/{channelID}/home-position", true, 503},
+		{"GET", "/devices/{deviceID}/channels/{channelID}/info", false, 503},
+		{"GET", "/devices/{deviceID}/channels/{channelID}/status", false, 503},
+		{"GET", "/devices/{deviceID}/channels/{channelID}/config", false, 503},
+	}
+	params := strings.NewReplacer(
+		"{deviceID}", "device", "{channelID}", "channel", "{presetID}", "1", "{cruiseID}", "1", "{id}", "1",
+	)
+	for _, role := range []model.Role{model.RoleUser, model.RoleSuperAdmin, ""} {
+		name := string(role)
+		if role == "" {
+			name = "legacy-single-user"
+		}
+		t.Run(name, func(t *testing.T) {
+			db, _ := setupTestDB(t)
+			h := gb74NewHandler(db, nil, nil)
+			if role != "" {
+				h.SetMultiUserAuthMW(middleware.InjectUser(&model.User{Role: role, Enabled: true}))
 			}
-			for _, path := range []string{"/play", "/stop", "/playback", "/playback/speed", "/playback/seek",
-				"/playback/pause", "/playback/resume", "/broadcast/start", "/broadcast/stop", "/talk/start",
-				"/talk/stop", "/download/start", "/download/stop"} {
-				rr := httptest.NewRecorder()
-				h.Routes().ServeHTTP(rr, httptest.NewRequest(http.MethodPost, "/api/gb28181"+path, nil))
-				if rr.Code != tc.want {
-					t.Errorf("%s: got %d, want %d", path, rr.Code, tc.want)
+			router := h.Routes()
+			unseen := make(map[string]bool, len(routes))
+			for _, route := range routes {
+				key := route.method + " " + prefix + route.path
+				unseen[key] = true
+				t.Run(route.method+" "+route.path, func(t *testing.T) {
+					want := route.businessCode
+					if route.operator && role == model.RoleUser {
+						want = http.StatusForbidden
+					}
+					rr := httptest.NewRecorder()
+					req := httptest.NewRequest(route.method, prefix+params.Replace(route.path), nil)
+					if route.path == "/talk/ws" {
+						req.Header.Set("Connection", "Upgrade")
+						req.Header.Set("Upgrade", "websocket")
+					}
+					router.ServeHTTP(rr, req)
+					gb74Status(t, rr, want)
+				})
+			}
+			err := chi.Walk(router.(chi.Routes), func(method, path string, _ http.Handler, _ ...func(http.Handler) http.Handler) error {
+				if strings.HasPrefix(path, prefix+"/") {
+					key := method + " " + path
+					if !unseen[key] {
+						t.Errorf("route missing from permission audit: %s", key)
+					}
+					delete(unseen, key)
 				}
+				return nil
+			})
+			if err != nil {
+				t.Fatal(err)
 			}
-			rr := httptest.NewRecorder()
-			h.Routes().ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/api/gb28181/devices", nil))
-			gb74Status(t, rr, http.StatusOK)
+			for route := range unseen {
+				t.Errorf("permission audit entry is not registered: %s", route)
+			}
 		})
 	}
 }

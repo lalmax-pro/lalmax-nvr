@@ -3,6 +3,8 @@ package storage
 import (
 	"context"
 	"database/sql"
+	"fmt"
+	"strings"
 
 	"github.com/lalmax-pro/lalmax-nvr/internal/config"
 )
@@ -72,4 +74,35 @@ func (d *DB) ListCameraConfigs(ctx context.Context) ([]config.CameraConfig, erro
 		configs = append(configs, cam)
 	}
 	return configs, rows.Err()
+}
+
+// GetCameraIngestConfig loads the identity and ingest stream for teardown when
+// the camera is not in runtime configuration. It includes archived cameras.
+func (d *DB) GetCameraIngestConfig(ctx context.Context, cameraID string) (*config.CameraConfig, error) {
+	cam := config.CameraConfig{ID: cameraID}
+	var raw, boundStream sql.NullString
+	var bindingCount int
+	err := d.queryRowContext(ctx, `SELECT c.protocol, c.extras_json, MIN(b.stream_id), COUNT(b.stream_id)
+		FROM cameras c LEFT JOIN stream_bindings b ON b.camera_id = c.id
+		WHERE c.id = ? GROUP BY c.id, c.protocol, c.extras_json`, cameraID).
+		Scan(&cam.Protocol, &raw, &boundStream, &bindingCount)
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	extras, err := unmarshalCameraExtras(raw.String)
+	if err != nil {
+		return nil, err
+	}
+	cam.StreamID = strings.TrimSpace(extras.StreamID)
+	if cam.StreamID == "" {
+		if bindingCount > 1 {
+			return nil, fmt.Errorf("camera %q has multiple stream bindings and no explicit ingest stream", cameraID)
+		}
+		cam.StreamID = strings.TrimSpace(boundStream.String)
+	}
+	cam.StreamID = config.IngestStreamID(cam)
+	return &cam, nil
 }

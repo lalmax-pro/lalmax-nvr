@@ -185,10 +185,11 @@ func TestCovTask_EnsureBranches(t *testing.T) {
 
 func TestCovTask_StopFailuresAndDeviceHooks(t *testing.T) {
 	tm := NewTaskManager(&stubTaskEngine{}, newHXStore(t), nil, metrics.NewMetrics(), nil, time.Second)
-	bad := &covErrRecorder{stopErr: errors.New("stop failed")}
-	tm.tasks["dev"] = bad
-	require.ErrorContains(t, tm.Stop(context.Background(), "dev", ReasonDeviceStopped), "stop failed")
+	stopErr := errors.New("stop failed")
+	tm.tasks["dev"] = &covErrRecorder{stopErr: stopErr}
+	require.ErrorIs(t, tm.Stop(context.Background(), "dev", ReasonDeviceStopped), stopErr)
 	require.False(t, tm.Running("dev"))
+	require.NoError(t, tm.Stop(context.Background(), "dev", ReasonDeviceStopped))
 
 	tm.tasks["dev2"] = &covErrRecorder{}
 	tm.OnDeviceStopped(context.Background(), "ingest", "dev2")

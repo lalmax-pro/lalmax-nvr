@@ -850,28 +850,28 @@ func (h *Handler) Routes() http.Handler {
 			r.With(middleware.RequireOperatePermission()).Delete("/channels/group", h.handleGBChannelDetachGroup)
 			r.Route("/devices/{deviceID}/channels/{channelID}", func(r chi.Router) {
 				// PTZ控制
-				r.Post("/ptz", h.handleGB28181PTZControl)
-				r.Post("/ptz/position", h.handleGB28181PTZPositionControl)
+				r.With(middleware.RequireOperatePermission()).Post("/ptz", h.handleGB28181PTZControl)
+				r.With(middleware.RequireOperatePermission()).Post("/ptz/position", h.handleGB28181PTZPositionControl)
 				r.Get("/ptz/position", h.handleGB28181PTZQueryPosition)
 
 				// 预置位管理
-				r.Post("/preset/{presetID}", h.handleGB28181PresetSet)
-				r.Post("/preset/{presetID}/call", h.handleGB28181PresetCall)
-				r.Delete("/preset/{presetID}", h.handleGB28181PresetDelete)
+				r.With(middleware.RequireOperatePermission()).Post("/preset/{presetID}", h.handleGB28181PresetSet)
+				r.With(middleware.RequireOperatePermission()).Post("/preset/{presetID}/call", h.handleGB28181PresetCall)
+				r.With(middleware.RequireOperatePermission()).Delete("/preset/{presetID}", h.handleGB28181PresetDelete)
 
 				// 巡航控制
-				r.Post("/cruise/point", h.handleGB28181CruiseAddPoint)
-				r.Delete("/cruise/point", h.handleGB28181CruiseDeletePoint)
-				r.Post("/cruise/{cruiseID}/start", h.handleGB28181CruiseStart)
-				r.Post("/cruise/{cruiseID}/stop", h.handleGB28181CruiseStop)
+				r.With(middleware.RequireOperatePermission()).Post("/cruise/point", h.handleGB28181CruiseAddPoint)
+				r.With(middleware.RequireOperatePermission()).Delete("/cruise/point", h.handleGB28181CruiseDeletePoint)
+				r.With(middleware.RequireOperatePermission()).Post("/cruise/{cruiseID}/start", h.handleGB28181CruiseStart)
+				r.With(middleware.RequireOperatePermission()).Post("/cruise/{cruiseID}/stop", h.handleGB28181CruiseStop)
 
 				// 图像抓拍
-				r.Post("/snapshot", h.handleGB28181Snapshot)
+				r.With(middleware.RequireOperatePermission()).Post("/snapshot", h.handleGB28181Snapshot)
 
 				// 设备控制
-				r.Post("/reset", h.handleGB28181DeviceReset)
-				r.Post("/record", h.handleGB28181RecordControl)
-				r.Post("/home-position", h.handleGB28181HomePosition)
+				r.With(middleware.RequireOperatePermission()).Post("/reset", h.handleGB28181DeviceReset)
+				r.With(middleware.RequireOperatePermission()).Post("/record", h.handleGB28181RecordControl)
+				r.With(middleware.RequireOperatePermission()).Post("/home-position", h.handleGB28181HomePosition)
 
 				// 设备查询
 				r.Get("/info", h.handleGB28181DeviceInfoQuery)

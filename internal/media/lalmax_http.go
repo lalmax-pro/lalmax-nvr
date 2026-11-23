@@ -18,6 +18,7 @@ import (
 
 	"github.com/lalmax-pro/lalmax-nvr/internal/config"
 	"github.com/lalmax-pro/lalmax-nvr/internal/observability"
+	"github.com/q191201771/lal/pkg/base"
 	"go.opentelemetry.io/otel/attribute"
 )
 
@@ -44,6 +45,13 @@ func (e *LalmaxAPIError) Error() string {
 func IsRTPReceiveSessionNotFound(err error) bool {
 	var apiErr *LalmaxAPIError
 	return errors.As(err, &apiErr) && apiErr.Code == lalErrorCodeRTPPubSessionNotFound
+}
+
+// IsRelayPullNotFound reports whether StopPull found no group or no session
+// in that group. HTTP endpoint failures are not an absent relay.
+func IsRelayPullNotFound(err error) bool {
+	var apiErr *LalmaxAPIError
+	return errors.As(err, &apiErr) && (apiErr.Code == base.ErrorCodeGroupNotFound || apiErr.Code == base.ErrorCodeSessionNotFound)
 }
 
 type LalmaxHTTPConfig struct {
