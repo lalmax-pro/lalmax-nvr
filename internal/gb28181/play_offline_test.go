@@ -131,7 +131,7 @@ func TestPlayStartRTPReceiveErrorPaths(t *testing.T) {
 	api := &GB28181API{
 		store:   NewDeviceStore(nil, nil),
 		streams: &streamsManager{},
-		cfg:     &Config{MediaIP: "192.0.2.10", MediaPort: 10000},
+		cfg:     &Config{ID: "34020000002000000001", MediaIP: "192.0.2.10", MediaPort: 10000},
 	}
 	storePlayChannel(t, api, "34020000001110000004", "ch4", "TCP", true)
 

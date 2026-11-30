@@ -65,7 +65,7 @@ func TestHTTPAdapterPullAndRTPRequests(t *testing.T) {
 		}
 	}
 	for _, protocol := range []string{"TCP-passive", "udp"} {
-		session, err := e.StartRTPReceive(ctx, StartRTPReceiveRequest{StreamID: "cam", AppName: "app", Protocol: protocol, Port: 30000, Timeout: time.Second})
+		session, err := e.StartRTPReceive(ctx, StartRTPReceiveRequest{StreamID: "cam", AppName: "app", Protocol: protocol, Port: 30000, Timeout: time.Second, SSRC: "0100000002"})
 		require.NoError(t, err)
 		require.Equal(t, 30000, session.Port)
 		require.Equal(t, "rtp", session.Protocol)
@@ -73,6 +73,7 @@ func TestHTTPAdapterPullAndRTPRequests(t *testing.T) {
 		require.Equal(t, "/api/ctrl/start_rtp_pub", got.path)
 		require.Equal(t, float64(30000), got.body["port"])
 		require.Equal(t, float64(1000), got.body["timeout_ms"])
+		require.Equal(t, float64(100000002), got.body["expected_ssrc"])
 		if protocol == "udp" {
 			require.NotContains(t, got.body, "is_tcp_flag")
 		} else {

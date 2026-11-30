@@ -63,6 +63,8 @@ func TestPlayFullDialogLifecycle(t *testing.T) {
 	require.NotEmpty(t, ssrc)
 	require.Equal(t, "udp", engine.lastRTPReq.Protocol)
 	require.Equal(t, "rtp", engine.lastRTPReq.AppName)
+	require.Equal(t, ssrc, engine.lastRTPReq.SSRC)
+	require.Contains(t, string(requester.Requests()[0].Body()), "y="+ssrc)
 	require.True(t, api.streams.hasTrackedSession("34020000001320000001", "34020000001320000002"))
 
 	stream, ok := api.streams.loadStream(playStreamKey("34020000001320000001", "34020000001320000002"))
@@ -129,6 +131,8 @@ func TestPlaybackAndPlaybackControlDialog(t *testing.T) {
 	}
 	require.NotNil(t, invite)
 	require.Contains(t, string(invite.Body()), "s=Playback")
+	require.Equal(t, ssrc, api.mediaEngine.(*stubMediaEngine).lastRTPReq.SSRC)
+	require.Contains(t, string(invite.Body()), "y="+ssrc)
 	require.Contains(t, string(invite.Body()), "t=")
 
 	require.NoError(t, api.PlaySpeed(&PlaySpeedInput{DeviceID: "34020000001320000001", ChannelID: "34020000001320000002", Speed: 4}))

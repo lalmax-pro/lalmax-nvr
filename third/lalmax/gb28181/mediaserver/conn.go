@@ -87,6 +87,13 @@ func (c *Conn) SetPreferMediaKeyLookup(prefer bool) {
 func (c *Conn) SetReadTimeout(timeout time.Duration) {
 	c.readTimeout = timeout
 }
+
+// A negotiated SSRC is required for session-bound RTP; generic receivers may
+// have no expectation. A mismatch must not acquire or refresh publisher ownership.
+func matchesExpectedSSRC(expected, actual uint32) bool {
+	return expected == 0 || expected == actual
+}
+
 func (c *Conn) Serve() (err error) {
 	defer func() {
 		nazalog.Info("conn close, err:", err)
@@ -106,6 +113,8 @@ func (c *Conn) Serve() (err error) {
 
 	nazalog.Info("gb28181 conn, remoteaddr:", c.conn.RemoteAddr().String(), " localaddr:", c.conn.LocalAddr().String())
 
+	var expectedSSRC uint32
+	var loggedMismatch bool
 	for {
 		if c.readTimeout > 0 {
 			c.conn.SetReadDeadline(time.Now().Add(c.readTimeout))
@@ -143,8 +152,8 @@ func (c *Conn) Serve() (err error) {
 			}
 		}
 
+		var mediaInfo *MediaInfo
 		if !c.check && c.observer != nil {
-			var mediaInfo *MediaInfo
 			var ok bool
 			if c.preferMediaKeyLookup {
 				mediaInfo, ok = c.observer.GetMediaInfoByKey(c.key)
@@ -152,6 +161,7 @@ func (c *Conn) Serve() (err error) {
 					nazalog.Error("get mediaInfo :", c.key)
 					return fmt.Errorf("get mediaInfo:%s", c.key)
 				}
+				expectedSSRC = mediaInfo.Ssrc
 			} else if pkt.SSRC != 0 {
 				mediaInfo, ok = c.observer.CheckSsrc(pkt.SSRC)
 				if !ok {
@@ -165,6 +175,16 @@ func (c *Conn) Serve() (err error) {
 					return fmt.Errorf("get mediaInfo:%s", c.key)
 				}
 			}
+		}
+		if !matchesExpectedSSRC(expectedSSRC, pkt.SSRC) {
+			if !loggedMismatch {
+				nazalog.Warnf("GB28181 RTP rejected: SSRC mismatch for receiver %s", c.key)
+				loggedMismatch = true
+			}
+			continue
+		}
+
+		if mediaInfo != nil {
 			c.streamName = mediaInfo.StreamName
 			if c.mediaServer != nil && !c.mediaServer.claimConn(c) {
 				// Keep consuming this UDP endpoint without publishing. Closing it

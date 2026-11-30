@@ -39,6 +39,7 @@ type ApiCtrlKickSessionReq struct {
 }
 
 type ApiCtrlStartRtpPubReq struct {
+	ExpectedSSRC    uint32 `json:"expected_ssrc,omitempty"`
 	StreamName      string `json:"stream_name"`
 	Port            int    `json:"port"`
 	TimeoutMs       int    `json:"timeout_ms"`

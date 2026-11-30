@@ -116,6 +116,7 @@ func (m *Manager) Start(req base.ApiCtrlStartRtpPubReq) (ret base.ApiCtrlStartRt
 		Network:    network,
 		Port:       port,
 		mediaInfo: mediaserver.MediaInfo{
+			Ssrc:         req.ExpectedSSRC,
 			StreamName:   req.StreamName,
 			DumpFileName: req.DebugDumpPacket,
 			MediaKey:     mediaKey,

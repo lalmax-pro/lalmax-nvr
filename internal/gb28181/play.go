@@ -220,7 +220,9 @@ func (g *GB28181API) play(in *PlayInput, reuseExisting bool) (string, error) {
 		protocol = "tcp"
 	}
 
+	ssrc := g.streams.getSSRC(g.cfg.GetDomain())
 	rtpReq := media.StartRTPReceiveRequest{
+		SSRC:     ssrc,
 		StreamID: in.InternalID,
 		AppName:  "rtp",
 		Protocol: protocol,
@@ -247,7 +249,7 @@ func (g *GB28181API) play(in *PlayInput, reuseExisting bool) (string, error) {
 
 	// Step 2: Send SIP INVITE
 	log.Debug("sending SIP INVITE", "port", rtpSession.Port)
-	inviteResult, err := g.sipPlayInvite(ch, in, rtpSession.Port)
+	inviteResult, err := g.sipPlayInvite(ch, in, rtpSession.Port, ssrc)
 	if err != nil {
 		log.Error("INVITE failed", "err", err)
 		_ = g.mediaEngine.StopRTPReceive(context.Background(), rtpSession.SessionID)
@@ -308,7 +310,9 @@ func (g *GB28181API) Playback(in *PlaybackInput) (string, error) {
 		protocol = "tcp"
 	}
 
+	ssrc := g.streams.getSSRC(g.cfg.GetDomain())
 	playbackReq := media.StartRTPReceiveRequest{
+		SSRC:     ssrc,
 		StreamID: in.InternalID,
 		AppName:  "rtp",
 		Protocol: protocol,
@@ -333,7 +337,7 @@ func (g *GB28181API) Playback(in *PlaybackInput) (string, error) {
 	}
 
 	// Step 2: Send SIP INVITE with Playback mode
-	inviteResult, err := g.sipPlaybackInvite(ch, in, rtpSession.Port)
+	inviteResult, err := g.sipPlaybackInvite(ch, in, rtpSession.Port, ssrc)
 	if err != nil {
 		log.Error("Playback INVITE failed", "err", err)
 		_ = g.mediaEngine.StopRTPReceive(context.Background(), rtpSession.SessionID)
@@ -616,9 +620,8 @@ func (g *GB28181API) sendPlayBye(ctx context.Context, stream *Streams, attempt i
 	return nil
 }
 
-func (g *GB28181API) sipPlayInvite(ch *Channel, in *PlayInput, port int) (*InviteResult, error) {
+func (g *GB28181API) sipPlayInvite(ch *Channel, in *PlayInput, port int, ssrc string) (*InviteResult, error) {
 	ipStr := g.cfg.MediaIP
-	ssrc := g.streams.getSSRC(g.cfg.GetDomain())
 
 	body := buildPlaySDP(in.DeviceID, ch.ChannelID, ipStr, port, in.StreamMode, ssrc, false, time.Time{}, time.Time{}, in.StreamNumber)
 
@@ -649,9 +652,8 @@ func (g *GB28181API) sipPlayInvite(ch *Channel, in *PlayInput, port int) (*Invit
 	return g.doInvite(req, ch)
 }
 
-func (g *GB28181API) sipPlaybackInvite(ch *Channel, in *PlaybackInput, port int) (*InviteResult, error) {
+func (g *GB28181API) sipPlaybackInvite(ch *Channel, in *PlaybackInput, port int, ssrc string) (*InviteResult, error) {
 	ipStr := g.cfg.MediaIP
-	ssrc := g.streams.getSSRC(g.cfg.GetDomain())
 
 	// Playback doesn't support stream number, always use 0
 	body := buildPlaySDP(in.DeviceID, ch.ChannelID, ipStr, port, in.StreamMode, ssrc, true, in.StartTime, in.EndTime, 0)

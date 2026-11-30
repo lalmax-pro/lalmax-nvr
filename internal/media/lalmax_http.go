@@ -188,6 +188,13 @@ func (e *LalmaxHTTP) StartRTPReceive(ctx context.Context, req StartRTPReceiveReq
 		return nil, errors.New("stream ID is required")
 	}
 	body := map[string]any{"stream_name": req.StreamID}
+	if req.SSRC != "" {
+		expectedSSRC, err := strconv.ParseUint(req.SSRC, 10, 32)
+		if err != nil || expectedSSRC == 0 {
+			return nil, errors.New("RTP SSRC must be a nonzero uint32 in decimal")
+		}
+		body["expected_ssrc"] = uint32(expectedSSRC)
+	}
 	if req.Port > 0 {
 		body["port"] = req.Port
 	}
