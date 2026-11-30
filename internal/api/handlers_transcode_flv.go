@@ -7,13 +7,17 @@ import (
 	"github.com/go-chi/chi/v5"
 )
 
-// Administrator-only same-origin preview. Internal bearer credentials are never
+// Same-origin preview with the source stream playback policy. Internal credentials are never
 // sent to the browser; client query parameters cannot override backend tokens.
 func (h *Handler) handleTranscodeFLV(w http.ResponseWriter, r *http.Request) {
 	if !h.requireTranscodeService(w) {
 		return
 	}
-	playback, err := h.resolveDerivedPlayback(r.Context(), chi.URLParam(r, "stream_id"), chi.URLParam(r, "job_id"), "flv")
+	source, _, ok := h.requireTranscodeSource(w, r, "flv")
+	if !ok {
+		return
+	}
+	playback, err := h.resolveDerivedPlayback(r.Context(), source, chi.URLParam(r, "job_id"), "flv")
 	if err != nil {
 		writeDerivedPlaybackError(w, err, "derived preview unavailable")
 		return
@@ -38,7 +42,7 @@ func (h *Handler) proxyDerivedFLV(w http.ResponseWriter, r *http.Request, upstre
 		return
 	}
 	// The internal media URL carries a narrowly-scoped playback token.
-	// Never forward a browser's administrator Basic credentials to the media
+	// Never forward a browser's account credentials to the media
 	// engine, even when it runs on the same host.
 	response, err := client.Do(req)
 	if err != nil {

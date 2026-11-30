@@ -9,6 +9,10 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func rtmpMsgToFrames(msg base.RtmpMsg) []MediaFrame {
+	return rtmpMsgToFramesMode(msg, false)
+}
+
 func TestRtmpMsgToFrames_AVCNALU(t *testing.T) {
 	nal := []byte{0x65, 0x88, 0x84, 0x00, 0x10}
 	avcc := make([]byte, 4+len(nal))
@@ -101,4 +105,24 @@ func TestLalmaxHTTP_SubscribeFramesUnsupported(t *testing.T) {
 	e := &LalmaxHTTP{}
 	_, err := e.SubscribeFrames(t.Context(), SubscribeFramesRequest{StreamID: "cam1"})
 	require.ErrorIs(t, err, ErrFramesNotSupported)
+}
+
+func TestRtmpH264AccessUnitKeepsAllSlices(t *testing.T) {
+	first := []byte{0x65, 0x88, 0x84}
+	second := []byte{0x65, 0x09, 0x21}
+	payload := []byte{0x17, 0x01, 0, 0, 0}
+	for _, nal := range [][]byte{first, second} {
+		payload = binary.BigEndian.AppendUint32(payload, uint32(len(nal)))
+		payload = append(payload, nal...)
+	}
+	msg := base.RtmpMsg{
+		Header:  base.RtmpHeader{MsgTypeId: base.RtmpTypeIdVideo, TimestampAbs: 120},
+		Payload: payload,
+	}
+	frames := rtmpMsgToFramesMode(msg, true)
+	require.Len(t, frames, 1)
+	require.True(t, frames[0].IsKey)
+	require.Equal(t, 120*time.Millisecond, frames[0].PTS)
+	require.Equal(t, [][]byte{first, second}, frames[0].NALUs)
+	require.Len(t, rtmpMsgToFrames(msg), 2)
 }

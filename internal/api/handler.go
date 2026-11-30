@@ -156,6 +156,7 @@ type Handler struct {
 	sfuWHEPKey            []byte
 	isInternalMediaStream func(string) bool
 	transcodePlayback     derivedPlaybackProvider
+	transcodePlaybackAuth transcodePlaybackAuthorization
 	transcodeService      *transcode.Service
 	derivedRecorder       *recorder.TaskManager
 	transcodeProbe        *transcode.ProbeService
@@ -599,9 +600,12 @@ func (h *Handler) Routes() http.Handler {
 		r.With(middleware.RequireOperatePermission()).Post("/api/transcoding/leases/renew", h.handleRenewTranscodeDemandLease)
 		r.With(middleware.RequireOperatePermission()).Post("/api/transcoding/leases/release", h.handleReleaseTranscodeDemandLease)
 		r.With(middleware.RequireOperatePermission()).Post("/api/transcoding/jobs/{id}/stop", h.handleStopTranscodeJob)
-		r.With(middleware.RequireOperatePermission()).Get("/api/streams/{stream_id}/variants", h.handleTranscodeVariants)
-		r.With(middleware.RequireOperatePermission()).Get("/api/streams/{stream_id}/variants/{job_id}/play", h.handleTranscodePlayURL)
-		r.With(middleware.RequireOperatePermission()).Get("/api/streams/{stream_id}/variants/{job_id}/stream.flv", h.handleTranscodeFLV)
+		r.With(middleware.RequireReadPermission()).Get("/api/streams/{stream_id}/variants", h.handleTranscodeVariants)
+		r.With(middleware.RequireReadPermission()).Get("/api/streams/{stream_id}/variants/{job_id}/play", h.handleTranscodePlayURL)
+		r.With(middleware.RequireReadPermission()).Get("/api/streams/{stream_id}/variants/{job_id}/stream.flv", h.handleTranscodeFLV)
+		r.With(middleware.RequireReadPermission()).Post("/api/streams/{stream_id}/variants/{job_id}/leases", h.handleAcquireSourceTranscodeLease)
+		r.With(middleware.RequireReadPermission()).Post("/api/streams/{stream_id}/variants/leases/renew", h.handleRenewSourceTranscodeLease)
+		r.With(middleware.RequireReadPermission()).Post("/api/streams/{stream_id}/variants/leases/release", h.handleReleaseSourceTranscodeLease)
 		r.With(middleware.RequireOperatePermission()).Get("/api/settings/home-assistant", h.handleGetHomeAssistantSettings)
 		r.With(middleware.RequireOperatePermission()).Put("/api/settings/home-assistant", h.handleUpdateHomeAssistantSettings)
 		r.With(middleware.RequireReadPermission()).Get("/api/integrations/home-assistant", h.handleHomeAssistantCatalog)

@@ -61,12 +61,18 @@ func (a *MediaAuthorizer) setTokens(direction, protocol string, tokens map[strin
 
 // AuthorizePublish verifies the configured token for a publishing stream.
 func (a *MediaAuthorizer) AuthorizePublish(protocol, streamID, token string) error {
-	return a.authorize("publish", protocol, streamID, token)
+	return a.authorize("publish", protocol, streamID, token, false)
 }
 
 // AuthorizePlayback verifies the configured token for a playback stream.
 func (a *MediaAuthorizer) AuthorizePlayback(protocol, streamID, token string) error {
-	return a.authorize("playback", protocol, streamID, token)
+	return a.authorize("playback", protocol, streamID, token, false)
+}
+
+// CheckPlayback applies the full playback policy, including legacy open
+// playback when there are no configured credentials or internal grants.
+func (a *MediaAuthorizer) CheckPlayback(protocol, streamID, token string) error {
+	return a.authorize("playback", protocol, streamID, token, true)
 }
 
 // PlaybackRequired reports whether any per-stream playback token policy is
@@ -97,7 +103,7 @@ func (a *MediaAuthorizer) SharedPublishRequired() bool {
 	return len(a.tokens["publish"]["media"]) > 0
 }
 
-func (a *MediaAuthorizer) authorize(direction, protocol, streamID, token string) error {
+func (a *MediaAuthorizer) authorize(direction, protocol, streamID, token string, allowLegacyOpen bool) error {
 	protocol = normalizeProtocol(protocol)
 	streamID = strings.TrimSpace(streamID)
 	if a == nil {
@@ -109,11 +115,25 @@ func (a *MediaAuthorizer) authorize(direction, protocol, streamID, token string)
 		if direction == "publish" {
 			want = grant.publish
 		}
+		valid := want != "" && ConstantTimeEqual(token, want)
+		if !valid && direction == "playback" && protocol == "rtsp" && grant.source != "" {
+			sourceToken, allowed := a.originalPlaybackTokenLocked(protocol, grant.source)
+			valid = allowed && ConstantTimeEqual(token, derivedRTSPToken(grant.playback, sourceToken))
+		}
 		a.mu.RUnlock()
-		if want == "" || !ConstantTimeEqual(token, want) {
+		if !valid {
 			return fmt.Errorf("invalid internal media credential")
 		}
 		return nil
+	}
+	if allowLegacyOpen {
+		want, allowed := a.originalPlaybackTokenLocked(protocol, streamID)
+		if allowed && (want == "" || ConstantTimeEqual(token, want)) {
+			a.mu.RUnlock()
+			return nil
+		}
+		a.mu.RUnlock()
+		return fmt.Errorf("invalid %s playback credential", protocol)
 	}
 	want := a.tokens[direction][protocol][streamID]
 	if want == "" {

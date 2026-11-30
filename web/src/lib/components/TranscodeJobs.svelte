@@ -42,7 +42,7 @@
     }
     preview = job;
   }
-  import { listTranscodeJobs, listTranscodeProfiles, createTranscodeProfile, updateTranscodeProfile, deleteTranscodeProfile, probeSavedTranscodeProfile, saveTranscodeJob, transcodeJobAction, derivedRecordingAction, acquireTranscodeDemandLease, renewTranscodeDemandLease, releaseTranscodeDemandLease } from '$lib/api/transcoding';
+  import { listTranscodeJobs, listTranscodeProfiles, createTranscodeProfile, updateTranscodeProfile, deleteTranscodeProfile, probeSavedTranscodeProfile, saveTranscodeJob, transcodeJobAction, derivedRecordingAction, acquireAdminTranscodeDemandLease as acquireTranscodeDemandLease, renewAdminTranscodeDemandLease as renewTranscodeDemandLease, releaseAdminTranscodeDemandLease as releaseTranscodeDemandLease } from '$lib/api/transcoding';
   import type { TranscodeProfile, TranscodeJob, TranscodeVariant, TranscodeDemandLease } from '$lib/api/transcoding';
   let profiles = $state<TranscodeProfile[]>([]);
   let jobs = $state<TranscodeJob[]>([]);

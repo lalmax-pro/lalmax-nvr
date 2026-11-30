@@ -13,6 +13,7 @@ type Variant struct {
 	SourceID   string     `json:"source_id"`
 	ProfileID  string     `json:"profile_id"`
 	Generation uint64     `json:"generation"`
+	RunPolicy  RunPolicy  `json:"run_policy"`
 	State      State      `json:"state"`
 	ErrorCode  string     `json:"error_code,omitempty"`
 	RetryAt    *time.Time `json:"retry_at,omitempty"`
@@ -34,7 +35,7 @@ func (s *Service) Variants(ctx context.Context, sourceID string) ([]Variant, err
 		if err != nil {
 			return nil, err
 		}
-		v := Variant{ID: id, JobID: job.ID, SourceID: job.Source.StreamID, ProfileID: job.ProfileID, Generation: job.Generation, State: Stopped}
+		v := Variant{ID: id, JobID: job.ID, SourceID: job.Source.StreamID, ProfileID: job.ProfileID, Generation: job.Generation, RunPolicy: job.RunPolicy, State: Stopped}
 		if !job.Enabled {
 			v.State = Disabled
 		}

@@ -679,12 +679,7 @@ func NewApp(cfg *config.Config, configPath string) (*App, error) {
 	engine, err := newMediaEngine(cfg, internalMediaToken,
 		lalmaxserver.WithAuthentication(a.banMgr),
 		lalmaxserver.WithPublisherAuthorizer(a.banMgr.AuthorizePublish),
-		lalmaxserver.WithSubscriberAuthorizer(func(protocol, streamID, token string) error {
-			if !a.mediaAuth.PlaybackRequired() && !a.mediaAuth.InternalPlaybackRequired(streamID) {
-				return nil
-			}
-			return a.mediaAuth.AuthorizePlayback(protocol, streamID, token)
-		}),
+		lalmaxserver.WithSubscriberAuthorizer(a.mediaAuth.CheckPlayback),
 		lalmaxserver.WithHTTPPlayAuth(mediaHTTPPlaybackAuth(cfg.Media, a.multiUserMW)),
 		lalmaxserver.WithHTTPControlAuth(
 			newInternalMediaControlAuth(internalMediaToken, a.multiUserMW),
@@ -1016,6 +1011,7 @@ func (a *App) buildRouter() http.Handler {
 	a.transcodeService = transcode.NewService(a.db, a.transcodeManager, handler.TranscodeProbeService(), cfg.Transcoding)
 	handler.SetTranscodeService(a.transcodeService)
 	handler.SetTranscodePlayback(adapter)
+	handler.SetTranscodePlaybackAuthorization(a.mediaAuth)
 	handler.SetDerivedRecorder(a.recTasks)
 	if a.relayMgr != nil {
 		a.relayMgr.SetDerivedResolver(func(ctx context.Context, sourceID, jobID string) (string, string, error) {

@@ -41,7 +41,7 @@ func TestEmbeddedFrameSubStopAndConversion(t *testing.T) {
 	require.NoError(t, s.Close())
 	require.Len(t, s.Err(), 1)
 	require.ErrorContains(t, <-s.Err(), "media stream stopped")
-	s.convertLoop() // No consumer: conversion must drop frames rather than block.
+	s.convertLoop(false) // No consumer: conversion must drop frames rather than block.
 	frames := s.Frames()
 	got, ok := <-frames
 	require.True(t, ok)
