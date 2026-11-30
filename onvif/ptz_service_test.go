@@ -58,6 +58,29 @@ func TestPTZGetStatus(t *testing.T) {
 	require.Empty(t, status.Error)
 }
 
+func TestPTZGetStatusStandardResponse(t *testing.T) {
+	server := newONVIFDeviceServer(t, func(body string) string {
+		return soapOK(`<tptz:GetStatusResponse xmlns:tptz="http://www.onvif.org/ver20/ptz/wsdl" xmlns:tt="http://www.onvif.org/ver10/schema">
+			<tptz:PTZStatus>
+				<tt:Position>
+					<tt:PanTilt x="0.077742" y="-0.263775"/>
+					<tt:Zoom x="0"/>
+				</tt:Position>
+				<tt:MoveStatus>
+					<tt:PanTilt>moving</tt:PanTilt>
+					<tt:Zoom>unknown</tt:Zoom>
+				</tt:MoveStatus>
+			</tptz:PTZStatus>
+		</tptz:GetStatusResponse>`)
+	})
+	client := serviceClient(t, server, false, false, true, false)
+	status, err := NewPTZService(client).GetStatus(context.Background(), "profile_2")
+	require.NoError(t, err)
+	require.Equal(t, Vector2D{X: 0.077742, Y: -0.263775}, status.Position.PanTilt)
+	require.Zero(t, status.Position.Zoom.X)
+	require.True(t, status.Moving)
+}
+
 func TestPTZGetStatusIdleZoomMoving(t *testing.T) {
 	server := newONVIFDeviceServer(t, func(body string) string {
 		return soapOK(`<GetStatusResponse>
@@ -95,6 +118,13 @@ func TestPTZGetStatusSOAPAndParseError(t *testing.T) {
 	parseClient := serviceClient(t, parseServer, false, false, true, false)
 	_, err = NewPTZService(parseClient).GetStatus(context.Background(), "p")
 	require.Error(t, err)
+
+	emptyServer := newONVIFDeviceServer(t, func(body string) string {
+		return soapOK(`<GetStatusResponse/>`)
+	})
+	emptyClient := serviceClient(t, emptyServer, false, false, true, false)
+	_, err = NewPTZService(emptyClient).GetStatus(context.Background(), "p")
+	require.ErrorContains(t, err, "response missing PTZ status")
 }
 
 func TestPTZContinuousMoveStopAbsoluteRelative(t *testing.T) {
@@ -318,10 +348,75 @@ func TestPTZNodesConfigurationsAux(t *testing.T) {
 	require.Equal(t, "abs-z", opts.Spaces.AbsoluteZoomPositionSpace[0].URI)
 	require.Equal(t, "cont-pt", opts.Spaces.ContinuousPanTiltVelocitySpace[0].URI)
 	require.Equal(t, "cont-z", opts.Spaces.ContinuousZoomVelocitySpace[0].URI)
+	require.Equal(t, Range{Min: 1, Max: 60}, opts.PTZTimeout)
 
 	aux, err := svc.PTZSendAuxiliaryCommand(ctx, "p", "IROn")
 	require.NoError(t, err)
 	require.Equal(t, "ok", aux)
+}
+
+func TestPTZConfigurationOptionsStandardResponse(t *testing.T) {
+	server := newONVIFDeviceServer(t, func(body string) string {
+		require.Contains(t, body, `<ConfigurationToken>cfg&amp;1</ConfigurationToken>`)
+		return soapOK(`<tptz:GetConfigurationOptionsResponse xmlns:tptz="http://www.onvif.org/ver20/ptz/wsdl" xmlns:tt="http://www.onvif.org/ver10/schema">
+			<tptz:PTZConfigurationOptions>
+				<tt:Spaces>
+					<tt:AbsolutePanTiltPositionSpace>
+						<tt:URI>abs-pt</tt:URI>
+						<tt:XRange><tt:Min>-1</tt:Min><tt:Max>1</tt:Max></tt:XRange>
+						<tt:YRange><tt:Min>-0.3</tt:Min><tt:Max>0.4</tt:Max></tt:YRange>
+					</tt:AbsolutePanTiltPositionSpace>
+					<tt:AbsoluteZoomPositionSpace>
+						<tt:URI>abs-z</tt:URI>
+						<tt:XRange><tt:Min>0</tt:Min><tt:Max>0</tt:Max></tt:XRange>
+					</tt:AbsoluteZoomPositionSpace>
+					<tt:RelativePanTiltTranslationSpace>
+						<tt:URI>rel-pt</tt:URI>
+						<tt:XRange><tt:Min>-0.4</tt:Min><tt:Max>0.5</tt:Max></tt:XRange>
+						<tt:YRange><tt:Min>-0.6</tt:Min><tt:Max>0.7</tt:Max></tt:YRange>
+					</tt:RelativePanTiltTranslationSpace>
+					<tt:RelativeZoomTranslationSpace>
+						<tt:URI>rel-z</tt:URI>
+						<tt:XRange><tt:Min>-0.1</tt:Min><tt:Max>0.2</tt:Max></tt:XRange>
+					</tt:RelativeZoomTranslationSpace>
+					<tt:ContinuousPanTiltVelocitySpace>
+						<tt:URI>cont-pt</tt:URI>
+						<tt:XRange><tt:Min>-0.4</tt:Min><tt:Max>0.5</tt:Max></tt:XRange>
+						<tt:YRange><tt:Min>-0.8</tt:Min><tt:Max>0.9</tt:Max></tt:YRange>
+					</tt:ContinuousPanTiltVelocitySpace>
+					<tt:ContinuousZoomVelocitySpace>
+						<tt:URI>cont-z</tt:URI>
+						<tt:XRange><tt:Min>-1</tt:Min><tt:Max>1</tt:Max></tt:XRange>
+					</tt:ContinuousZoomVelocitySpace>
+					<tt:PanTiltSpeedSpace>
+						<tt:URI>speed-pt</tt:URI>
+						<tt:XRange><tt:Min>0</tt:Min><tt:Max>1</tt:Max></tt:XRange>
+					</tt:PanTiltSpeedSpace>
+					<tt:ZoomSpeedSpace>
+						<tt:URI>speed-z</tt:URI>
+						<tt:XRange><tt:Min>0.2</tt:Min><tt:Max>0.8</tt:Max></tt:XRange>
+					</tt:ZoomSpeedSpace>
+				</tt:Spaces>
+				<tt:PTZTimeout><tt:Min>PT0.25S</tt:Min><tt:Max>PT10M</tt:Max></tt:PTZTimeout>
+			</tptz:PTZConfigurationOptions>
+		</tptz:GetConfigurationOptionsResponse>`)
+	})
+	client := serviceClient(t, server, false, false, true, false)
+	options, err := NewPTZService(client).GetPTZConfigurationOptions(context.Background(), "cfg&1")
+	require.NoError(t, err)
+	require.Equal(t, &PTZConfigurationOptions{
+		Spaces: PTZSpaces{
+			AbsolutePanTiltPositionSpace:    []PTZSpace{{URI: "abs-pt", XRange: Range{Min: -1, Max: 1}, YRange: Range{Min: -0.3, Max: 0.4}}},
+			AbsoluteZoomPositionSpace:       []PTZSpace{{URI: "abs-z", XRange: Range{}}},
+			RelativePanTiltTranslationSpace: []PTZSpace{{URI: "rel-pt", XRange: Range{Min: -0.4, Max: 0.5}, YRange: Range{Min: -0.6, Max: 0.7}}},
+			RelativeZoomTranslationSpace:    []PTZSpace{{URI: "rel-z", XRange: Range{Min: -0.1, Max: 0.2}}},
+			ContinuousPanTiltVelocitySpace:  []PTZSpace{{URI: "cont-pt", XRange: Range{Min: -0.4, Max: 0.5}, YRange: Range{Min: -0.8, Max: 0.9}}},
+			ContinuousZoomVelocitySpace:     []PTZSpace{{URI: "cont-z", XRange: Range{Min: -1, Max: 1}}},
+			PanTiltSpeedSpace:               []PTZSpace{{URI: "speed-pt", XRange: Range{Min: 0, Max: 1}}},
+			ZoomSpeedSpace:                  []PTZSpace{{URI: "speed-z", XRange: Range{Min: 0.2, Max: 0.8}}},
+		},
+		PTZTimeout: Range{Min: 0.25, Max: 600},
+	}, options)
 }
 
 func TestPTZConfigUnavailableAndErrors(t *testing.T) {
@@ -355,4 +450,10 @@ func TestPTZConfigUnavailableAndErrors(t *testing.T) {
 	})
 	_, err = NewPTZService(serviceClient(t, bad, false, false, true, false)).GetPTZNodes(ctx)
 	require.Error(t, err)
+
+	empty := newONVIFDeviceServer(t, func(body string) string {
+		return soapOK(`<GetConfigurationOptionsResponse/>`)
+	})
+	_, err = NewPTZService(serviceClient(t, empty, false, false, true, false)).GetPTZConfigurationOptions(ctx, "c")
+	require.ErrorContains(t, err, "response missing PTZ configuration options")
 }
