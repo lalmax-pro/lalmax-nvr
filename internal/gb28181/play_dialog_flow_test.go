@@ -507,3 +507,71 @@ func TestInviteNegotiatedSSRCAndPeerBye(t *testing.T) {
 		})
 	}
 }
+
+func TestPlayOwnedRollbackOnlyStopsCreatedGeneration(t *testing.T) {
+	api, _ := playDialogClient(t)
+	in := &PlayInput{DeviceID: "34020000001320000001", ChannelID: "34020000001320000002"}
+	_, rollbackA, err := api.playOwned(in, true)
+	require.NoError(t, err)
+	require.NotNil(t, rollbackA, "ensure created A")
+	_, reused, err := api.playOwned(in, true)
+	require.NoError(t, err)
+	require.Nil(t, reused, "an ensure that reuses A cannot roll it back")
+	_, rollbackB, err := api.playOwned(in, false)
+	require.NoError(t, err)
+	require.NotNil(t, rollbackB)
+	k := playStreamKey(in.DeviceID, in.ChannelID)
+	b, ok := api.streams.loadStream(k)
+	require.True(t, ok)
+	require.NoError(t, rollbackA(), "late failure from A must not stop B")
+	live, ok := api.streams.loadStream(k)
+	require.True(t, ok)
+	require.Same(t, b, live)
+	require.True(t, live.isPlaying())
+	require.NoError(t, rollbackB())
+	_, ok = api.streams.loadStream(k)
+	require.False(t, ok)
+}
+
+func TestNegotiatedSSRCFailureRetainsReceiverForRetry(t *testing.T) {
+	for _, playback := range []bool{false, true} {
+		name := "live"
+		if playback {
+			name = "playback"
+		}
+		t.Run(name, func(t *testing.T) {
+			api, requester := playDialogClient(t)
+			t.Cleanup(api.stopCleanupWorkers)
+			engine := api.mediaEngine.(*stubMediaEngine) // deliberately lacks SSRC update support
+			engine.stopRTPErr = errors.New("media service unavailable")
+			api.cleanupTiming = &playCleanupTiming{wait: time.Second, transaction: time.Second, backoff: time.Millisecond, tombstone: time.Millisecond}
+			requester.handler = func(req *sip.Request) []*sip.Response {
+				switch req.Method {
+				case sip.INVITE:
+					return []*sip.Response{sip.NewResponseFromRequest(req, 200, "OK", []byte("v=0\r\ny=1234567890\r\n"))}
+				case sip.BYE:
+					return []*sip.Response{sip.NewResponseFromRequest(req, 200, "OK", nil)}
+				default:
+					return nil
+				}
+			}
+			in := &PlayInput{DeviceID: "34020000001320000001", ChannelID: "34020000001320000002"}
+			var err error
+			if playback {
+				_, err = api.Playback(&PlaybackInput{DeviceID: in.DeviceID, ChannelID: in.ChannelID})
+			} else {
+				_, err = api.Play(in)
+			}
+			require.ErrorContains(t, err, "update RTP receiver SSRC")
+			stream, ok := api.streams.loadStream(playStreamKey(in.DeviceID, in.ChannelID))
+			require.True(t, ok)
+			cleanupReceive(t, stream.stopDone)
+			require.Equal(t, "sess", stream.SessionID)
+			require.True(t, stream.dialogClosed.Load())
+			require.True(t, stream.Lifecycle().Retryable)
+			engine.stopRTPErr = nil
+			require.NoError(t, api.StopPlay(&StopPlayInput{DeviceID: in.DeviceID, ChannelID: in.ChannelID}))
+			require.False(t, api.streams.hasTrackedSession(in.DeviceID, in.ChannelID))
+		})
+	}
+}

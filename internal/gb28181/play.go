@@ -2,6 +2,7 @@ package gb28181
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net"
@@ -127,16 +128,23 @@ func (g *GB28181API) handlerBye(req *sip.Request, tx sip.ServerTransaction) {
 
 // Play explicitly starts or restarts a GB28181 stream.
 func (g *GB28181API) Play(in *PlayInput) (string, error) {
-	return g.play(in, false)
+	return g.play(in, false, nil)
 }
 
 // EnsurePlay reuses an existing session instead of restarting it.
 // Media readiness must be checked separately.
 func (g *GB28181API) EnsurePlay(in *PlayInput) (string, error) {
-	return g.play(in, true)
+	return g.play(in, true, nil)
 }
 
-func (g *GB28181API) play(in *PlayInput, reuseExisting bool) (string, error) {
+// playOwned returns a rollback only when this call created the dialog.
+func (g *GB28181API) playOwned(in *PlayInput, reuse bool) (string, func() error, error) {
+	var rollback func() error
+	ssrc, err := g.play(in, reuse, &rollback)
+	return ssrc, rollback, err
+}
+
+func (g *GB28181API) play(in *PlayInput, reuseExisting bool, rollback *func() error) (string, error) {
 	log := slog.With("device_id", in.DeviceID, "channel_id", in.ChannelID)
 	log.Info("starting play", "reuse_existing", reuseExisting)
 
@@ -257,7 +265,7 @@ func (g *GB28181API) play(in *PlayInput, reuseExisting bool) (string, error) {
 	// Step 2: Send SIP INVITE
 	log.Debug("sending SIP INVITE", "port", rtpSession.Port)
 	inviteResult, err := g.sipPlayInvite(ch, in, rtpSession.Port, ssrc, rtpSession.SessionID)
-	if err != nil {
+	if err != nil && inviteResult == nil {
 		log.Error("INVITE failed", "err", err)
 		_ = g.mediaEngine.StopRTPReceive(context.Background(), rtpSession.SessionID)
 		return "", err
@@ -280,7 +288,15 @@ func (g *GB28181API) play(in *PlayInput, reuseExisting bool) (string, error) {
 		StartedAt:  time.Now(),
 	}
 	g.streams.storeStream(key, stream)
+	if err != nil {
+		// The peer confirmed the dialog. Retain both identifiers until
+		// the same bounded BYE/receiver cleanup as a normal Stop completes.
+		return "", errors.Join(err, g.stopPlayWithWait(key, stream, false))
+	}
 
+	if rollback != nil {
+		*rollback = func() error { return g.stopPlay(key, stream) }
+	}
 	stream.cleanupLog().Info("[GB28181][PLAY]", "phase", "invite", "result", "ok", "stream_id", in.InternalID, "new_generation", stream.generation())
 	return inviteResult.SSRC, nil
 }
@@ -346,7 +362,7 @@ func (g *GB28181API) Playback(in *PlaybackInput) (string, error) {
 
 	// Step 2: Send SIP INVITE with Playback mode
 	inviteResult, err := g.sipPlaybackInvite(ch, in, rtpSession.Port, ssrc, rtpSession.SessionID)
-	if err != nil {
+	if err != nil && inviteResult == nil {
 		log.Error("Playback INVITE failed", "err", err)
 		_ = g.mediaEngine.StopRTPReceive(context.Background(), rtpSession.SessionID)
 		return "", err
@@ -367,6 +383,11 @@ func (g *GB28181API) Playback(in *PlaybackInput) (string, error) {
 		Transport:  inviteResult.Transport,
 	}
 	g.streams.storeStream(key, stream)
+	if err != nil {
+		// The peer confirmed the dialog. Retain both identifiers until
+		// the same bounded BYE/receiver cleanup as a normal Stop completes.
+		return "", errors.Join(err, g.stopPlayWithWait(key, stream, false))
+	}
 
 	log.Info("playback started", "ssrc", inviteResult.SSRC, "port", rtpSession.Port)
 	return inviteResult.SSRC, nil
@@ -822,17 +843,7 @@ func (g *GB28181API) doInvite(req *sip.Request, ch *Channel, ssrc, sessionID str
 					Transport:      req.Transport(),
 				}
 				if updateErr != nil {
-					// A successful INVITE still requires ACK. Tear down the
-					// confirmed dialog when its receiver cannot be configured.
-					byeCtx, cancel := context.WithTimeout(context.Background(), g.stopTiming().transaction)
-					defer cancel()
-					_ = g.sendPlayBye(byeCtx, &Streams{
-						DeviceID: ch.device.DeviceID, ChannelID: ch.ChannelID,
-						CallID: callID, FromTag: fromTag, ToTag: toTag,
-						LocalIdentity: result.LocalIdentity, RemoteIdentity: result.RemoteIdentity,
-						RemoteURI: remoteURI, Transport: result.Transport, InviteCSeq: inviteSeq,
-					}, 1)
-					return nil, fmt.Errorf("update RTP receiver SSRC: %w", updateErr)
+					return result, fmt.Errorf("update RTP receiver SSRC (external lalmax must support /api/ctrl/update_rtp_pub_ssrc): %w", updateErr)
 				}
 				return result, nil
 			}

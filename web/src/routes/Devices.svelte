@@ -1667,6 +1667,14 @@
                                 </button>
                               {/if}
 
+                              {#if channel.stop_state === 'cleanup_failed' && channel.cleanup_pending}
+                                <button type="button"
+                                  onclick={() => controlGB28181Stream(device, channel.channel_id, 'stop')}
+                                  class="btn btn-ghost px-2 py-1 text-sm"
+                                  disabled={pendingGBStreams.has(streamKey)}
+                                  title="重试清理"
+                                >重试清理</button>
+                              {/if}
                               <button type="button"
                                 onclick={() => controlGB28181Stream(device, channel.channel_id, isChannelPlaying ? 'stop' : 'play')}
                                 class="btn btn-ghost px-2 py-1 text-sm"

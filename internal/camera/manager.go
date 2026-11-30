@@ -1846,20 +1846,21 @@ func (cm *CameraManager) SyncGB28181Camera(ctx context.Context, id string, archi
 	if row == nil {
 		return &model.CameraNotFoundError{CameraID: id}
 	}
+	var configs []config.CameraConfig
 	if row.Archived {
 		if !archived {
 			return fmt.Errorf("camera archived during reconciliation")
 		}
-		if _, err := cm.db.UnarchiveAllRecordings(ctx, id); err != nil {
+		restored, err := cm.db.RestoreCameraRuntime(ctx, id)
+		if err != nil {
 			return err
 		}
-		if err := cm.db.UnarchiveCameraDB(ctx, id); err != nil {
+		configs = []config.CameraConfig{*restored}
+	} else {
+		configs, err = cm.db.ListCameraConfigs(ctx)
+		if err != nil {
 			return err
 		}
-	}
-	configs, err := cm.db.ListCameraConfigs(ctx)
-	if err != nil {
-		return err
 	}
 	for _, cam := range configs {
 		if cam.ID != id {

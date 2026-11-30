@@ -126,14 +126,7 @@ func (h *Handler) handleGB28181Play(w http.ResponseWriter, r *http.Request) {
 		InternalID: streamID,
 	}
 
-	var ssrc string
-	var err error
-
-	if req.Ensure {
-		ssrc, err = h.gb28181Server.EnsurePlay(playInput)
-	} else {
-		ssrc, err = h.gb28181Server.Play(playInput)
-	}
+	ssrc, rollback, err := h.gb28181Server.PlayOwned(playInput, req.Ensure)
 	if err != nil {
 		if writeGB28181CleanupError(w, err, http.StatusConflict) {
 			return
@@ -144,8 +137,8 @@ func (h *Handler) handleGB28181Play(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := h.ensureGB28181Camera(r.Context(), req.DeviceID, req.ChannelID, streamID); err != nil {
 		log.Warn("[GB28181][PLAY]", "phase", "ensure_camera", "result", "failed")
-		if !req.Ensure {
-			if stopErr := h.gb28181Server.StopPlay(&gb28181.StopPlayInput{DeviceID: req.DeviceID, ChannelID: req.ChannelID}); stopErr != nil {
+		if rollback != nil {
+			if stopErr := rollback(); stopErr != nil {
 				log.Warn("GB28181 cleanup after camera registration failure", "error", stopErr)
 			}
 		}

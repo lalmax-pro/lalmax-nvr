@@ -23,17 +23,19 @@ vi.mock('$lib/api', async (importOriginal) => ({
 
 let playing: boolean;
 let stopState: GB28181Channel['stop_state'];
+let cleanupRetryable: boolean;
 const camera = { id: 'device:channel', name: 'Channel camera', protocol: 'gb28181', enabled: true };
 
 beforeEach(() => {
   playing = true;
   stopState = undefined;
+  cleanupRetryable = false;
   vi.clearAllMocks();
   vi.mocked(listCameras).mockResolvedValue([]);
   vi.mocked(listGB28181Devices).mockImplementation(async () => ({
     devices: [{
       device_id: 'device', is_online: true, address: 'local',
-      channels: [{ channel_id: 'channel', is_playing: playing, media_active: playing, stop_state: stopState }],
+      channels: [{ channel_id: 'channel', is_playing: playing, media_active: playing, stop_state: stopState, cleanup_pending: cleanupRetryable }],
     }],
   }));
   vi.mocked(stopGB28181Stream).mockImplementation(async () => {
@@ -124,4 +126,22 @@ it('sends an explicit Stop even when the device directory cannot be fetched', as
   await fireEvent.click(stop);
   await waitFor(() => expect(stopGB28181Stream).toHaveBeenCalledWith('device', 'channel'));
   expect(playGB28181Stream).not.toHaveBeenCalled();
+});
+
+it('offers a Stop retry for a failed receiver and re-enables play after cleanup', async () => {
+  playing = false;
+  stopState = 'cleanup_failed';
+  cleanupRetryable = true;
+  vi.mocked(stopGB28181Stream).mockImplementationOnce(async () => {
+    stopState = 'stopped';
+    cleanupRetryable = false;
+    return { status: 'stopped' };
+  });
+  const view = render(Devices, { initialTab: 'gb28181' });
+  const retry = await view.findByRole('button', { name: '重试清理' });
+  expect((view.getByTitle('开始推流') as HTMLButtonElement).disabled).toBe(true);
+  await fireEvent.click(retry);
+  await waitFor(() => expect(view.queryByRole('button', { name: '重试清理' })).toBeNull());
+  expect(stopGB28181Stream).toHaveBeenCalledWith('device', 'channel');
+  await waitFor(() => expect((view.getByTitle('开始推流') as HTMLButtonElement).disabled).toBe(false));
 });

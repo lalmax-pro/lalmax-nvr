@@ -291,6 +291,12 @@ func (s *Server) Play(in *PlayInput) (string, error) {
 	return s.gb.Play(in)
 }
 
+// PlayOwned starts or reuses a dialog and returns a rollback scoped to the
+// generation created by this request. Reused dialogs have no rollback.
+func (s *Server) PlayOwned(in *PlayInput, reuse bool) (string, func() error, error) {
+	return s.gb.playOwned(in, reuse)
+}
+
 // EnsurePlay starts a session if absent, or reuses the existing one.
 func (s *Server) EnsurePlay(in *PlayInput) (string, error) {
 	return s.gb.EnsurePlay(in)

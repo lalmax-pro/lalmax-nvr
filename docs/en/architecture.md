@@ -76,6 +76,7 @@ flowchart TB
 - **lalmax / lal** distributes NVR streams and converts playback protocols. IPTV browser playback uses a separate same-origin HLS proxy; a channel enters the media engine when publication or recording needs it.
 - **NVR layer** owns camera lifecycle, ONVIF discovery, the GB28181 SIP platform, a separate VoIP SIP service, recording policy, hour merge, health repair, database/files, and the Svelte UI.
 - **`media.mode: embedded` (recommended)** runs the engine in-process. `http` talks to an external lalmax.
+  For GB28181 with an external engine, follow the [lalmax upgrade order](../gb28181/rtp-source-isolation.md#external-lalmax-upgrade-order).
 - **Exception:** MJPEG / HTTP JPEG are still pulled by the NVR (lalmax does not ingest them).
 
 ## Ingest paths: pull vs push

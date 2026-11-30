@@ -21,11 +21,58 @@ func (d *DB) SaveCameraExtras(ctx context.Context, cam config.CameraConfig) erro
 
 // ListCameraConfigs returns runtime camera configs from the database (including passwords).
 func (d *DB) ListCameraConfigs(ctx context.Context) ([]config.CameraConfig, error) {
-	rows, err := d.queryContext(ctx, `SELECT id, name, protocol, encoding, rtsp_transport, url, username, password, enabled,
+	return listCameraConfigs(ctx, d.queryContext, "")
+}
+
+// RestoreCameraRuntime validates runtime config before changing archive state.
+// The camera and all its recordings are restored in the same transaction.
+func (d *DB) RestoreCameraRuntime(ctx context.Context, id string) (*config.CameraConfig, error) {
+	tx, err := d.beginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	configs, err := listCameraConfigs(ctx, tx.QueryContext, id)
+	if err != nil {
+		return nil, err
+	}
+	var target *config.CameraConfig
+	for i := range configs {
+		if configs[i].ID == id {
+			target = &configs[i]
+			break
+		}
+	}
+	if target == nil {
+		return nil, sql.ErrNoRows
+	}
+	res, err := tx.ExecContext(ctx, `UPDATE cameras SET archived=0, archived_at=NULL WHERE id=? AND archived=1`, id)
+	if err != nil {
+		return nil, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return nil, err
+	}
+	if n != 1 {
+		return nil, sql.ErrNoRows
+	}
+	if _, err = tx.ExecContext(ctx, `UPDATE recordings SET archived=0 WHERE camera_id=? AND archived=1`, id); err != nil {
+		return nil, err
+	}
+	if err = tx.Commit(); err != nil {
+		return nil, err
+	}
+	d.invalidateRecordingsCache()
+	return target, nil
+}
+
+func listCameraConfigs(ctx context.Context, query func(context.Context, string, ...any) (*sql.Rows, error), archivedID string) ([]config.CameraConfig, error) {
+	rows, err := query(ctx, `SELECT id, name, protocol, encoding, rtsp_transport, url, username, password, enabled,
 		onvif_endpoint, profile_token, stream_encoding, extras_json,
 		merge_enabled, merge_check_interval, merge_window_size, merge_batch_limit, merge_min_segment_age, merge_min_segments_to_merge, merge_rolling_enabled, merge_rolling_debounce,
 		COALESCE(activation_state,'active'), COALESCE(stable_id,'')
-		FROM cameras WHERE archived=0 ORDER BY id`)
+		FROM cameras WHERE archived=0 OR (id=? AND ?<>'') ORDER BY id`, archivedID, archivedID)
 	if err != nil {
 		return nil, err
 	}

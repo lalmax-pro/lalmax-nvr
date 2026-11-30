@@ -2399,3 +2399,55 @@ func TestIssue74FailedGB28181PlayPreservesArchive(t *testing.T) {
 		t.Fatalf("failed Play changed archive: %v %v", cam, err)
 	}
 }
+
+func TestIssue74GB28181ConfigFailurePreservesArchiveAndStopsOwnedEnsure(t *testing.T) {
+	f := gb74NewFixture(t, gb74NewMediaEngine())
+	const device = "32010000001327000019"
+	f.seed(device, gb74Channel(device, "archived"))
+	ctx := context.Background()
+	id := gb28181.StreamID(device, device)
+	if err := f.db.UpsertCamera(ctx, id, "archived", "gb28181", "h264", "rtsp://127.0.0.1/live/test", "", "", true, "", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.db.UpsertCamera(ctx, "bad-config", "bad-config", "rtsp", "h264", "rtsp://127.0.0.1/live/test", "", "", true, "", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.db.DB().ExecContext(ctx, `UPDATE cameras SET extras_json=? WHERE id=?`, "{", "bad-config"); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	if err := f.db.InsertRecording(ctx, &model.Recording{ID: id + "-recording", CameraID: id, FilePath: "/archive/test.mp4", Format: model.FormatH264, StartedAt: now, EndedAt: now.Add(time.Minute), FileSize: 100}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.db.ArchiveCameraDB(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.db.ArchiveAllRecordings(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	h := gb74NewHandler(f.db, f.engine, f.srv)
+	h.camMgr = camera.NewCameraManager(&config.Config{Storage: config.StorageConfig{SegmentDuration: "1m"}}, nil, f.db, "")
+	body := fmt.Sprintf(`{"device_id":%q,"channel_id":%q,"ensure":true}`, device, device)
+	gb74Status(t, gb74Call(h.handleGB28181Play, "POST", "/play", body, nil), http.StatusInternalServerError)
+	if cam, err := f.db.GetCamera(ctx, id); err != nil || cam == nil || !cam.Archived {
+		t.Fatalf("archive changed: %v %v", cam, err)
+	}
+	if n, _, err := f.db.GetArchiveGroupStats(ctx, id); err != nil || n != 1 {
+		t.Fatalf("recording archive changed: %d %v", n, err)
+	}
+	devices := f.srv.ListDevices()
+	for _, d := range devices {
+		if d["device_id"] == device {
+			for _, ch := range d["channels"].([]map[string]interface{}) {
+				if ch["channel_id"] != device {
+					continue
+				}
+				if ch["is_playing"] != false || ch["stop_state"] != "stopped" {
+					t.Fatalf("failed ensure did not stop its own session: playing=%v state=%v", ch["is_playing"], ch["stop_state"])
+				}
+				return
+			}
+		}
+	}
+	t.Fatal("expected channel missing from the directory")
+}

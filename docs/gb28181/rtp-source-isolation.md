@@ -24,3 +24,17 @@ The separate missing-preview report had no saved device-list response at the
 time of the incident. The integrated lifecycle branch allows the device-page
 preview link for an active SIP session or active media. Confirm that behavior
 against the production device after rollout; do not infer it from Play HTTP 200.
+
+### External lalmax upgrade order
+
+With `media.mode: http`, upgrade lalmax **before** upgrading NVR. The minimum
+compatible lalmax build for GB28181 peers that change the SDP answer's SSRC is
+a build containing commit `d8b61d1` (or an equivalent backport that exposes
+`POST /api/ctrl/update_rtp_pub_ssrc` with `session_id` and `expected_ssrc`).
+For tagged releases, use the lalmax bundled with this NVR release or newer.
+The embedded media engine is upgraded together with the NVR binary.
+
+If the peer keeps the offered SSRC, NVR does not call this endpoint. If the
+peer negotiates another SSRC and an older server returns 404, NVR reports a
+negotiation error and uses its normal dialog/receiver cleanup path. It does
+not disable SSRC filtering to work around a mixed-version deployment.

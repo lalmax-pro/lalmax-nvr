@@ -583,6 +583,8 @@ HLS 播放与录像拉流相互独立：关闭 `hls.enabled` 或启用按需切�
 - **默认**: `"embedded"`
 - **描述**: lalmax 通信模式
 
+使用 `http` 模式接入 GB28181 时，请先升级外置 lalmax，再升级 NVR。变更 SDP SSRC 的设备需要外置引擎支持更新 RTP 接收会话的 SSRC；详见[外置 lalmax 升级说明](../gb28181/rtp-source-isolation.md#external-lalmax-upgrade-order)。
+
 ### `media.lalmax_http_addr`
 - **类型**: string
 - **默认**: `"http://127.0.0.1:12090"`

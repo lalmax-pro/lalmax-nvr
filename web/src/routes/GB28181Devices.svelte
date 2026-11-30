@@ -400,6 +400,9 @@
                             <Square class="w-3 h-3" />
                             停止
                           </button>
+                        {:else if channel.stop_state === 'cleanup_failed' && channel.cleanup_pending}
+                          <button type="button" class="btn btn-sm btn-secondary"
+                            onclick={() => handleStop(device, channel.channel_id)}>重试清理</button>
                         {:else}
                           <button
                             onclick={() => handlePlay(device, channel.channel_id)}
