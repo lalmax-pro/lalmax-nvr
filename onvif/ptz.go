@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/xml"
 	"fmt"
+	"strings"
 )
 
 // PTZService handles PTZ operations.
@@ -34,45 +35,54 @@ func (s *PTZService) GetStatus(ctx context.Context, profileToken string) (*PTZSt
 		return nil, fmt.Errorf("onvif: GetStatus failed: %w", err)
 	}
 
+	type statusResponse struct {
+		Position struct {
+			PanTilt struct {
+				X float64 `xml:"x,attr"`
+				Y float64 `xml:"y,attr"`
+			} `xml:"PanTilt"`
+			Zoom struct {
+				X float64 `xml:"x,attr"`
+			} `xml:"Zoom"`
+		} `xml:"Position"`
+		MoveStatus struct {
+			PanTilt string `xml:"PanTilt"`
+			Zoom    string `xml:"Zoom"`
+		} `xml:"MoveStatus"`
+		Error string `xml:"Error"`
+	}
 	var result struct {
-		XMLName xml.Name `xml:"GetStatusResponse"`
-		Status  struct {
-			Position struct {
-				PanTilt struct {
-					X float64 `xml:"x,attr"`
-					Y float64 `xml:"y,attr"`
-				} `xml:"PanTilt"`
-				Zoom struct {
-					X float64 `xml:"x,attr"`
-				} `xml:"Zoom"`
-			} `xml:"Position"`
-			MoveStatus struct {
-				PanTilt string `xml:"PanTilt"`
-				Zoom    string `xml:"Zoom"`
-			} `xml:"MoveStatus"`
-			Error string `xml:"Error"`
-		} `xml:"Status"`
+		XMLName   xml.Name        `xml:"GetStatusResponse"`
+		PTZStatus *statusResponse `xml:"PTZStatus"`
+		Status    *statusResponse `xml:"Status"`
 	}
 
 	if err := ParseResponseBody(resp.Body, &result); err != nil {
 		return nil, err
 	}
 
-	status := &PTZStatus{
-		Position: PTZPosition{
-			PanTilt: Vector2D{
-				X: result.Status.Position.PanTilt.X,
-				Y: result.Status.Position.PanTilt.Y,
-			},
-			Zoom: Vector1D{
-				X: result.Status.Position.Zoom.X,
-			},
-		},
-		Moving: result.Status.MoveStatus.PanTilt == "MOVING" || result.Status.MoveStatus.Zoom == "MOVING",
-		Error:  result.Status.Error,
+	status := result.PTZStatus
+	if status == nil {
+		status = result.Status // Some devices use Status instead of PTZStatus.
+	}
+	if status == nil {
+		return nil, fmt.Errorf("onvif: GetStatus response missing PTZ status")
 	}
 
-	return status, nil
+	return &PTZStatus{
+		Position: PTZPosition{
+			PanTilt: Vector2D{
+				X: status.Position.PanTilt.X,
+				Y: status.Position.PanTilt.Y,
+			},
+			Zoom: Vector1D{
+				X: status.Position.Zoom.X,
+			},
+		},
+		Moving: strings.EqualFold(strings.TrimSpace(status.MoveStatus.PanTilt), "MOVING") ||
+			strings.EqualFold(strings.TrimSpace(status.MoveStatus.Zoom), "MOVING"),
+		Error: status.Error,
+	}, nil
 }
 
 // ContinuousMove starts continuous PTZ movement.
