@@ -291,9 +291,9 @@ func (s *Server) Play(in *PlayInput) (string, error) {
 	return s.gb.Play(in)
 }
 
-// PlayOwned starts or reuses a dialog. Call its finalizer, when present, with
-// the result of provisioning the new dialog's camera configuration.
-func (s *Server) PlayOwned(in *PlayInput, reuse bool) (string, func(committed bool) error, error) {
+// PlayOwned starts or reuses a dialog and returns a guard for synchronizing
+// its camera configuration. The guard does not run the sync on an ended dialog.
+func (s *Server) PlayOwned(in *PlayInput, reuse bool) (string, func(syncCamera func() error) error, error) {
 	return s.gb.playOwned(in, reuse)
 }
 

@@ -152,15 +152,15 @@ it('offers a Stop retry for a failed receiver and re-enables play after cleanup'
   await waitFor(() => expect((view.getByTitle('开始推流') as HTMLButtonElement).disabled).toBe(false));
 });
 
-it('shows that local RTP stopped even when the real Stop response lacks BYE confirmation', async () => {
+it.each([false, true])('reports local stop without guessing whether play is unblocked (expired=%s)', async (expired) => {
   playing = false;
   stopState = 'cleanup_failed';
   cleanupRetryable = true;
   const api = await vi.importActual<typeof import('$lib/api/gb28181')>('$lib/api/gb28181');
   vi.mocked(stopGB28181Stream).mockImplementationOnce(api.stopGB28181Stream);
   const send = vi.fn(async () => {
-    // The repository no longer tracks the expired local session after retry.
-    stopState = 'stopped';
+    // The same Stop response can be sent while the record is still present.
+    stopState = expired ? 'stopped' : 'cleanup_failed';
     cleanupRetryable = false;
     return new Response(JSON.stringify({
       error: 'gb28181_cleanup_failed', state: 'cleanup_failed',
@@ -171,8 +171,9 @@ it('shows that local RTP stopped even when the real Stop response lacks BYE conf
   const view = render(Devices, { initialTab: 'gb28181' });
   await fireEvent.click(await view.findByRole('button', { name: '重试清理' }));
   await waitFor(() => expect(get(toasts)).toEqual([
-    expect.objectContaining({ type: 'warning', message: '本地推流已停止，但设备未确认结束会话；可重新点播' }),
+    expect.objectContaining({ type: 'warning', message: '本地推流已停止，但设备未确认结束会话' }),
   ]));
   expect(send).toHaveBeenCalledWith(expect.stringMatching(/\/gb28181\/stop$/), expect.objectContaining({ method: 'POST' }));
-  await waitFor(() => expect((view.getByTitle('开始推流') as HTMLButtonElement).disabled).toBe(false));
+  await waitFor(() => expect(view.queryByRole('button', { name: '重试清理' })).toBeNull());
+  await waitFor(() => expect((view.getByTitle('开始推流') as HTMLButtonElement).disabled).toBe(!expired));
 });

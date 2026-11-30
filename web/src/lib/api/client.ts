@@ -25,6 +25,7 @@ export class ApiRequestError extends Error {
     message: string,
     public code?: string,
     public readonly body?: unknown,
+    public readonly status?: number,
   ) {
     super(message);
     this.name = 'ApiRequestError';
@@ -145,7 +146,7 @@ export async function apiRequest<T>(endpoint: string, options: RequestInit = {})
   if (!response.ok) {
     const errorData = await response.json().catch(() => ({ error: 'Unknown error' }));
     const apiErr = errorData as ApiError;
-    throw new ApiRequestError(apiErr.error || `HTTP ${response.status}`, apiErr.code, errorData);
+    throw new ApiRequestError(apiErr.error || `HTTP ${response.status}`, apiErr.code, errorData, response.status);
   }
 
   if (response.status === 204) return undefined as T;

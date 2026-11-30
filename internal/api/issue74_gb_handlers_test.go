@@ -2457,12 +2457,20 @@ type gb74PlayWriteGate struct {
 	storage.APIRepository
 	entered chan struct{}
 	release chan struct{}
+	err     error
 }
 
-func (g *gb74PlayWriteGate) SetCameraStream(_ context.Context, _, _ string) error {
+func (g *gb74PlayWriteGate) SetCameraStream(ctx context.Context, streamID, cameraID string) error {
 	close(g.entered)
-	<-g.release
-	return errors.New("test provisioning failure")
+	select {
+	case <-g.release:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	if g.err != nil {
+		return g.err
+	}
+	return g.APIRepository.SetCameraStream(ctx, streamID, cameraID)
 }
 
 func TestIssue74GB28181EnsureDoesNotReuseProvisionalSession(t *testing.T) {
@@ -2473,7 +2481,7 @@ func TestIssue74GB28181EnsureDoesNotReuseProvisionalSession(t *testing.T) {
 	for _, h := range []*Handler{a, b} {
 		h.camMgr = camera.NewCameraManager(&config.Config{Storage: config.StorageConfig{SegmentDuration: "1m"}}, nil, f.db, "")
 	}
-	gate := &gb74PlayWriteGate{APIRepository: f.db, entered: make(chan struct{}), release: make(chan struct{})}
+	gate := &gb74PlayWriteGate{APIRepository: f.db, entered: make(chan struct{}), release: make(chan struct{}), err: errors.New("test provisioning failure")}
 	a.db = gate
 	release := sync.OnceFunc(func() { close(gate.release) })
 	defer release()
@@ -2499,4 +2507,93 @@ func TestIssue74GB28181EnsureDoesNotReuseProvisionalSession(t *testing.T) {
 	}
 	gb74Status(t, gb74Call(b.handleGB28181Play, "POST", "/play", body, nil), http.StatusOK)
 	gb74Status(t, gb74Call(b.handleGB28181Play, "POST", "/play", body, nil), http.StatusOK)
+}
+
+func TestIssue74GB28181StopAndArchiveRestoreAreOrdered(t *testing.T) {
+	f := gb74NewFixture(t, gb74NewMediaEngine())
+	const device = "32010000001327000021"
+	f.seed(device, gb74Channel(device, "archived"))
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	id := gb28181.StreamID(device, device)
+	if err := f.db.UpsertCamera(ctx, id, "archived", "gb28181", "h264", "rtsp://127.0.0.1/live/test", "", "", true, "", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	if err := f.db.InsertRecording(ctx, &model.Recording{ID: id + "-recording", CameraID: id, FilePath: "/archive/test.mp4", Format: model.FormatH264, StartedAt: now, EndedAt: now.Add(time.Minute), FileSize: 100}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.db.ArchiveCameraDB(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.db.ArchiveAllRecordings(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	assertArchiveState := func(archived bool) {
+		t.Helper()
+		cam, err := f.db.GetCamera(ctx, id)
+		if err != nil || cam == nil || cam.Archived != archived {
+			t.Fatalf("expected archived camera=%t: %v %v", archived, cam, err)
+		}
+		wantCount := 0
+		if archived {
+			wantCount = 1
+		}
+		if count, _, err := f.db.GetArchiveGroupStats(ctx, id); err != nil || count != wantCount {
+			t.Fatalf("expected %d archived recordings, got %d: %v", wantCount, count, err)
+		}
+	}
+	h := f.handler()
+	h.camMgr = camera.NewCameraManager(&config.Config{Storage: config.StorageConfig{SegmentDuration: "1m"}}, nil, f.db, "")
+	body := fmt.Sprintf(`{"device_id":%q,"channel_id":%q}`, device, device)
+
+	// Stop wins before the API's configuration phase. The guarded sync
+	// fails without unarchiving either the camera or its recordings.
+	_, prepare, err := f.srv.PlayOwned(&gb28181.PlayInput{DeviceID: device, ChannelID: device}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gb74Status(t, gb74Call(h.handleGB28181StopPlay, "POST", "/stop", body, nil), http.StatusOK)
+	if err := prepare(func() error { return h.ensureGB28181Camera(ctx, device, device, id) }); !errors.Is(err, gb28181.ErrPlaySessionEnded) {
+		t.Fatalf("expected the ended dialog to reject setup, got %v", err)
+	}
+	assertArchiveState(true)
+
+	// This time Play enters the guard first, and Stop must wait for the
+	// configuration transaction instead of making successful Play stale.
+	gate := &gb74PlayWriteGate{APIRepository: f.db, entered: make(chan struct{}), release: make(chan struct{})}
+	release := sync.OnceFunc(func() { close(gate.release) })
+	defer release()
+	h.db = gate
+	playDone := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		r := gb74Request("POST", "/play", body, nil).WithContext(ctx)
+		w := httptest.NewRecorder()
+		h.handleGB28181Play(w, r)
+		playDone <- w
+	}()
+	select {
+	case <-gate.entered:
+	case <-ctx.Done():
+		t.Fatal("Play did not reach the gated configuration write")
+	}
+	stopDone := make(chan *httptest.ResponseRecorder, 1)
+	go func() { stopDone <- gb74Call(h.handleGB28181StopPlay, "POST", "/stop", body, nil) }()
+	select {
+	case res := <-stopDone:
+		t.Fatalf("Stop escaped the configuration write: %d %s", res.Code, res.Body)
+	case <-time.After(200 * time.Millisecond):
+		// Stop cannot invalidate the dialog while the guarded write is blocked.
+	}
+	assertArchiveState(true)
+	release()
+	for _, result := range []<-chan *httptest.ResponseRecorder{playDone, stopDone} {
+		select {
+		case res := <-result:
+			gb74Status(t, res, http.StatusOK)
+		case <-ctx.Done():
+			t.Fatal("Play or Stop did not complete after the gated write")
+		}
+	}
+	assertArchiveState(false)
 }

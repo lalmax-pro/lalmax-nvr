@@ -17,8 +17,8 @@ type Streams struct {
 	dialogClosed                  atomic.Bool
 	stopStage                     atomic.Uint32
 	mediaStopped                  atomic.Bool
-	// configPending is only read or written under the device playMutex.
-	configPending bool
+	// Reuse checks this without waiting on a camera database write.
+	configPending atomic.Bool
 	// The following dialog fields are protected by cleanupMu.
 	stopDone       chan struct{}
 	cleanupExpired bool

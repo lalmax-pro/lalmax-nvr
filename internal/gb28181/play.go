@@ -140,17 +140,45 @@ func (g *GB28181API) EnsurePlay(in *PlayInput) (string, error) {
 // ErrPlayProvisioning means the initial camera configuration has not committed.
 var ErrPlayProvisioning = errors.New("gb28181_play_provisioning")
 
-var errDialogEndedDuringInvite = errors.New("GB28181 device ended the SIP dialog during setup")
+// ErrPlaySessionEnded means this dialog closed or was replaced before the camera write.
+var ErrPlaySessionEnded = errors.New("GB28181 SIP dialog ended during setup")
 
-// playOwned returns a finalizer only when this call created the dialog.
-// A new dialog cannot be reused by EnsurePlay until finalized successfully.
-func (g *GB28181API) playOwned(in *PlayInput, reuse bool) (string, func(committed bool) error, error) {
-	var finalize func(bool) error
-	ssrc, err := g.play(in, reuse, &finalize)
-	return ssrc, finalize, err
+// playOwned returns a camera-sync guard for the exact generation selected.
+func (g *GB28181API) playOwned(in *PlayInput, reuse bool) (string, func(syncCamera func() error) error, error) {
+	var prepare func(func() error) error
+	ssrc, err := g.play(in, reuse, &prepare)
+	return ssrc, prepare, err
 }
 
-func (g *GB28181API) play(in *PlayInput, reuseExisting bool, finalize *func(bool) error) (string, error) {
+// preparePlayCamera linearizes camera configuration with local Stop and peer
+// BYE. If a Stop wins, do not write anything; if configuration wins, Stop waits
+// for the write. Never stop a reused dialog because its caller's write failed.
+func (g *GB28181API) preparePlayCamera(key string, stream *Streams, owned bool) func(func() error) error {
+	return func(syncCamera func() error) error {
+		err := func() error {
+			stream.cleanupMu.Lock()
+			defer stream.cleanupMu.Unlock()
+			if current, ok := g.streams.loadStream(key); !ok || current != stream || !stream.isPlaying() {
+				return ErrPlaySessionEnded
+			}
+			if err := syncCamera(); err != nil {
+				return err
+			}
+			if owned {
+				stream.configPending.Store(false)
+			}
+			return nil
+		}()
+		// Keep configPending set until cleanup starts if the first write
+		// failed, so another request cannot reuse a dialog being rolled back.
+		if err != nil && owned && stream.configPending.Load() && !errors.Is(err, ErrPlaySessionEnded) {
+			return errors.Join(err, g.stopPlay(key, stream))
+		}
+		return err
+	}
+}
+
+func (g *GB28181API) play(in *PlayInput, reuseExisting bool, prepare *func(func() error) error) (string, error) {
 	log := slog.With("device_id", in.DeviceID, "channel_id", in.ChannelID)
 	log.Info("starting play", "reuse_existing", reuseExisting)
 
@@ -181,11 +209,17 @@ func (g *GB28181API) play(in *PlayInput, reuseExisting bool, finalize *func(bool
 			return "", state
 		}
 	}
-	if hasExisting && reuseExisting && existing.configPending {
+	if hasExisting && reuseExisting && existing.configPending.Load() {
 		return "", ErrPlayProvisioning
 	}
 	if hasExisting && reuseExisting && existing.isPlaying() &&
 		(existing.InternalID == "" || existing.InternalID == in.InternalID) {
+		reuse := func() (string, error) {
+			if prepare != nil {
+				*prepare = g.preparePlayCamera(key, existing, false)
+			}
+			return existing.SSRC, nil
+		}
 		if g.mediaEngine == nil {
 			return "", fmt.Errorf("media engine unavailable")
 		}
@@ -200,20 +234,20 @@ func (g *GB28181API) play(in *PlayInput, reuseExisting bool, finalize *func(bool
 			(info.InFPS > 0 || (!info.LastFrameTime.IsZero() &&
 				time.Since(info.LastFrameTime) >= 0 && time.Since(info.LastFrameTime) <= 15*time.Second)) {
 			g.recoveryAttempts.Delete(key)
-			return existing.SSRC, nil
+			return reuse()
 		}
 		// Give a newly invited device time to publish before initiating
 		// another INVITE. One slow/missing media snapshot is not a fault.
 		if !existing.StartedAt.IsZero() && time.Since(existing.StartedAt) < 45*time.Second {
 			log.Debug("GB28181 publisher pending; keeping existing session", "session_id", existing.SessionID)
-			return existing.SSRC, nil
+			return reuse()
 		}
 		if last, ok := g.recoveryAttempts.Load(key); ok {
 			if at, ok := last.(time.Time); ok && time.Since(at) < 60*time.Second {
 				// Cooldown is a non-fatal state. Return the current session and
 				// allow the dashboard to continue polling instead of returning 500.
 				log.Debug("GB28181 recovery cooling down", "session_id", existing.SessionID)
-				return existing.SSRC, nil
+				return reuse()
 			}
 		}
 		log.Warn("GB28181 publisher unavailable beyond grace period; restarting", "session_id", existing.SessionID)
@@ -275,7 +309,7 @@ func (g *GB28181API) play(in *PlayInput, reuseExisting bool, finalize *func(bool
 	log.Debug("sending SIP INVITE", "port", rtpSession.Port)
 	var stream *Streams
 	inviteResult, err := g.sipPlayInvite(ch, in, rtpSession.Port, ssrc, rtpSession.SessionID, func(result *InviteResult) {
-		stream = g.trackPlayDialog(key, in.DeviceID, in.ChannelID, in.InternalID, rtpSession.SessionID, result, finalize != nil)
+		stream = g.trackPlayDialog(key, in.DeviceID, in.ChannelID, in.InternalID, rtpSession.SessionID, result, prepare != nil)
 	})
 	if err != nil && stream == nil {
 		log.Error("INVITE failed", "err", err)
@@ -288,24 +322,10 @@ func (g *GB28181API) play(in *PlayInput, reuseExisting bool, finalize *func(bool
 		return "", errors.Join(err, g.stopPlayWithWait(key, stream, false))
 	}
 	if !stream.isPlaying() {
-		return "", errDialogEndedDuringInvite
+		return "", ErrPlaySessionEnded
 	}
-	if finalize != nil {
-		*finalize = func(committed bool) error {
-			ch.device.playMutex.Lock()
-			defer ch.device.playMutex.Unlock()
-			if !stream.configPending {
-				return nil
-			}
-			stream.configPending = false
-			if !committed {
-				return g.stopPlay(key, stream)
-			}
-			if current, ok := g.streams.loadStream(key); !ok || current != stream || !stream.isPlaying() {
-				return errDialogEndedDuringInvite
-			}
-			return nil
-		}
+	if prepare != nil {
+		*prepare = g.preparePlayCamera(key, stream, true)
 	}
 	stream.cleanupLog().Info("[GB28181][PLAY]", "phase", "invite", "result", "ok", "stream_id", in.InternalID, "new_generation", stream.generation())
 	return inviteResult.SSRC, nil
@@ -384,7 +404,7 @@ func (g *GB28181API) Playback(in *PlaybackInput) (string, error) {
 		return "", errors.Join(err, g.stopPlayWithWait(key, stream, false))
 	}
 	if !stream.isPlaying() {
-		return "", errDialogEndedDuringInvite
+		return "", ErrPlaySessionEnded
 	}
 
 	log.Info("playback started", "ssrc", inviteResult.SSRC, "port", rtpSession.Port)
@@ -400,8 +420,8 @@ func (g *GB28181API) trackPlayDialog(key, deviceID, channelID, streamID, session
 		LocalIdentity: result.LocalIdentity, RemoteIdentity: result.RemoteIdentity,
 		FromTag: result.FromTag, ToTag: result.ToTag, RemoteURI: result.RemoteURI,
 		InviteCSeq: result.InviteCSeq, Transport: result.Transport, StartedAt: time.Now(),
-		configPending: configPending,
 	}
+	stream.configPending.Store(configPending)
 	g.streams.storeStream(key, stream)
 	return stream
 }

@@ -511,30 +511,37 @@ func TestInviteNegotiatedSSRCAndPeerBye(t *testing.T) {
 func TestPlayOwnedRollbackOnlyStopsCreatedGeneration(t *testing.T) {
 	api, _ := playDialogClient(t)
 	in := &PlayInput{DeviceID: "34020000001320000001", ChannelID: "34020000001320000002"}
-	_, finishA, err := api.playOwned(in, true)
+	_, prepareA, err := api.playOwned(in, true)
 	require.NoError(t, err)
-	require.NotNil(t, finishA, "ensure created A")
+	require.NotNil(t, prepareA, "ensure created A")
 	_, reused, err := api.playOwned(in, true)
 	require.ErrorIs(t, err, ErrPlayProvisioning)
 	require.Nil(t, reused, "uncommitted dialog is not reusable")
-	_, finishB, err := api.playOwned(in, false)
+	_, prepareB, err := api.playOwned(in, false)
 	require.NoError(t, err)
-	require.NotNil(t, finishB)
+	require.NotNil(t, prepareB)
 	k := playStreamKey(in.DeviceID, in.ChannelID)
 	b, ok := api.streams.loadStream(k)
 	require.True(t, ok)
-	require.NoError(t, finishA(false), "late failure from A must not stop B")
+	syncErr := errors.New("camera write failed")
+	require.ErrorIs(t, prepareA(func() error {
+		t.Fatal("a replaced dialog must not touch camera configuration")
+		return syncErr
+	}), ErrPlaySessionEnded)
 	live, ok := api.streams.loadStream(k)
 	require.True(t, ok)
 	require.Same(t, b, live)
 	require.True(t, live.isPlaying())
-	require.NoError(t, finishB(true))
+	require.NoError(t, prepareB(func() error { return nil }))
 	_, reused, err = api.playOwned(in, true)
 	require.NoError(t, err, "committed dialog is reusable")
-	require.Nil(t, reused, "reuse cannot roll back a committed dialog")
-	require.NoError(t, finishB(false), "completed finalizer cannot tear down a reused dialog")
-	require.True(t, api.streams.hasTrackedSession(in.DeviceID, in.ChannelID))
+	require.ErrorIs(t, reused(func() error { return syncErr }), syncErr)
+	require.True(t, api.streams.hasTrackedSession(in.DeviceID, in.ChannelID), "sync failure cannot close a reused dialog")
 	require.NoError(t, api.StopPlay(&StopPlayInput{DeviceID: in.DeviceID, ChannelID: in.ChannelID}))
+	require.ErrorIs(t, reused(func() error {
+		t.Fatal("a stopped dialog must not touch camera configuration")
+		return nil
+	}), ErrPlaySessionEnded)
 }
 
 func TestPlayRegistersDialogBeforePeerByeFromACK(t *testing.T) {
@@ -564,7 +571,7 @@ func TestPlayRegistersDialogBeforePeerByeFromACK(t *testing.T) {
 			} else {
 				_, err = api.Playback(&PlaybackInput{DeviceID: d, ChannelID: c})
 			}
-			require.ErrorIs(t, err, errDialogEndedDuringInvite)
+			require.ErrorIs(t, err, ErrPlaySessionEnded)
 			require.Equal(t, []int{200}, statuses)
 			require.False(t, api.streams.hasTrackedSession(d, c))
 			require.Equal(t, []string{"sess"}, api.mediaEngine.(*stubMediaEngine).stopped)

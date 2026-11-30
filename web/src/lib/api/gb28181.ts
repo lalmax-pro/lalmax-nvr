@@ -21,6 +21,10 @@ export function gb28181CleanupLabel(state: GB28181Channel['stop_state']): string
   }
 }
 
+export function isGB28181PlayProvisioning(error: unknown): boolean {
+  return error instanceof ApiRequestError && error.status === 409 && error.message === 'gb28181_play_provisioning';
+}
+
 export function gb28181ControlError(error: unknown): string {
   if (!(error instanceof Error)) return '国标点播操作失败';
   if (error.message === 'gb28181_play_provisioning') {
@@ -41,7 +45,7 @@ export function gb28181StopFeedback(error: unknown): { message: string; type: 'w
     && error.message === 'gb28181_cleanup_failed') {
     const result = error.body as { media_stopped?: boolean; dialog_closed?: boolean; retryable?: boolean };
     if (result.media_stopped === true && result.dialog_closed === false && result.retryable === false) {
-      return { message: '本地推流已停止，但设备未确认结束会话；可重新点播', type: 'warning' };
+      return { message: '本地推流已停止，但设备未确认结束会话', type: 'warning' };
     }
     if (result.media_stopped === false) {
       const dialog = result.dialog_closed === true ? '设备已确认结束会话' : '设备未确认结束会话';
