@@ -153,7 +153,7 @@ func (c *Conn) Serve() (err error) {
 		}
 
 		var mediaInfo *MediaInfo
-		if !c.check && c.observer != nil {
+		if c.observer != nil && (c.preferMediaKeyLookup || !c.check) {
 			var ok bool
 			if c.preferMediaKeyLookup {
 				mediaInfo, ok = c.observer.GetMediaInfoByKey(c.key)
@@ -162,6 +162,9 @@ func (c *Conn) Serve() (err error) {
 					return fmt.Errorf("get mediaInfo:%s", c.key)
 				}
 				expectedSSRC = mediaInfo.Ssrc
+				if c.check {
+					mediaInfo = nil
+				}
 			} else if pkt.SSRC != 0 {
 				mediaInfo, ok = c.observer.CheckSsrc(pkt.SSRC)
 				if !ok {

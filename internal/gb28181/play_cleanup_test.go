@@ -207,3 +207,28 @@ func TestLateByeWhileReplacementInviteIsInFlight(t *testing.T) {
 	require.False(t, f.api.handleLatePlayByeResponse(response))
 	require.Equal(t, []string{"receiver-A"}, f.media.stopped)
 }
+
+func TestFailedReceiverRemainsRetryableAfterTombstoneExpiry(t *testing.T) {
+	f := newCleanupFixture(t)
+	f.media.stopRTPErr = fmt.Errorf("media engine unavailable")
+	result := f.stop()
+	first := cleanupReceive(t, f.requests)
+	close(first.tx.done)
+	require.Error(t, cleanupReceive(t, result))
+	done := f.stream.stopDone
+	f.timers[cleanupTestBackoff] <- time.Now()
+	retry := cleanupReceive(t, f.requests)
+	retry.tx.responses <- sip.NewResponseFromRequest(retry.request, 408, "Request Timeout", nil)
+	require.Eventually(t, func() bool { return f.stream.Lifecycle().State == "cleanup_failed" }, time.Second, time.Millisecond)
+	f.timers[cleanupTestTTL] <- time.Now()
+	cleanupReceive(t, done)
+	key := playStreamKey(f.stream.DeviceID, f.stream.ChannelID)
+	current, ok := f.api.streams.loadStream(key)
+	require.True(t, ok)
+	require.Equal(t, "receiver-A", current.SessionID)
+	f.media.stopRTPErr = nil
+	require.Error(t, cleanupReceive(t, f.stop()), "SIP dialog remains unconfirmed")
+	require.True(t, f.stream.mediaStopped.Load())
+	_, ok = f.api.streams.loadStream(key)
+	require.False(t, ok)
+}

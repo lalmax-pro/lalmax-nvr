@@ -145,15 +145,13 @@ func (g *GB28181API) logout(deviceID string) {
 		dev.playMutex.Lock()
 		defer dev.playMutex.Unlock()
 		wasOnline = dev.IsOnline
-		dev.Channels.Range(func(key, value any) bool {
-			ch := value.(*Channel)
-			streamKey := "play:" + deviceID + ":" + ch.ChannelID
-			if stream, loaded := g.streams.loadStream(streamKey); loaded {
-				if stream.stopStage.Load() != stopPlaying {
-					return true // An explicit Stop owns recovery; REGISTER is not BYE confirmation.
-				}
-				if err := g.finishPlay(streamKey, stream); err != nil {
-					slog.Warn("[GB28181][STOP] logout cleanup failed", "device_id", deviceID, "channel_id", ch.ChannelID)
+		g.streams.streams.Range(func(key, value any) bool {
+			stream := value.(*Streams)
+			if stream.DeviceID == deviceID {
+				// Close the receiver and mark the dialog before releasing the device
+				// lock, but do not wait for the outgoing SIP transaction.
+				if err := g.stopPlayWithWait(key.(string), stream, false); err != nil {
+					slog.Warn("[GB28181][STOP] logout cleanup incomplete", "device_id", deviceID, "channel_id", stream.ChannelID, "error", err)
 				}
 			}
 			return true
@@ -245,6 +243,7 @@ func (g *GB28181API) handlerMessage(req *sip.Request, tx sip.ServerTransaction) 
 
 	var msg struct {
 		CmdType string `xml:"CmdType"`
+		Status  string `xml:"Status"`
 	}
 	if err := xmlUnmarshal(body, &msg); err != nil {
 		slog.Error("[SIP] MESSAGE xml decode error", "device_id", deviceID, "error", err, "body", string(body))
@@ -261,7 +260,11 @@ func (g *GB28181API) handlerMessage(req *sip.Request, tx sip.ServerTransaction) 
 	case "RecordInfo":
 		g.handleRecordInfoResponse(deviceID, body)
 	case "Keepalive":
-		g.handleKeepaliveFromRequest(deviceID, source, "OK", req.Transport())
+		status := strings.ToUpper(strings.TrimSpace(msg.Status))
+		if status == "" {
+			status = "OK"
+		}
+		g.handleKeepaliveFromRequest(deviceID, source, status, req.Transport())
 	case "Alarm":
 		if g.svr != nil && g.svr.alarm != nil {
 			g.svr.alarm.HandleAlarm(deviceID, body)

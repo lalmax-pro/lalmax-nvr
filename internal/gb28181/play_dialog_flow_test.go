@@ -440,3 +440,70 @@ func TestBuildPlaySDPStreamNumberAndPlaybackFields(t *testing.T) {
 	require.True(t, strings.Contains(sdp, "y=0000000033"))
 	require.True(t, strings.Contains(sdp, "f= v/2/1///a/1///"))
 }
+
+type negotiatedSSRCMedia struct {
+	*stubMediaEngine
+	updated uint32
+}
+
+func (m *negotiatedSSRCMedia) UpdateRTPReceiveSSRC(_ context.Context, sessionID string, ssrc uint32) error {
+	if sessionID != "sess" {
+		return errors.New("wrong receiver ID")
+	}
+	m.updated = ssrc
+	return nil
+}
+
+func TestInviteNegotiatedSSRCAndPeerBye(t *testing.T) {
+	for _, playback := range []bool{false, true} {
+		name := "live"
+		if playback {
+			name = "playback"
+		}
+		t.Run(name, func(t *testing.T) {
+			api, requester := playDialogClient(t)
+			engine := &negotiatedSSRCMedia{stubMediaEngine: &stubMediaEngine{}}
+			api.mediaEngine = engine
+			requester.handler = func(req *sip.Request) []*sip.Response {
+				if req.Method == sip.ACK {
+					require.Equal(t, uint32(1234567890), engine.updated, "receiver must update before ACK")
+					return nil
+				}
+				require.Equal(t, sip.INVITE, req.Method)
+				require.NotContains(t, string(req.Body()), "y=1234567890")
+				res := sip.NewResponseFromRequest(req, 200, "OK", []byte("v=0\r\ny=1234567890\r\n"))
+				return []*sip.Response{res}
+			}
+			const d, c = "34020000001320000001", "34020000001320000002"
+			var ssrc string
+			var err error
+			if playback {
+				ssrc, err = api.Playback(&PlaybackInput{DeviceID: d, ChannelID: c, StartTime: time.Now().Add(-time.Hour), EndTime: time.Now()})
+			} else {
+				ssrc, err = api.Play(&PlayInput{DeviceID: d, ChannelID: c})
+			}
+			require.NoError(t, err)
+			require.Equal(t, "1234567890", ssrc)
+			require.Equal(t, uint32(1234567890), engine.updated)
+			req := requester.Requests()[0]
+			stream, ok := api.streams.loadStream(playStreamKey(d, c))
+			require.True(t, ok)
+			require.Equal(t, ssrc, stream.SSRC)
+			require.Equal(t, req.From().Address.User, stream.LocalIdentity.User)
+			require.NotEqual(t, api.cfg.ID, stream.LocalIdentity.User)
+			bye := sip.NewRequest(sip.BYE, stream.LocalIdentity)
+			bye.AppendHeader(&sip.FromHeader{Address: stream.RemoteIdentity, Params: sip.NewParams()})
+			bye.From().Params.Add("tag", stream.ToTag)
+			bye.AppendHeader(&sip.ToHeader{Address: stream.LocalIdentity, Params: sip.NewParams()})
+			bye.To().Params.Add("tag", stream.FromTag)
+			id := sip.CallIDHeader(stream.CallID)
+			bye.AppendHeader(&id)
+			bye.AppendHeader(&sip.CSeqHeader{SeqNo: 1, MethodName: sip.BYE})
+			tx := newFakeServerTx()
+			api.handlerBye(bye, tx)
+			require.Equal(t, []int{200}, tx.StatusCodes())
+			require.False(t, api.streams.hasTrackedSession(d, c))
+			require.Equal(t, []string{"sess"}, engine.stopped)
+		})
+	}
+}

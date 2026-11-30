@@ -43,11 +43,12 @@ func (s *CleanupStatus) Error() string { return "gb28181_" + s.State }
 
 func (s *Streams) Lifecycle() *CleanupStatus {
 	stage := s.stopStage.Load()
+	mediaStopped := s.mediaStopped.Load()
 	return &CleanupStatus{
 		State:        [...]string{"playing", "stop_pending", "cleanup_pending", "cleanup_failed", "stopped"}[stage],
-		MediaStopped: s.mediaStopped.Load(),
+		MediaStopped: mediaStopped,
 		DialogClosed: s.dialogClosed.Load(),
-		Retryable:    stage == stopPending || stage == cleanupPending,
+		Retryable:    stage == stopPending || stage == cleanupPending || (stage == cleanupFailed && !mediaStopped),
 	}
 }
 
@@ -88,7 +89,9 @@ func (g *GB28181API) finishPlay(key string, stream *Streams) error {
 		return nil
 	}
 	stream.dialogClosed.Store(true)
-	stream.stopStage.Store(cleanupPending)
+	if stream.stopStage.Load() != cleanupFailed {
+		stream.stopStage.Store(cleanupPending)
+	}
 	if err := g.closePlayMedia(stream); err != nil {
 		// A device-initiated BYE may be the first event to stop this
 		// dialog. Even without an HTTP Stop, retry local cleanup.
@@ -110,6 +113,10 @@ func (g *GB28181API) finishPlay(key string, stream *Streams) error {
 }
 
 func (g *GB28181API) stopPlay(key string, stream *Streams) error {
+	return g.stopPlayWithWait(key, stream, true)
+}
+
+func (g *GB28181API) stopPlayWithWait(key string, stream *Streams, wait bool) error {
 	stream.cleanupMu.Lock()
 	if current, ok := g.streams.loadStream(key); !ok || current != stream {
 		stream.cleanupMu.Unlock()
@@ -120,6 +127,16 @@ func (g *GB28181API) stopPlay(key string, stream *Streams) error {
 		return g.finishPlay(key, stream)
 	}
 	if stream.stopStage.Load() != stopPlaying {
+		if stream.stopStage.Load() == cleanupFailed && !stream.mediaStopped.Load() {
+			if err := g.closePlayMedia(stream); err != nil {
+				status := stream.Lifecycle()
+				stream.cleanupMu.Unlock()
+				return fmt.Errorf("%w: %v", status, err)
+			}
+		}
+		if stream.cleanupExpired && stream.mediaStopped.Load() {
+			g.streams.streams.CompareAndDelete(key, stream)
+		}
 		status := stream.Lifecycle()
 		stream.cleanupMu.Unlock()
 		return status
@@ -142,6 +159,9 @@ func (g *GB28181API) stopPlay(key string, stream *Streams) error {
 
 	firstResult := make(chan error, 1)
 	go g.recoverPlayStop(ctx, key, stream, timing, firstResult, done)
+	if !wait {
+		return mediaErr
+	}
 	var byeErr error
 	select {
 	case byeErr = <-firstResult:
@@ -240,8 +260,12 @@ func (g *GB28181API) recoverPlayStop(ctx context.Context, key string, stream *St
 	stream.cleanupMu.Lock()
 	defer stream.cleanupMu.Unlock()
 	if current, exists := g.streams.loadStream(key); exists && current == stream {
-		// One last best-effort local cleanup if the engine previously returned an error.
-		_ = g.closePlayMedia(stream)
+		stream.cleanupExpired = true
+		// Keep the session ID available for later Stop calls if the
+		// receiver could not be closed.
+		if err := g.closePlayMedia(stream); err != nil {
+			return
+		}
 		if g.streams.streams.CompareAndDelete(key, stream) {
 			log.Warn("[GB28181][CLEANUP]", "phase", "expire", "dialog_closed", stream.dialogClosed.Load(), "media_stopped", stream.mediaStopped.Load())
 		}

@@ -116,3 +116,12 @@ it('shows pending SIP cleanup after Stop and blocks play without changing record
   expect((view.getByTitle('重启推流') as HTMLButtonElement).disabled).toBe(true);
   expect(playGB28181Stream).not.toHaveBeenCalled();
 });
+
+it('sends an explicit Stop even when the device directory cannot be fetched', async () => {
+  const view = render(Devices, { initialTab: 'gb28181' });
+  const stop = await view.findByTitle('停止推流');
+  vi.mocked(listGB28181Devices).mockRejectedValueOnce(new Error('directory unavailable'));
+  await fireEvent.click(stop);
+  await waitFor(() => expect(stopGB28181Stream).toHaveBeenCalledWith('device', 'channel'));
+  expect(playGB28181Stream).not.toHaveBeenCalled();
+});

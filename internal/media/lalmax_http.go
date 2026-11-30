@@ -24,7 +24,7 @@ import (
 
 // lal ErrorCodeGroupNotFound — group not in lalmax yet (e.g. GB28181 RTP port open, no packets).
 const (
-	lalErrorCodeGroupNotFound = 1001
+	lalErrorCodeGroupNotFound         = 1001
 	lalErrorCodeRTPPubSessionNotFound = 1003
 )
 
@@ -209,6 +209,11 @@ func (e *LalmaxHTTP) StartRTPReceive(ctx context.Context, req StartRTPReceiveReq
 		return nil, err
 	}
 	return &StreamSession{SessionID: firstNonEmpty(resp.Data.SessionID, resp.Data.ID), StreamID: req.StreamID, AppName: req.AppName, Protocol: "rtp", Port: resp.Data.Port, StartedAt: time.Now()}, nil
+}
+
+func (e *LalmaxHTTP) UpdateRTPReceiveSSRC(ctx context.Context, sessionID string, ssrc uint32) error {
+	var resp lalResp[json.RawMessage]
+	return e.postJSON(ctx, "/api/ctrl/update_rtp_pub_ssrc", nil, map[string]any{"session_id": sessionID, "expected_ssrc": ssrc}, &resp)
 }
 
 func (e *LalmaxHTTP) StopRTPReceive(ctx context.Context, sessionID string) error {
@@ -629,15 +634,15 @@ type rtpPubPayload struct {
 }
 
 type groupPayload struct {
-	StreamName string           `json:"stream_name"`
-	AppName    string           `json:"app_name"`
-	AudioCodec string           `json:"audio_codec"`
-	VideoCodec string           `json:"video_codec"`
-	Pub        sessionPayload   `json:"pub"`
-	Subs       []sessionPayload `json:"subs"`
-	Pull       sessionPayload   `json:"pull"`
-	LastVideoFrameUnixSec int64 `json:"last_video_frame_unix_sec"`
-	FPS        []struct {
+	StreamName            string           `json:"stream_name"`
+	AppName               string           `json:"app_name"`
+	AudioCodec            string           `json:"audio_codec"`
+	VideoCodec            string           `json:"video_codec"`
+	Pub                   sessionPayload   `json:"pub"`
+	Subs                  []sessionPayload `json:"subs"`
+	Pull                  sessionPayload   `json:"pull"`
+	LastVideoFrameUnixSec int64            `json:"last_video_frame_unix_sec"`
+	FPS                   []struct {
 		UnixSec int64   `json:"unix_sec"`
 		V       float64 `json:"v"`
 		Value   float64 `json:"value"`

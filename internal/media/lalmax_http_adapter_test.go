@@ -80,6 +80,12 @@ func TestHTTPAdapterPullAndRTPRequests(t *testing.T) {
 			require.Equal(t, float64(1), got.body["is_tcp_flag"])
 		}
 	}
+	require.NoError(t, e.UpdateRTPReceiveSSRC(ctx, "session", 1234567890))
+	update := <-requests
+	require.Equal(t, "/api/ctrl/update_rtp_pub_ssrc", update.path)
+	require.Equal(t, "session", update.body["session_id"])
+	require.Equal(t, float64(1234567890), update.body["expected_ssrc"])
+
 	require.NoError(t, e.StopPull(ctx, "cam space"))
 	got := <-requests
 	require.Equal(t, "/api/ctrl/stop_relay_pull", got.path)

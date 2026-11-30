@@ -450,11 +450,13 @@
     if (pendingGBStreams.has(key)) return;
     pendingGBStreams = new Set([...pendingGBStreams, key]);
     try {
-      const current = (await listGB28181Devices()).devices
-        .find(d => d.device_id === device.device_id)?.channels.find(ch => ch.channel_id === channelId);
-      if (!current) throw new Error('国标通道已不可用');
-      if (action === 'stop' || (action === 'restart' && current.is_playing)) {
+      if (action === 'stop') {
         await stopGB28181Stream(device.device_id, channelId);
+      } else if (action === 'restart') {
+        const current = (await listGB28181Devices()).devices
+          .find(d => d.device_id === device.device_id)?.channels.find(ch => ch.channel_id === channelId);
+        if (!current) throw new Error('国标通道已不可用');
+        if (current.is_playing) await stopGB28181Stream(device.device_id, channelId);
       }
       if (action !== 'stop') {
         await playGB28181Stream({ device_id: device.device_id, channel_id: channelId });

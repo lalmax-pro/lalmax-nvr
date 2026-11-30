@@ -167,7 +167,7 @@ func TestHandlerRegisterDigestSuccessMarksDeviceOnline(t *testing.T) {
 }
 
 func TestHandlerRegisterLogoutStopsChannelStreams(t *testing.T) {
-	api, _, store, _ := newRegisterTestAPI(t, "secret")
+	api, _, store, requester := newRegisterTestAPI(t, "secret")
 	const deviceID = "34020000001320000002"
 	const channelID = "34020000001320000002"
 	req := registerRequest(deviceID, "3600")
@@ -176,12 +176,19 @@ func TestHandlerRegisterLogoutStopsChannelStreams(t *testing.T) {
 	dev, _ := store.Load(deviceID)
 	dev.Channels.Store(channelID, &Channel{ChannelID: channelID, device: dev})
 	key := playStreamKey(deviceID, channelID)
-	api.streams.storeStream(key, &Streams{DeviceID: deviceID, ChannelID: channelID})
+	api.streams.storeStream(key, &Streams{DeviceID: deviceID, ChannelID: channelID, CallID: "logout-dialog", FromTag: "local", ToTag: "remote", InviteCSeq: 1})
 	t.Cleanup(func() { api.streams.deleteStream(key) })
 
 	logout := registerRequest(deviceID, "0")
 	require.Equal(t, []int{200}, answerDigestChallenge(t, api, logout, "secret").StatusCodes())
-	require.False(t, api.streams.hasTrackedSession(deviceID, channelID))
+	require.Eventually(t, func() bool { return !api.streams.hasTrackedSession(deviceID, channelID) }, time.Second, time.Millisecond)
+	var found bool
+	for _, sent := range requester.Requests() {
+		if sent.Method == sip.BYE && sent.CallID().Value() == "logout-dialog" {
+			found = true
+		}
+	}
+	require.True(t, found, "logout must send BYE on the active dialog")
 }
 
 func TestHandlerMessageDispatch(t *testing.T) {
@@ -334,4 +341,25 @@ func indexOf(haystack, needle string) int {
 		}
 	}
 	return -1
+}
+
+func TestMessageKeepaliveErrorDoesNotRestoreRoute(t *testing.T) {
+	api, _, store, _ := newRegisterTestAPI(t, "secret")
+	const id = "34020000001320000003"
+	dev := &Device{DeviceID: id, Address: "192.0.2.20:5060", LastRegisterAt: time.Now(), RegisteredTransport: "UDP"}
+	store.Store(id, dev)
+	send := func(status string) {
+		req := newTestInboundRequest(sip.MESSAGE, id, api.cfg.ID, "<Notify><CmdType>Keepalive</CmdType><Status>"+status+"</Status></Notify>")
+		req.SetTransport("UDP")
+		req.SetSource(dev.Address)
+		tx := newFakeServerTx()
+		api.handlerMessage(req, tx)
+		require.Equal(t, []int{200}, tx.StatusCodes())
+	}
+	send("ERROR")
+	require.Empty(t, dev.messagingSnapshot().transport)
+	require.False(t, dev.messagingSnapshot().online)
+	send("OK")
+	require.Equal(t, "UDP", dev.messagingSnapshot().transport)
+	require.True(t, dev.messagingSnapshot().online)
 }

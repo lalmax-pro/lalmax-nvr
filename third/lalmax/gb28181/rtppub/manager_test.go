@@ -125,3 +125,27 @@ func TestNewManagerUsesConfiguredPortRangeAfterListenPort(t *testing.T) {
 		t.Fatalf("port range = [%d,%d], want [31001,31010]", manager.portMin, manager.portMax)
 	}
 }
+
+func TestManagerUpdatesExpectedSSRCForExactSession(t *testing.T) {
+	m := newTestManager(t)
+	resp := m.Start(base.ApiCtrlStartRtpPubReq{StreamName: "update-ssrc", Port: int(freeTCPPort(t)), IsTcpFlag: 1, ExpectedSSRC: 123})
+	if resp.ErrorCode != base.ErrorCodeSucc {
+		t.Fatalf("start: %+v", resp)
+	}
+	defer m.StopAll()
+	id := resp.Data.SessionId
+	m.mu.Lock()
+	key := m.sessionsByID[id].MediaKey
+	m.mu.Unlock()
+	prior, _ := m.GetMediaInfoByKey(key)
+	if err := m.UpdateExpectedSSRC("unrelated", 456); !errors.Is(err, errSessionNotFound) {
+		t.Fatalf("unexpected update result: %v", err)
+	}
+	if err := m.UpdateExpectedSSRC(id, 456); err != nil {
+		t.Fatal(err)
+	}
+	after, _ := m.GetMediaInfoByKey(key)
+	if prior.Ssrc != 123 || after.Ssrc != 456 {
+		t.Fatalf("unexpected SSRC snapshots: %d -> %d", prior.Ssrc, after.Ssrc)
+	}
+}

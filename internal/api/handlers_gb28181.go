@@ -108,12 +108,16 @@ func (h *Handler) handleGB28181Play(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusServiceUnavailable, "camera manager unavailable")
 		return
 	}
-	if err := h.ensureGB28181Camera(r.Context(), req.DeviceID, req.ChannelID, streamID); err != nil {
-		log.Warn("[GB28181][PLAY]", "phase", "ensure_camera", "result", "failed")
+	// Validate the camera ID without mutating an archived camera before INVITE.
+	if h.db == nil {
+		writeError(w, http.StatusServiceUnavailable, "database unavailable")
+		return
+	}
+	existing, cameraErr := h.db.GetCamera(r.Context(), streamID)
+	if cameraErr != nil || (existing != nil && existing.Protocol != "gb28181") {
 		writeError(w, http.StatusInternalServerError, "GB28181 camera registration failed")
 		return
 	}
-	log.Info("[GB28181][PLAY]", "phase", "ensure_camera", "result", "ok")
 
 	playInput := &gb28181.PlayInput{
 		DeviceID:   req.DeviceID,
@@ -138,6 +142,18 @@ func (h *Handler) handleGB28181Play(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	if err := h.ensureGB28181Camera(r.Context(), req.DeviceID, req.ChannelID, streamID); err != nil {
+		log.Warn("[GB28181][PLAY]", "phase", "ensure_camera", "result", "failed")
+		if !req.Ensure {
+			if stopErr := h.gb28181Server.StopPlay(&gb28181.StopPlayInput{DeviceID: req.DeviceID, ChannelID: req.ChannelID}); stopErr != nil {
+				log.Warn("GB28181 cleanup after camera registration failure", "error", stopErr)
+			}
+		}
+		writeError(w, http.StatusInternalServerError, "GB28181 camera registration failed")
+		return
+	}
+	log.Info("[GB28181][PLAY]", "phase", "ensure_camera", "result", "ok")
+
 	log.Info("[GB28181][PLAY]", "phase", "invite", "result", "ok")
 	h.logSuccess(r, "gb28181.play", "gb28181", req.DeviceID+"/"+req.ChannelID, "GB28181 live play started", map[string]any{"stream_id": streamID})
 	if !req.Ensure {

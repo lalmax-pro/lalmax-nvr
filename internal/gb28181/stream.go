@@ -6,19 +6,23 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/emiago/sipgo/sip"
 )
 
 // Streams represents an active GB28181 media stream.
 type Streams struct {
-	cleanupMu    sync.Mutex
-	dialogClosed atomic.Bool
-	stopStage    atomic.Uint32
-	mediaStopped atomic.Bool
+	LocalIdentity, RemoteIdentity sip.Uri
+	cleanupMu                     sync.Mutex
+	dialogClosed                  atomic.Bool
+	stopStage                     atomic.Uint32
+	mediaStopped                  atomic.Bool
 	// The following dialog fields are protected by cleanupMu.
-	stopDone   chan struct{}
-	localCSeq  uint32
-	byeReplies [2]byeReply
-	stopCancel context.CancelFunc
+	stopDone       chan struct{}
+	cleanupExpired bool
+	localCSeq      uint32
+	byeReplies     [2]byeReply
+	stopCancel     context.CancelFunc
 
 	DeviceID   string
 	ChannelID  string

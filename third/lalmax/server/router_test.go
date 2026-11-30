@@ -269,6 +269,18 @@ func TestRtpPubStartStop(t *testing.T) {
 	}
 
 	r = httptest.NewRecorder()
+	update := fmt.Sprintf(`{"session_id":%q,"expected_ssrc":1234567890}`, startResp.Data.SessionId)
+	req = httptest.NewRequest("POST", "/api/ctrl/update_rtp_pub_ssrc", bytes.NewBufferString(update))
+	max.router.ServeHTTP(r, req)
+	var updated base.ApiCtrlStopRelayPullResp
+	if r.Code != http.StatusOK {
+		t.Fatalf("update_rtp_pub_ssrc HTTP status: %d", r.Code)
+	}
+	if err := json.NewDecoder(r.Body).Decode(&updated); err != nil || updated.ErrorCode != base.ErrorCodeSucc {
+		t.Fatalf("update_rtp_pub_ssrc failed: %+v, %v", updated, err)
+	}
+
+	r = httptest.NewRecorder()
 	req = httptest.NewRequest("POST", "/api/ctrl/stop_rtp_pub?stream_name=rtp_pub_test", nil)
 	max.router.ServeHTTP(r, req)
 	resp = r.Result()

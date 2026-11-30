@@ -2377,3 +2377,25 @@ func TestGB28181ControlRoutePermissions(t *testing.T) {
 		})
 	}
 }
+
+func TestIssue74FailedGB28181PlayPreservesArchive(t *testing.T) {
+	f := gb74NewFixture(t, gb74NewMediaEngine())
+	const device = "34020000001110000013"
+	const channel = "34020000001320000013"
+	f.seedOffline(device, gb74Channel(channel, "Archived"))
+	id := gb28181.StreamID(device, channel)
+	ctx := context.Background()
+	if err := f.db.UpsertCamera(ctx, id, "Archived", "gb28181", "h264", "rtsp://127.0.0.1/live/test", "", "", true, "", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.db.ArchiveCameraDB(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	h := gb74NewHandler(f.db, f.engine, f.srv)
+	rr := gb74Call(h.handleGB28181Play, "POST", "/play", fmt.Sprintf(`{"device_id":%q,"channel_id":%q}`, device, channel), nil)
+	gb74Status(t, rr, http.StatusInternalServerError)
+	cam, err := f.db.GetCamera(ctx, id)
+	if err != nil || cam == nil || !cam.Archived {
+		t.Fatalf("failed Play changed archive: %v %v", cam, err)
+	}
+}
