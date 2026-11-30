@@ -511,26 +511,74 @@ func TestInviteNegotiatedSSRCAndPeerBye(t *testing.T) {
 func TestPlayOwnedRollbackOnlyStopsCreatedGeneration(t *testing.T) {
 	api, _ := playDialogClient(t)
 	in := &PlayInput{DeviceID: "34020000001320000001", ChannelID: "34020000001320000002"}
-	_, rollbackA, err := api.playOwned(in, true)
+	_, finishA, err := api.playOwned(in, true)
 	require.NoError(t, err)
-	require.NotNil(t, rollbackA, "ensure created A")
+	require.NotNil(t, finishA, "ensure created A")
 	_, reused, err := api.playOwned(in, true)
+	require.ErrorIs(t, err, ErrPlayProvisioning)
+	require.Nil(t, reused, "uncommitted dialog is not reusable")
+	_, finishB, err := api.playOwned(in, false)
 	require.NoError(t, err)
-	require.Nil(t, reused, "an ensure that reuses A cannot roll it back")
-	_, rollbackB, err := api.playOwned(in, false)
-	require.NoError(t, err)
-	require.NotNil(t, rollbackB)
+	require.NotNil(t, finishB)
 	k := playStreamKey(in.DeviceID, in.ChannelID)
 	b, ok := api.streams.loadStream(k)
 	require.True(t, ok)
-	require.NoError(t, rollbackA(), "late failure from A must not stop B")
+	require.NoError(t, finishA(false), "late failure from A must not stop B")
 	live, ok := api.streams.loadStream(k)
 	require.True(t, ok)
 	require.Same(t, b, live)
 	require.True(t, live.isPlaying())
-	require.NoError(t, rollbackB())
-	_, ok = api.streams.loadStream(k)
-	require.False(t, ok)
+	require.NoError(t, finishB(true))
+	_, reused, err = api.playOwned(in, true)
+	require.NoError(t, err, "committed dialog is reusable")
+	require.Nil(t, reused, "reuse cannot roll back a committed dialog")
+	require.NoError(t, finishB(false), "completed finalizer cannot tear down a reused dialog")
+	require.True(t, api.streams.hasTrackedSession(in.DeviceID, in.ChannelID))
+	require.NoError(t, api.StopPlay(&StopPlayInput{DeviceID: in.DeviceID, ChannelID: in.ChannelID}))
+}
+
+func TestPlayRegistersDialogBeforePeerByeFromACK(t *testing.T) {
+	for _, name := range []string{"live", "playback"} {
+		t.Run(name, func(t *testing.T) {
+			api, requester := playDialogClient(t)
+			const d, c = "34020000001320000001", "34020000001320000002"
+			var statuses []int
+			requester.handler = func(req *sip.Request) []*sip.Response {
+				if req.Method == sip.ACK {
+					// The fake peer responds to the ACK before WriteRequest returns.
+					bye := sip.NewRequest(sip.BYE, req.From().Address)
+					bye.AppendHeader(&sip.FromHeader{Address: req.To().Address, Params: req.To().Params.Clone()})
+					bye.AppendHeader(&sip.ToHeader{Address: req.From().Address, Params: req.From().Params.Clone()})
+					bye.AppendHeader(sip.HeaderClone(req.CallID()))
+					bye.AppendHeader(&sip.CSeqHeader{SeqNo: 1, MethodName: sip.BYE})
+					tx := newFakeServerTx()
+					api.handlerBye(bye, tx)
+					statuses = tx.StatusCodes()
+					return nil
+				}
+				return []*sip.Response{sip.NewResponseFromRequest(req, 200, "OK", nil)}
+			}
+			var err error
+			if name == "live" {
+				_, err = api.Play(&PlayInput{DeviceID: d, ChannelID: c})
+			} else {
+				_, err = api.Playback(&PlaybackInput{DeviceID: d, ChannelID: c})
+			}
+			require.ErrorIs(t, err, errDialogEndedDuringInvite)
+			require.Equal(t, []int{200}, statuses)
+			require.False(t, api.streams.hasTrackedSession(d, c))
+			require.Equal(t, []string{"sess"}, api.mediaEngine.(*stubMediaEngine).stopped)
+		})
+	}
+}
+
+func TestSSRCWrapSkipsAllZeroOnly(t *testing.T) {
+	m := &streamsManager{ssrc: 8998}
+	require.Equal(t, "0000008999", m.getSSRC("4400000000"))
+	require.Equal(t, "0000000001", m.getSSRC("4400000000"))
+	require.Equal(t, "0000000002", m.getSSRC("4400000000"))
+	m = &streamsManager{ssrc: 8999}
+	require.Equal(t, "0200000000", m.getSSRC("3402000000"))
 }
 
 func TestNegotiatedSSRCFailureRetainsReceiverForRetry(t *testing.T) {

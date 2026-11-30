@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { gb28181CleanupLabel, gb28181ControlError } from '$lib/api/gb28181';
+  import { gb28181CleanupLabel, gb28181ControlError, gb28181StopFeedback } from '$lib/api/gb28181';
   import { onMount } from 'svelte';
   import { 
     listGB28181Devices, playGB28181Stream, stopGB28181Stream, deleteGB28181Device,
@@ -463,7 +463,12 @@
       }
       showToast(action === 'restart' ? '重启推流成功' : action === 'play' ? '点播会话已建立' : '点播会话已停止', 'success');
     } catch (e) {
-      showToast(gb28181ControlError(e), 'error');
+      if (action === 'stop') {
+        const { message, type } = gb28181StopFeedback(e);
+        showToast(message, type);
+      } else {
+        showToast(gb28181ControlError(e), 'error');
+      }
     } finally {
       await loadGB28181Devices(true);
       pendingGBStreams = new Set([...pendingGBStreams].filter(id => id !== key));

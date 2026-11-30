@@ -17,6 +17,8 @@ type Streams struct {
 	dialogClosed                  atomic.Bool
 	stopStage                     atomic.Uint32
 	mediaStopped                  atomic.Bool
+	// configPending is only read or written under the device playMutex.
+	configPending bool
 	// The following dialog fields are protected by cleanupMu.
 	stopDone       chan struct{}
 	cleanupExpired bool
@@ -47,10 +49,14 @@ type streamsManager struct {
 var globalStreams = &streamsManager{}
 
 func (m *streamsManager) getSSRC(domain string) string {
-	v := atomic.AddUint32(&m.ssrc, 1)
-	ssrc := v % 9000
-	key := fmt.Sprintf("0%s%04d", domain[3:8], ssrc)
-	return key
+	prefix := "0" + domain[3:8]
+	for {
+		v := atomic.AddUint32(&m.ssrc, 1) % 9000
+		// The sequence may wrap to zero, but an all-zero SSRC is invalid.
+		if v != 0 || prefix != "000000" {
+			return fmt.Sprintf("%s%04d", prefix, v)
+		}
+	}
 }
 
 func (m *streamsManager) loadStream(key string) (*Streams, bool) {

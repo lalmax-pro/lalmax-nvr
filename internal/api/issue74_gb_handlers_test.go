@@ -2451,3 +2451,52 @@ func TestIssue74GB28181ConfigFailurePreservesArchiveAndStopsOwnedEnsure(t *testi
 	}
 	t.Fatal("expected channel missing from the directory")
 }
+
+// Delays only the first request's camera write, without blocking the database.
+type gb74PlayWriteGate struct {
+	storage.APIRepository
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (g *gb74PlayWriteGate) SetCameraStream(_ context.Context, _, _ string) error {
+	close(g.entered)
+	<-g.release
+	return errors.New("test provisioning failure")
+}
+
+func TestIssue74GB28181EnsureDoesNotReuseProvisionalSession(t *testing.T) {
+	f := gb74NewFixture(t, gb74NewMediaEngine())
+	const device = "32010000001327000020"
+	f.seed(device, gb74Channel(device, "pending config"))
+	a, b := f.handler(), f.handler()
+	for _, h := range []*Handler{a, b} {
+		h.camMgr = camera.NewCameraManager(&config.Config{Storage: config.StorageConfig{SegmentDuration: "1m"}}, nil, f.db, "")
+	}
+	gate := &gb74PlayWriteGate{APIRepository: f.db, entered: make(chan struct{}), release: make(chan struct{})}
+	a.db = gate
+	release := sync.OnceFunc(func() { close(gate.release) })
+	defer release()
+	body := fmt.Sprintf(`{"device_id":%q,"channel_id":%q,"ensure":true}`, device, device)
+	done := make(chan *httptest.ResponseRecorder, 1)
+	go func() { done <- gb74Call(a.handleGB28181Play, "POST", "/play", body, nil) }()
+	select {
+	case <-gate.entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("initial Play never reached camera configuration")
+	}
+	reuse := gb74Call(b.handleGB28181Play, "POST", "/play", body, nil)
+	gb74Status(t, reuse, http.StatusConflict)
+	if !strings.Contains(reuse.Body.String(), "gb28181_play_provisioning") {
+		t.Fatalf("expected retryable provisioning conflict, got %s", reuse.Body)
+	}
+	release()
+	select {
+	case res := <-done:
+		gb74Status(t, res, http.StatusInternalServerError)
+	case <-time.After(5 * time.Second):
+		t.Fatal("initial Play did not return after provisioning failed")
+	}
+	gb74Status(t, gb74Call(b.handleGB28181Play, "POST", "/play", body, nil), http.StatusOK)
+	gb74Status(t, gb74Call(b.handleGB28181Play, "POST", "/play", body, nil), http.StatusOK)
+}

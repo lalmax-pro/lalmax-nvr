@@ -1,4 +1,6 @@
 import { cleanup, fireEvent, render, waitFor } from '@testing-library/svelte';
+import { get } from 'svelte/store';
+import { toasts } from '$lib/toast';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import Devices from '../routes/Devices.svelte';
 import {
@@ -31,6 +33,7 @@ beforeEach(() => {
   stopState = undefined;
   cleanupRetryable = false;
   vi.clearAllMocks();
+  toasts.set([]);
   vi.mocked(listCameras).mockResolvedValue([]);
   vi.mocked(listGB28181Devices).mockImplementation(async () => ({
     devices: [{
@@ -47,7 +50,10 @@ beforeEach(() => {
     return { ssrc: 'new-session', stream_id: 'device:channel' };
   });
 });
-afterEach(cleanup);
+afterEach(() => {
+  vi.unstubAllGlobals();
+  cleanup();
+});
 
 it('displays an active dialog with no recorder and permits stop and play without a camera', async () => {
   const view = render(Devices, { initialTab: 'gb28181' });
@@ -143,5 +149,30 @@ it('offers a Stop retry for a failed receiver and re-enables play after cleanup'
   await fireEvent.click(retry);
   await waitFor(() => expect(view.queryByRole('button', { name: '重试清理' })).toBeNull());
   expect(stopGB28181Stream).toHaveBeenCalledWith('device', 'channel');
+  await waitFor(() => expect((view.getByTitle('开始推流') as HTMLButtonElement).disabled).toBe(false));
+});
+
+it('shows that local RTP stopped even when the real Stop response lacks BYE confirmation', async () => {
+  playing = false;
+  stopState = 'cleanup_failed';
+  cleanupRetryable = true;
+  const api = await vi.importActual<typeof import('$lib/api/gb28181')>('$lib/api/gb28181');
+  vi.mocked(stopGB28181Stream).mockImplementationOnce(api.stopGB28181Stream);
+  const send = vi.fn(async () => {
+    // The repository no longer tracks the expired local session after retry.
+    stopState = 'stopped';
+    cleanupRetryable = false;
+    return new Response(JSON.stringify({
+      error: 'gb28181_cleanup_failed', state: 'cleanup_failed',
+      media_stopped: true, dialog_closed: false, retryable: false,
+    }), { status: 500, headers: { 'Content-Type': 'application/json' } });
+  });
+  vi.stubGlobal('fetch', send);
+  const view = render(Devices, { initialTab: 'gb28181' });
+  await fireEvent.click(await view.findByRole('button', { name: '重试清理' }));
+  await waitFor(() => expect(get(toasts)).toEqual([
+    expect.objectContaining({ type: 'warning', message: '本地推流已停止，但设备未确认结束会话；可重新点播' }),
+  ]));
+  expect(send).toHaveBeenCalledWith(expect.stringMatching(/\/gb28181\/stop$/), expect.objectContaining({ method: 'POST' }));
   await waitFor(() => expect((view.getByTitle('开始推流') as HTMLButtonElement).disabled).toBe(false));
 });

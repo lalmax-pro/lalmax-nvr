@@ -286,6 +286,8 @@ POST /api/gb28181/play             # 开始实时播放
 POST /api/gb28181/stop             # 停止播放
 ```
 
+带 `ensure: true` 的点播请求只复用已完成摄像机配置同步的会话。如果创建请求仍在同步，返回 HTTP 409 和 `error: gb28181_play_provisioning`；客户端可以稍后重试。
+
 ### 录像查询与回放
 
 ```

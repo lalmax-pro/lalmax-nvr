@@ -126,9 +126,13 @@ func (h *Handler) handleGB28181Play(w http.ResponseWriter, r *http.Request) {
 		InternalID: streamID,
 	}
 
-	ssrc, rollback, err := h.gb28181Server.PlayOwned(playInput, req.Ensure)
+	ssrc, finalize, err := h.gb28181Server.PlayOwned(playInput, req.Ensure)
 	if err != nil {
 		if writeGB28181CleanupError(w, err, http.StatusConflict) {
+			return
+		}
+		if errors.Is(err, gb28181.ErrPlayProvisioning) {
+			writeError(w, http.StatusConflict, err.Error())
 			return
 		}
 		log.Warn("[GB28181][PLAY]", "phase", "invite", "result", "failed")
@@ -137,13 +141,19 @@ func (h *Handler) handleGB28181Play(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := h.ensureGB28181Camera(r.Context(), req.DeviceID, req.ChannelID, streamID); err != nil {
 		log.Warn("[GB28181][PLAY]", "phase", "ensure_camera", "result", "failed")
-		if rollback != nil {
-			if stopErr := rollback(); stopErr != nil {
+		if finalize != nil {
+			if stopErr := finalize(false); stopErr != nil {
 				log.Warn("GB28181 cleanup after camera registration failure", "error", stopErr)
 			}
 		}
 		writeError(w, http.StatusInternalServerError, "GB28181 camera registration failed")
 		return
+	}
+	if finalize != nil {
+		if err := finalize(true); err != nil {
+			writeError(w, http.StatusConflict, err.Error())
+			return
+		}
 	}
 	log.Info("[GB28181][PLAY]", "phase", "ensure_camera", "result", "ok")
 

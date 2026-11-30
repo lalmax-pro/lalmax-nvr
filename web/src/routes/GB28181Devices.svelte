@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { gb28181CleanupLabel, gb28181ControlError } from '$lib/api/gb28181';
+  import { gb28181CleanupLabel, gb28181ControlError, gb28181StopFeedback } from '$lib/api/gb28181';
   import { onMount, onDestroy } from 'svelte';
   import { listGB28181Devices, playGB28181Stream, stopGB28181Stream, deleteGB28181Device, apiRequest } from '$lib/api';
   import type { GB28181Device } from '$lib/api';
@@ -152,7 +152,8 @@
       // Reload devices to update playing status
       await loadDevices();
     } catch (e) {
-      showToast(gb28181ControlError(e), 'error');
+      const { message, type } = gb28181StopFeedback(e);
+      showToast(message, type);
       await loadDevices();
     }
   }

@@ -1,4 +1,4 @@
-import { apiRequest } from './client';
+import { apiRequest, ApiRequestError } from './client';
 
 export interface GB28181Channel {
   channel_id: string;
@@ -23,6 +23,9 @@ export function gb28181CleanupLabel(state: GB28181Channel['stop_state']): string
 
 export function gb28181ControlError(error: unknown): string {
   if (!(error instanceof Error)) return '国标点播操作失败';
+  if (error.message === 'gb28181_play_provisioning') {
+    return '点播正在同步摄像机配置，请稍后重试';
+  }
   if (error.message === 'gb28181_cleanup_pending' || error.message === 'gb28181_stop_pending') {
     return '会话正在清理，请等待状态更新后再点播';
   }
@@ -30,6 +33,22 @@ export function gb28181ControlError(error: unknown): string {
     return '会话清理失败，请等待状态更新';
   }
   return error.message;
+}
+
+// Stop can finish local cleanup without confirming that the device accepted BYE.
+export function gb28181StopFeedback(error: unknown): { message: string; type: 'warning' | 'error' } {
+  if (error instanceof ApiRequestError && error.body && typeof error.body === 'object'
+    && error.message === 'gb28181_cleanup_failed') {
+    const result = error.body as { media_stopped?: boolean; dialog_closed?: boolean; retryable?: boolean };
+    if (result.media_stopped === true && result.dialog_closed === false && result.retryable === false) {
+      return { message: '本地推流已停止，但设备未确认结束会话；可重新点播', type: 'warning' };
+    }
+    if (result.media_stopped === false) {
+      const dialog = result.dialog_closed === true ? '设备已确认结束会话' : '设备未确认结束会话';
+      return { message: '本地媒体接收器未关闭，' + dialog + (result.retryable === true ? '；可重试清理' : ''), type: 'error' };
+    }
+  }
+  return { message: gb28181ControlError(error), type: 'error' };
 }
 
 export interface GB28181Device {

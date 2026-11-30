@@ -291,9 +291,9 @@ func (s *Server) Play(in *PlayInput) (string, error) {
 	return s.gb.Play(in)
 }
 
-// PlayOwned starts or reuses a dialog and returns a rollback scoped to the
-// generation created by this request. Reused dialogs have no rollback.
-func (s *Server) PlayOwned(in *PlayInput, reuse bool) (string, func() error, error) {
+// PlayOwned starts or reuses a dialog. Call its finalizer, when present, with
+// the result of provisioning the new dialog's camera configuration.
+func (s *Server) PlayOwned(in *PlayInput, reuse bool) (string, func(committed bool) error, error) {
 	return s.gb.playOwned(in, reuse)
 }
 

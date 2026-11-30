@@ -137,14 +137,20 @@ func (g *GB28181API) EnsurePlay(in *PlayInput) (string, error) {
 	return g.play(in, true, nil)
 }
 
-// playOwned returns a rollback only when this call created the dialog.
-func (g *GB28181API) playOwned(in *PlayInput, reuse bool) (string, func() error, error) {
-	var rollback func() error
-	ssrc, err := g.play(in, reuse, &rollback)
-	return ssrc, rollback, err
+// ErrPlayProvisioning means the initial camera configuration has not committed.
+var ErrPlayProvisioning = errors.New("gb28181_play_provisioning")
+
+var errDialogEndedDuringInvite = errors.New("GB28181 device ended the SIP dialog during setup")
+
+// playOwned returns a finalizer only when this call created the dialog.
+// A new dialog cannot be reused by EnsurePlay until finalized successfully.
+func (g *GB28181API) playOwned(in *PlayInput, reuse bool) (string, func(committed bool) error, error) {
+	var finalize func(bool) error
+	ssrc, err := g.play(in, reuse, &finalize)
+	return ssrc, finalize, err
 }
 
-func (g *GB28181API) play(in *PlayInput, reuseExisting bool, rollback *func() error) (string, error) {
+func (g *GB28181API) play(in *PlayInput, reuseExisting bool, finalize *func(bool) error) (string, error) {
 	log := slog.With("device_id", in.DeviceID, "channel_id", in.ChannelID)
 	log.Info("starting play", "reuse_existing", reuseExisting)
 
@@ -174,6 +180,9 @@ func (g *GB28181API) play(in *PlayInput, reuseExisting bool, rollback *func() er
 				"blocked_by_cleanup_pending", true, "stop_state", state.State, "result", "blocked")
 			return "", state
 		}
+	}
+	if hasExisting && reuseExisting && existing.configPending {
+		return "", ErrPlayProvisioning
 	}
 	if hasExisting && reuseExisting && existing.isPlaying() &&
 		(existing.InternalID == "" || existing.InternalID == in.InternalID) {
@@ -264,38 +273,39 @@ func (g *GB28181API) play(in *PlayInput, reuseExisting bool, rollback *func() er
 
 	// Step 2: Send SIP INVITE
 	log.Debug("sending SIP INVITE", "port", rtpSession.Port)
-	inviteResult, err := g.sipPlayInvite(ch, in, rtpSession.Port, ssrc, rtpSession.SessionID)
-	if err != nil && inviteResult == nil {
+	var stream *Streams
+	inviteResult, err := g.sipPlayInvite(ch, in, rtpSession.Port, ssrc, rtpSession.SessionID, func(result *InviteResult) {
+		stream = g.trackPlayDialog(key, in.DeviceID, in.ChannelID, in.InternalID, rtpSession.SessionID, result, finalize != nil)
+	})
+	if err != nil && stream == nil {
 		log.Error("INVITE failed", "err", err)
 		_ = g.mediaEngine.StopRTPReceive(context.Background(), rtpSession.SessionID)
 		return "", err
 	}
-
-	// Store stream info with dialog
-	stream := &Streams{
-		DeviceID:      in.DeviceID,
-		ChannelID:     in.ChannelID,
-		InternalID:    in.InternalID,
-		SSRC:          inviteResult.SSRC,
-		SessionID:     rtpSession.SessionID,
-		CallID:        inviteResult.CallID,
-		FromTag:       inviteResult.FromTag,
-		LocalIdentity: inviteResult.LocalIdentity, RemoteIdentity: inviteResult.RemoteIdentity,
-		ToTag:      inviteResult.ToTag,
-		RemoteURI:  inviteResult.RemoteURI,
-		InviteCSeq: inviteResult.InviteCSeq,
-		Transport:  inviteResult.Transport,
-		StartedAt:  time.Now(),
-	}
-	g.streams.storeStream(key, stream)
 	if err != nil {
 		// The peer confirmed the dialog. Retain both identifiers until
 		// the same bounded BYE/receiver cleanup as a normal Stop completes.
 		return "", errors.Join(err, g.stopPlayWithWait(key, stream, false))
 	}
-
-	if rollback != nil {
-		*rollback = func() error { return g.stopPlay(key, stream) }
+	if !stream.isPlaying() {
+		return "", errDialogEndedDuringInvite
+	}
+	if finalize != nil {
+		*finalize = func(committed bool) error {
+			ch.device.playMutex.Lock()
+			defer ch.device.playMutex.Unlock()
+			if !stream.configPending {
+				return nil
+			}
+			stream.configPending = false
+			if !committed {
+				return g.stopPlay(key, stream)
+			}
+			if current, ok := g.streams.loadStream(key); !ok || current != stream || !stream.isPlaying() {
+				return errDialogEndedDuringInvite
+			}
+			return nil
+		}
 	}
 	stream.cleanupLog().Info("[GB28181][PLAY]", "phase", "invite", "result", "ok", "stream_id", in.InternalID, "new_generation", stream.generation())
 	return inviteResult.SSRC, nil
@@ -361,36 +371,39 @@ func (g *GB28181API) Playback(in *PlaybackInput) (string, error) {
 	}
 
 	// Step 2: Send SIP INVITE with Playback mode
-	inviteResult, err := g.sipPlaybackInvite(ch, in, rtpSession.Port, ssrc, rtpSession.SessionID)
-	if err != nil && inviteResult == nil {
+	var stream *Streams
+	inviteResult, err := g.sipPlaybackInvite(ch, in, rtpSession.Port, ssrc, rtpSession.SessionID, func(result *InviteResult) {
+		stream = g.trackPlayDialog(key, in.DeviceID, in.ChannelID, in.InternalID, rtpSession.SessionID, result, false)
+	})
+	if err != nil && stream == nil {
 		log.Error("Playback INVITE failed", "err", err)
 		_ = g.mediaEngine.StopRTPReceive(context.Background(), rtpSession.SessionID)
 		return "", err
 	}
-
-	stream := &Streams{
-		DeviceID:      in.DeviceID,
-		ChannelID:     in.ChannelID,
-		InternalID:    in.InternalID,
-		SSRC:          inviteResult.SSRC,
-		SessionID:     rtpSession.SessionID,
-		CallID:        inviteResult.CallID,
-		FromTag:       inviteResult.FromTag,
-		LocalIdentity: inviteResult.LocalIdentity, RemoteIdentity: inviteResult.RemoteIdentity,
-		ToTag:      inviteResult.ToTag,
-		RemoteURI:  inviteResult.RemoteURI,
-		InviteCSeq: inviteResult.InviteCSeq,
-		Transport:  inviteResult.Transport,
-	}
-	g.streams.storeStream(key, stream)
 	if err != nil {
-		// The peer confirmed the dialog. Retain both identifiers until
-		// the same bounded BYE/receiver cleanup as a normal Stop completes.
 		return "", errors.Join(err, g.stopPlayWithWait(key, stream, false))
+	}
+	if !stream.isPlaying() {
+		return "", errDialogEndedDuringInvite
 	}
 
 	log.Info("playback started", "ssrc", inviteResult.SSRC, "port", rtpSession.Port)
 	return inviteResult.SSRC, nil
+}
+
+// Publish the complete dialog before ACK, so a BYE arriving immediately
+// afterwards can close exactly this receiver. Never reinsert it after ACK.
+func (g *GB28181API) trackPlayDialog(key, deviceID, channelID, streamID, sessionID string, result *InviteResult, configPending bool) *Streams {
+	stream := &Streams{
+		DeviceID: deviceID, ChannelID: channelID, InternalID: streamID,
+		SessionID: sessionID, SSRC: result.SSRC, CallID: result.CallID,
+		LocalIdentity: result.LocalIdentity, RemoteIdentity: result.RemoteIdentity,
+		FromTag: result.FromTag, ToTag: result.ToTag, RemoteURI: result.RemoteURI,
+		InviteCSeq: result.InviteCSeq, Transport: result.Transport, StartedAt: time.Now(),
+		configPending: configPending,
+	}
+	g.streams.storeStream(key, stream)
+	return stream
 }
 
 // PlaySpeed changes the playback speed via SIP INFO.
@@ -660,7 +673,7 @@ func (g *GB28181API) sendPlayBye(ctx context.Context, stream *Streams, attempt i
 	return nil
 }
 
-func (g *GB28181API) sipPlayInvite(ch *Channel, in *PlayInput, port int, ssrc, sessionID string) (*InviteResult, error) {
+func (g *GB28181API) sipPlayInvite(ch *Channel, in *PlayInput, port int, ssrc, sessionID string, confirmed func(*InviteResult)) (*InviteResult, error) {
 	ipStr := g.cfg.MediaIP
 
 	body := buildPlaySDP(in.DeviceID, ch.ChannelID, ipStr, port, in.StreamMode, ssrc, false, time.Time{}, time.Time{}, in.StreamNumber)
@@ -689,10 +702,10 @@ func (g *GB28181API) sipPlayInvite(ch *Channel, in *PlayInput, port int, ssrc, s
 	req.AppendHeader(sip.NewHeader("Subject",
 		fmt.Sprintf("%s:%s,%s:%s", ch.ChannelID, ssrc, g.cfg.ID, "0")))
 
-	return g.doInvite(req, ch, ssrc, sessionID)
+	return g.doInvite(req, ch, ssrc, sessionID, confirmed)
 }
 
-func (g *GB28181API) sipPlaybackInvite(ch *Channel, in *PlaybackInput, port int, ssrc, sessionID string) (*InviteResult, error) {
+func (g *GB28181API) sipPlaybackInvite(ch *Channel, in *PlaybackInput, port int, ssrc, sessionID string, confirmed func(*InviteResult)) (*InviteResult, error) {
 	ipStr := g.cfg.MediaIP
 
 	// Playback doesn't support stream number, always use 0
@@ -726,10 +739,10 @@ func (g *GB28181API) sipPlaybackInvite(ch *Channel, in *PlaybackInput, port int,
 	req.AppendHeader(sip.NewHeader("Subject",
 		fmt.Sprintf("%s:%s,%s:%s", ch.ChannelID, ssrc, g.cfg.ID, "0")))
 
-	return g.doInvite(req, ch, ssrc, sessionID)
+	return g.doInvite(req, ch, ssrc, sessionID, confirmed)
 }
 
-func (g *GB28181API) doInvite(req *sip.Request, ch *Channel, ssrc, sessionID string) (*InviteResult, error) {
+func (g *GB28181API) doInvite(req *sip.Request, ch *Channel, ssrc, sessionID string, confirmed func(*InviteResult)) (*InviteResult, error) {
 	// Use the transport established during the device's REGISTER.
 	transport := strings.ToUpper(ch.device.Transport)
 	slog.Info("[SIP] INVITE transport diagnostic",
@@ -806,12 +819,6 @@ func (g *GB28181API) doInvite(req *sip.Request, ch *Channel, ssrc, sessionID str
 						updateErr = fmt.Errorf("media engine does not support negotiated SSRC updates")
 					}
 				}
-				slog.Info("[SIP] ACK sending", "to", ackRecipient.String())
-				if err := g.client.WriteRequest(ack); err != nil {
-					slog.Error("[SIP] ACK send failed", "error", err)
-				} else {
-					slog.Info("[SIP] ACK sent successfully")
-				}
 
 				// Extract dialog info for later use (speed/seek)
 				callID := ""
@@ -842,10 +849,19 @@ func (g *GB28181API) doInvite(req *sip.Request, ch *Channel, ssrc, sessionID str
 					InviteCSeq:     inviteSeq,
 					Transport:      req.Transport(),
 				}
-				if updateErr != nil {
-					return result, fmt.Errorf("update RTP receiver SSRC (external lalmax must support /api/ctrl/update_rtp_pub_ssrc): %w", updateErr)
+				confirmed(result)
+				slog.Info("[SIP] ACK sending", "to", ackRecipient.String())
+				var ackErr error
+				if err := g.client.WriteRequest(ack); err != nil {
+					ackErr = fmt.Errorf("ACK send failed: %w", err)
+					slog.Error("[SIP] ACK send failed", "error", err)
+				} else {
+					slog.Info("[SIP] ACK sent successfully")
 				}
-				return result, nil
+				if updateErr != nil {
+					updateErr = fmt.Errorf("update RTP receiver SSRC (external lalmax must support /api/ctrl/update_rtp_pub_ssrc): %w", updateErr)
+				}
+				return result, errors.Join(updateErr, ackErr)
 			}
 			slog.Warn("[SIP] INVITE rejected", "status", res.StatusCode, "reason", res.Reason)
 			return nil, fmt.Errorf("INVITE rejected: %d %s", res.StatusCode, res.Reason)
