@@ -66,10 +66,10 @@ func (s *embeddedFrameSub) finish(err error) {
 	})
 }
 
-func (s *embeddedFrameSub) convertLoop() {
+func (s *embeddedFrameSub) convertLoop(h264AccessUnits bool) {
 	defer close(s.frames)
 	for msg := range s.raw {
-		for _, frame := range rtmpMsgToFrames(msg) {
+		for _, frame := range rtmpMsgToFramesMode(msg, h264AccessUnits) {
 			select {
 			case s.frames <- frame:
 			default:
@@ -98,7 +98,7 @@ func (e *EmbeddedLalmax) SubscribeFrames(ctx context.Context, req SubscribeFrame
 		frames: make(chan MediaFrame, 256),
 		errc:   make(chan error, 1),
 	}
-	go sub.convertLoop()
+	go sub.convertLoop(req.H264AccessUnits)
 	group.AddSubscriber(maxlogic.SubscriberInfo{
 		SubscriberID: id,
 		Protocol:     "NVR-RECORD",

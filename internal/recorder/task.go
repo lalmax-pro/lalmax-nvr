@@ -437,8 +437,9 @@ func (m *TaskManager) newRecorder(ctx context.Context, streamID string) (model.R
 		sid := streamID
 		frameSource = func(ctx context.Context) (media.FrameSubscription, error) {
 			return m.engine.SubscribeFrames(ctx, media.SubscribeFramesRequest{
-				StreamID: sid,
-				AppName:  "live",
+				StreamID:        sid,
+				AppName:         "live",
+				H264AccessUnits: encoding == string(model.FormatH264),
 			})
 		}
 	}

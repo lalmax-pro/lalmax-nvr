@@ -4,6 +4,23 @@
 
 启动、检测与任务配置见[部署指南](transcoding-deployment.md)。以下按日期记录验证所用版本、实际媒体结果与环境边界。
 
+## 2026-11-30：Issue #66 Docker 验收
+
+使用项目 Dockerfile 构建 Linux ARM64 镜像，开启 `WITH_GSTREAMER`。容器以 UID 1000 运行，使用独立临时数据目录和 `--network none`，FFmpeg 6.1.2 与 GStreamer 1.24.11 都在容器内执行。
+
+```sh
+docker build --platform linux/arm64 --build-arg WITH_GSTREAMER=true -t lalmax-nvr:transcode-test .
+python3 scripts/test_transcode_docker.py lalmax-nvr:transcode-test
+```
+
+| 场景 | 实测结果 |
+| --- | --- |
+| GStreamer 实时链路 | 合成 H.264/AAC RTMP 源由内嵌引擎提供 RTSP，GStreamer 按需拉取后转码并回灌 RTMP，派生 RTSP 严格解码 5 秒。输出 H.264 640×360、15 fps 和 AAC 48 kHz 单声道。 |
+| 派生播放权限 | 普通账号携原流令牌可以读目录、播放派生 RTSP 和 FLV，并申请、续期、释放按需租约。匿名、源令牌错误和跨源操作被拒绝。原流令牌直接访问派生物理流被拒绝。 |
+| 默认双线程 FFmpeg 派生录像 | 用 API 启停 H.264/AAC 录像，按原流查询到 MP4。严格解码通过，抽取的前 12 帧包含 24 个视频 slice。 |
+
+首次验收定位到降权后的 GStreamer 进程无法写入默认插件缓存。镜像入口把注册表放在可写数据目录后，探测通过，无需提高探测超时。
+
 ## 2026-11-13：本机完整功能复核
 
 基线为 PR #91 的 `4712e2f`，包含本地 HEVC 与 VoIP 修复。环境为 macOS arm64、Go 1.26.2、FFmpeg 7.0.2 和 GStreamer 1.26.9。测试使用独立 NVR 进程、临时 SQLite 数据库和本机推送的合成流。源为 HEVC 1280×720、25 fps + AAC 44.1 kHz，直拷补测另推一路 H.264/AAC。

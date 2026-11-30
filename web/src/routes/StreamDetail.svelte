@@ -34,7 +34,7 @@
   import WebRTCPlayer from '../components/WebRTCPlayer.svelte';
   import FlvPlayer from '../components/FlvPlayer.svelte';
   import CopyableStreamURL from '$lib/components/CopyableStreamURL.svelte';
-  import { listStreamTranscodeVariants, listTranscodeJobs, transcodePreviewFLVURL, acquireTranscodeDemandLease, renewTranscodeDemandLease, releaseTranscodeDemandLease, type TranscodeJob, type TranscodeDemandLease, type TranscodeVariant } from '$lib/api/transcoding';
+  import { listStreamTranscodeVariants, transcodePreviewFLVURL, acquireTranscodeDemandLease, renewTranscodeDemandLease, releaseTranscodeDemandLease, type TranscodeDemandLease, type TranscodeVariant } from '$lib/api/transcoding';
 
   let { streamId = '' }: { streamId?: string } = $props();
 
@@ -68,7 +68,6 @@
   let configuredDefaultProtocol = $state<string>('wasm');
   let userPickedProtocol = $state(false);
   let selectedVariantJobID = $state(''); // empty = original media stream
-  let transcodeJobs = $state<TranscodeJob[]>([]);
   let currentDemandLease = $state<TranscodeDemandLease | null>(null);
   let demandRenewTimer: number | undefined;
   let demandPollTimer: number | undefined;
@@ -197,15 +196,6 @@
     }
   }
 
-  async function loadTranscodeJobs() {
-    try {
-      const result = await listTranscodeJobs();
-      transcodeJobs = result.jobs ?? [];
-    } catch {
-      transcodeJobs = [];
-    }
-  }
-
   // Consumer leases are only created by explicit user choice. They are never
   // attached to the original stream and never start on component mount.
   async function selectPlaybackOutput(jobID: string) {
@@ -214,15 +204,14 @@
     currentDemandLease = null;
     selectedVariantJobID = jobID;
     derivedVariantsError = '';
-    if (oldLease) void releaseTranscodeDemandLease(oldLease.token).catch(() => {});
+    if (oldLease) void releaseTranscodeDemandLease(streamId, oldLease.token).catch(() => {});
     if (!jobID) return;
-    if (!transcodeJobs.length) await loadTranscodeJobs();
-    const job = transcodeJobs.find(j => j.id === jobID);
+    const job = derivedVariants.find(variant => variant.job_id === jobID);
     if (job?.run_policy === 'on_demand') {
       try {
-        const result = await acquireTranscodeDemandLease(job.id, job.generation);
+        const result = await acquireTranscodeDemandLease(streamId, job.job_id, job.generation);
         if (outputSelectionSerial !== serial) {
-          void releaseTranscodeDemandLease(result.lease.token).catch(() => {});
+          void releaseTranscodeDemandLease(streamId, result.lease.token).catch(() => {});
           return;
         }
         currentDemandLease = result.lease;
@@ -239,7 +228,7 @@
     const lease = currentDemandLease;
     if (!lease || selectedVariantJobID !== lease.job_id) return;
     try {
-      const next = await renewTranscodeDemandLease(lease.token);
+      const next = await renewTranscodeDemandLease(streamId, lease.token);
       if (currentDemandLease?.token === lease.token) currentDemandLease = next;
     } catch {
       if (currentDemandLease?.token === lease.token) {
@@ -663,7 +652,6 @@
     }
     loadStream();
     void loadDerivedVariants();
-    void loadTranscodeJobs();
     demandPollTimer = window.setInterval(() => {
       if (selectedVariantJobID && !document.hidden) void loadDerivedVariants();
     }, 2000);
@@ -686,7 +674,7 @@
     ++outputSelectionSerial;
     if (demandPollTimer) window.clearInterval(demandPollTimer);
     if (demandRenewTimer) window.clearInterval(demandRenewTimer);
-    if (currentDemandLease) void releaseTranscodeDemandLease(currentDemandLease.token).catch(() => {});
+    if (currentDemandLease) void releaseTranscodeDemandLease(streamId, currentDemandLease.token).catch(() => {});
     currentDemandLease = null;
     stopEvents?.();
     if (refreshTimer) {
@@ -850,7 +838,7 @@
 
           {#if selectedVariantJobID}
             <div class="player-container">
-              {#if selectedVariant?.state === 'running' && (!transcodeJobs.some(j => j.id === selectedVariantJobID && j.run_policy === 'on_demand') || currentDemandLease)}
+              {#if selectedVariant?.state === 'running' && (selectedVariant.run_policy !== 'on_demand' || currentDemandLease)}
                 {#key stream.stream_id + ':' + selectedVariantJobID}
                   <FlvPlayer
                     cameraId={encodedStreamId}

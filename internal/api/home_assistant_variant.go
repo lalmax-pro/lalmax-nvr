@@ -16,9 +16,12 @@ func (h *Handler) homeAssistantVariant(ctx context.Context, cfg storage.HomeAssi
 	if err != nil {
 		return "", media.StreamInfo{}, fmt.Errorf("derived RTSP unavailable: %w", err)
 	}
-	u, err := url.Parse(playback.URL.URL)
-	if err != nil || u.Scheme != "rtsp" || u.Hostname() == "" {
-		return "", media.StreamInfo{}, fmt.Errorf("invalid derived RTSP URL")
+	if h.transcodePlaybackAuth == nil {
+		return "", media.StreamInfo{}, fmt.Errorf("source playback authorization unavailable")
+	}
+	u, err := h.transcodeRTSPViewerURL(playback, p.StreamID, h.homeAssistantSourceToken(p.StreamID))
+	if err != nil {
+		return "", media.StreamInfo{}, fmt.Errorf("derived RTSP viewer credential unavailable: %w", err)
 	}
 	if cfg.RTSPBaseURL != "" {
 		base, err := url.Parse(cfg.RTSPBaseURL)
@@ -30,4 +33,13 @@ func (h *Handler) homeAssistantVariant(ctx context.Context, cfg storage.HomeAssi
 	u.User = nil
 	u.Fragment = ""
 	return u.String(), *playback.Stream, nil
+}
+
+// HA already authorizes access through the source's publication. Use the
+// same server-side source credential as original playback for that publication.
+func (h *Handler) homeAssistantSourceToken(sourceID string) string {
+	if h.config == nil {
+		return ""
+	}
+	return h.config.Auth.PlaybackTokens[sourceID]
 }

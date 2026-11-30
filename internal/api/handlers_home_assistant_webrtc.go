@@ -196,6 +196,11 @@ func (h *Handler) handleHomeAssistantWHEP(w http.ResponseWriter, r *http.Request
 	var requiredAudio string
 	selectedJob := cfg.Streams[i].TranscodeJobID
 	if selectedJob != "" {
+		if h.transcodePlaybackAuth == nil ||
+			h.transcodePlaybackAuth.CheckPlayback("webrtc", sid, h.homeAssistantSourceToken(sid)) != nil {
+			writeError(w, http.StatusServiceUnavailable, "source playback authorization unavailable")
+			return
+		}
 		derived, resolveErr := h.resolveDerivedPlayback(r.Context(), sid, selectedJob, "webrtc")
 		if resolveErr != nil {
 			writeDerivedPlaybackError(w, resolveErr, "derived WebRTC output unavailable")

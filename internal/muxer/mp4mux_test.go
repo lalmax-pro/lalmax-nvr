@@ -508,3 +508,28 @@ func TestStripAnnexBPrefix(t *testing.T) {
 	assert.Equal(t, []byte{0x65, 0x88}, stripAnnexBPrefix([]byte{0x65, 0x88}))
 	assert.Empty(t, stripAnnexBPrefix([]byte{0x00, 0x00, 0x00, 0x01}))
 }
+
+func TestWriteVideoAccessUnitStoresAnEntirePicture(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "access-unit.mp4")
+	m := NewMP4Muxer(path)
+	trackID, err := m.AddH264Track(testSPS, testPPS)
+	require.NoError(t, err)
+	first := []byte{0x65, 0x88, 0x84}
+	second := []byte{0x65, 0x09, 0x21}
+	require.NoError(t, m.WriteVideoAccessUnit(trackID, [][]byte{first, second}, 0, 40*time.Millisecond))
+	require.NoError(t, m.WriteVideoAccessUnit(trackID, [][]byte{{0x41, 0xa0}}, 40*time.Millisecond, 40*time.Millisecond))
+	require.Len(t, m.tracks[0].samples, 2)
+	sample := m.tracks[0].samples[0]
+	require.True(t, sample.sync)
+	require.EqualValues(t, 8+len(first)+len(second), sample.size)
+	require.NoError(t, m.Close())
+
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	expected := binary.BigEndian.AppendUint32(nil, uint32(len(first)))
+	expected = append(expected, first...)
+	expected = binary.BigEndian.AppendUint32(expected, uint32(len(second)))
+	expected = append(expected, second...)
+	require.Equal(t, expected, data[sample.offset:sample.offset+int64(sample.size)])
+	require.Equal(t, []uint32{1}, stssSampleNumbers(t, path))
+}

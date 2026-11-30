@@ -47,3 +47,31 @@ func TestInternalGrantCannotOverrideConfiguredStream(t *testing.T) {
 		t.Fatal("configured stream overwritten")
 	}
 }
+
+func TestDerivedRTSPTokenFollowsSourcePlaybackPolicy(t *testing.T) {
+	a := NewMediaAuthorizer()
+	a.SetPlaybackTokens("media", map[string]string{"source": "original", "other": "other"})
+	if err := a.ReserveDerivedStream("derived", "publish", "internal", "source"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.DerivedRTSPToken("derived", "other", "other"); err == nil {
+		t.Fatal("authorized the output using another source")
+	}
+	if _, err := a.DerivedRTSPToken("derived", "source", "wrong"); err == nil {
+		t.Fatal("accepted an invalid original credential")
+	}
+	token, err := a.DerivedRTSPToken("derived", "source", "original")
+	if err != nil || token == "internal" || token == "original" {
+		t.Fatal("failed to issue a distinct viewer credential")
+	}
+	if err := a.CheckPlayback("rtsp", "derived", token); err != nil {
+		t.Fatal(err)
+	}
+	if a.CheckPlayback("flv", "derived", token) == nil || a.CheckPlayback("rtsp", "source", token) == nil {
+		t.Fatal("viewer credential was accepted outside its output and protocol")
+	}
+	a.SetPlaybackTokens("media", map[string]string{"source": "rotated"})
+	if a.CheckPlayback("rtsp", "derived", token) == nil {
+		t.Fatal("viewer credential survived original credential rotation")
+	}
+}

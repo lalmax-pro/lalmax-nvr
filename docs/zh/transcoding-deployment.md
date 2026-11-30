@@ -58,14 +58,14 @@ docker build --build-arg WITH_GSTREAMER=true -t lalmax-nvr:transcode-gst .
 
 默认参数为 false。镜像保留 FFmpeg/ffprobe，因为快照、媒体检查与 GStreamer 源尺寸探测仍使用它们。不要挂载 Docker socket。
 
-插件依赖包括 gstreamer-tools、base/good/bad/ugly 和 libav 包；具体目标架构可用性必须通过构建与实际检测确认。包含 x264 的构建涉及对应许可证，请在分发镜像时核对许可证要求。linux/arm64 可选镜像构建和有限编码 smoke test 已通过；其他架构和完整容器 API 媒体链路仍未验收，详见[记录](transcoding-testing.md)。
+插件依赖包括 gstreamer-tools、base/good/bad/ugly 和 libav 包；具体目标架构可用性必须通过构建与实际检测确认。包含 x264 的构建涉及对应许可证，请在分发镜像时核对许可证要求。Linux ARM64 可选镜像已通过 API 创建任务、RTSP 拉取、GStreamer 转码、RTMP 回灌和 RTSP 实际解码。镜像默认在数据目录保存 GStreamer 插件注册表，支持通过 `GST_REGISTRY` 指定其他可写路径。其他架构的完整链路仍待验证。复测步骤见[验收记录](transcoding-testing.md)。
 
 ## 首次使用步骤
 
 1. 用超级管理员账户打开「设置 → 通用转码能力」，选择 FFmpeg 或 GStreamer 并检测默认模板。
 2. 在同一设置页的「转码模板与任务」创建模板，例如 H.264 720p + AAC。对**已保存的模板**执行检测。默认模板的检测结果不能用于其他媒体规格。检测缓存有效期为 10 分钟，重启后手动任务需要重新检测。
 3. 填入在线源流 ID、实际应用名（示例为 `live`）和模板，选择运行策略并保存禁用草稿。首次试跑可选择手动，启用任务后点击启动。等任务进入 `running` 再拉流，`starting` 表示尚未取得可播放输出。
-4. 在源流详情的「播放输出」切换原始流与派生流。下拉列表显示模板、任务 ID 和状态，模板编辑器显示目标媒体参数。管理员也可查询 `/api/streams/{stream_id}/variants/{job_id}/play`，其 `URL` 为带临时令牌的 RTSP 地址，请按凭据处理。
+4. 在源流详情的「播放输出」切换原始流与派生流。下拉列表显示模板、任务 ID 和状态，模板编辑器显示目标媒体参数。已登录且有原流播放权限的用户可以查询 `/api/streams/{stream_id}/variants/{job_id}/play`。已配置 `auth.playback_tokens` 时，读取派生目录、播放和操作按需租约都需要带原流的 `?token=…`。返回的 RTSP 地址使用独立的派生令牌，原流令牌变化或任务停止后失效。
 5. 可用 `ffprobe -v error -rtsp_transport tcp -show_streams '<带令牌的 RTSP URL>'` 核对编解码和分辨率。测试结束后先停止派生录像、转推等消费者，再停止手动转码任务。
 
 ### API 启动顺序
@@ -75,7 +75,7 @@ docker build --build-arg WITH_GSTREAMER=true -t lalmax-nvr:transcode-gst .
 | 保存模板 | `POST /api/transcoding/profiles` | 保存 `backend`、`video`、`audio`，记录响应的 `id` 和 `revision` |
 | 检测模板 | `POST /api/transcoding/profiles/{id}/probe` | `can_enable: true` 后可启用任务 |
 | 保存任务 | `POST /api/transcoding/jobs` | `source` 包含 `engine_id: "embedded"`、`stream_id`、`app_name`，另传 `profile_id`、`profile_revision`、`enabled`、`run_policy`，记录响应的 `generation` |
-| 启动手动任务 | `POST /api/transcoding/jobs/{id}/start?generation=N` | `202` 表示已受理。查询 `GET /api/streams/{stream_id}/variants` 等待 `running` |
+| 启动手动任务 | `POST /api/transcoding/jobs/{id}/start?generation=N` | `202` 表示已受理。查询 `GET /api/streams/{stream_id}/variants` 等待 `running`，启用原流播放令牌时携带 `?token=…` |
 | 停止任务 | `POST /api/transcoding/jobs/{id}/stop?generation=N` | `204` 表示已停止该任务的运行需求 |
 
 `manual` 由操作员显式启动。`always` 在源可用时由后台启动并在故障后退避重试。`on_demand` 由消费者获取租约后启动。网页和 API 都可设置运行策略。常驻任务的显式停止会持久化，重启后需要显式启动才能重新运行。按需任务显式停止后可在网页点击「恢复按需播放」，或调用 `resume?generation=N` 重新接受租约。
@@ -111,7 +111,7 @@ docker build --build-arg WITH_GSTREAMER=true -t lalmax-nvr:transcode-gst .
 - **WebRTC 有声派生输出**：选择 G.711 A-law 8kHz mono / H.264 模板，媒体检测必须成功；只接受能够协商 PCMA 的 WHEP SDP，其他音频明确拒绝，不静默回退 AAC 或原流。派生会话签名令牌已改为认证加密。
 - **硬件编码**：可显式选择 `h264_nvenc`；必须完成当前机器上实际 FFmpeg 编码、ffprobe 与解码自检后才能启用，失败绝不回退 `libx264`。Intel/AMD 和其他架构不声称支持。
 - **多档共享解码**：本期只完成对照评估，保留独立编码任务与同配置去重；参见 [实验记录](transcoding-multitier-evaluation.md)。未启用未通过收益与故障隔离门槛的共享解码。
-- **派生录像**：通过 `/api/transcoding/jobs/{id}/record/start|stop?generation=N` 显式启停。录像按源流 ID 查询，数据库关联本次物理流、任务代次、模板修订与实际编码。本机复现了多 slice H.264 输出生成的 MP4 解码失败。同一 FFmpeg 模板改用 `threads_per_job: 1` 后通过回放复测。使用录像前请验证当前模板的实际文件。[验收记录](transcoding-testing.md#2026-11-13本机完整功能复核)。
+- **派生录像**：通过 `/api/transcoding/jobs/{id}/record/start|stop?generation=N` 显式启停。录像按源流 ID 查询，数据库关联本次物理流、任务代次、模板修订与实际编码。H.264 录像按完整画面写入 MP4。默认 `threads_per_job: 2` 产生的多 slice 派生录像已通过实际回放解码。[验收记录](transcoding-testing.md)。
 - **派生转推**：Relay 创建接口接受可选 `transcode_job_id`；存逻辑源与 Job 而非物理流 ID，启动时从内部注册表解析受保护输出并获取定向 RTMP 播放凭据，不能自行启动转码。失败不自动回落原流。
 - **独立 Worker**：启用 `worker_enabled: true` 后，NVR 启动一个临时独立的本机 Worker 来运行固定 FFmpeg/GStreamer 管线。一次性 HMAC 控制消息通过私有 stdin 传输；无网络控制端口、不经 shell、不继承 NVR 密码/数据库 DSN；父进程管道断开触发退出与进程回收，原有 Always/OnDemand 管理器负责恢复。现阶段为**同用户身份的进程级隔离**，不等同于 seccomp、容器或专用 OS 用户隔离；高安全等级环境必须补充独立运行账户、沙箱和设备访问控制。
 - **历史录像离线转码**：不在实时 Issue #66 范围，见 [独立后续设计](transcoding-offline-followup.md)。

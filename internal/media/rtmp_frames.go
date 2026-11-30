@@ -11,13 +11,13 @@ import (
 
 var annexBStartCode = []byte{0x00, 0x00, 0x00, 0x01}
 
-func rtmpMsgToFrames(msg base.RtmpMsg) []MediaFrame {
+func rtmpMsgToFramesMode(msg base.RtmpMsg, h264AccessUnits bool) []MediaFrame {
 	if len(msg.Payload) < 2 {
 		return nil
 	}
 	switch msg.Header.MsgTypeId {
 	case base.RtmpTypeIdVideo:
-		return rtmpVideoToFrames(msg)
+		return rtmpVideoToFrames(msg, h264AccessUnits)
 	case base.RtmpTypeIdAudio:
 		return rtmpAudioToFrames(msg)
 	default:
@@ -25,7 +25,7 @@ func rtmpMsgToFrames(msg base.RtmpMsg) []MediaFrame {
 	}
 }
 
-func rtmpVideoToFrames(msg base.RtmpMsg) []MediaFrame {
+func rtmpVideoToFrames(msg base.RtmpMsg, h264AccessUnits bool) []MediaFrame {
 	pts := time.Duration(msg.Pts()) * time.Millisecond
 	if msg.IsVideoKeySeqHeader() {
 		return videoSeqHeaderFrames(msg, pts)
@@ -45,6 +45,12 @@ func rtmpVideoToFrames(msg base.RtmpMsg) []MediaFrame {
 	nals, err := avc.SplitNaluAvcc(msg.Payload[index:])
 	if err != nil || len(nals) == 0 {
 		return nil
+	}
+	// One RTMP video message contains one coded picture. Preserve the
+	// access-unit boundary for H.264 recorders even when a picture has
+	// several slices. The NALs refer to the subscription's cloned message.
+	if isH264 && h264AccessUnits {
+		return []MediaFrame{{Kind: FrameVideo, Codec: codec, IsKey: nalutil.IsIDR(nals, false), PTS: pts, NALUs: nals}}
 	}
 	out := make([]MediaFrame, 0, len(nals))
 	isKey := msg.IsVideoKeyNalu()

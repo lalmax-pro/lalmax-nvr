@@ -92,7 +92,7 @@ func (a *TranscodeAdapter) Reserve(ctx context.Context, source transcode.SourceR
 	if _, ok := a.outputs[id]; ok {
 		return "", fmt.Errorf("output already reserved")
 	}
-	if err = a.Auth.ReserveInternalStream(id, publish, playback); err != nil {
+	if err = a.Auth.ReserveDerivedStream(id, publish, playback, source.StreamID); err != nil {
 		return "", err
 	}
 	if a.RegisterOutput != nil {

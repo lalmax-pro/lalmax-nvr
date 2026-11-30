@@ -20,6 +20,7 @@ import (
 	"github.com/bluenviron/gortsplib/v5/pkg/format/rtph264"
 	"github.com/bluenviron/gortsplib/v5/pkg/format/rtplpcm"
 	"github.com/bluenviron/gortsplib/v5/pkg/format/rtpmpeg4audio"
+	"github.com/bluenviron/mediacommon/v2/pkg/codecs/h264"
 	"github.com/pion/rtp"
 
 	"github.com/lalmax-pro/lalmax-nvr/internal/event"
@@ -81,7 +82,7 @@ type H264Config struct {
 }
 
 type h264QueuedFrame struct {
-	data       []byte
+	nalus      [][]byte
 	pts        time.Duration
 	sourceTime bool
 }
@@ -277,8 +278,12 @@ func (r *H264Recorder) Resume() {
 	r.paused.Store(false)
 	r.setStatus(model.StatusRecording)
 	for _, data := range r.preroll.Drain() {
+		var nalus h264.AnnexB
+		if nalus.Unmarshal(data) != nil {
+			continue
+		}
 		select {
-		case r.frameCh <- h264QueuedFrame{data: data}:
+		case r.frameCh <- h264QueuedFrame{nalus: nalus}:
 		default:
 		}
 	}
@@ -466,7 +471,7 @@ func (r *H264Recorder) consumeVideoFrames(ctx context.Context, sub media.FrameSu
 				}
 				continue
 			}
-			if frame.Kind != media.FrameVideo || len(frame.Data) < 5 {
+			if frame.Kind != media.FrameVideo || (len(frame.NALUs) == 0 && len(frame.Data) < 5) {
 				continue
 			}
 			if frame.Codec != "" && frame.Codec != wantCodec {
@@ -477,21 +482,28 @@ func (r *H264Recorder) consumeVideoFrames(ctx context.Context, sub media.FrameSu
 			case alive <- struct{}{}:
 			default:
 			}
+			nalus := frame.NALUs
+			if len(nalus) == 0 {
+				nalus = [][]byte{frame.Data[4:]}
+			}
 			if r.Hub != nil {
-				nalu := frame.Data[4:]
-				r.Hub.Broadcast(frame.PTS.Milliseconds(), [][]byte{nalu}, frame.IsKey || nalutil.IsKeyframeNALU(nalu, wantCodec == "h265"))
+				r.Hub.Broadcast(frame.PTS.Milliseconds(), nalus, frame.IsKey || nalutil.IsIDR(nalus, false))
 			}
-			select {
-			case r.frameCh <- h264QueuedFrame{data: frame.Data, pts: frame.PTS, sourceTime: r.cfg.PreserveSourceTimestamps}:
-			default:
-				d := r.dropped.Add(1)
-				if r.metrics != nil {
-					r.metrics.RecorderRingBufferDropsTotal.WithLabelValues(r.cfg.CameraID).Inc()
-				}
-				if d%100 == 1 {
-					h264Logger.Warn("ring buffer full, dropped frames", "camera_id", r.cfg.CameraID, "dropped", d)
-				}
-			}
+			r.enqueueVideo(h264QueuedFrame{nalus: nalus, pts: frame.PTS, sourceTime: r.cfg.PreserveSourceTimestamps})
+		}
+	}
+}
+
+func (r *H264Recorder) enqueueVideo(frame h264QueuedFrame) {
+	select {
+	case r.frameCh <- frame:
+	default:
+		dropped := r.dropped.Add(1)
+		if r.metrics != nil {
+			r.metrics.RecorderRingBufferDropsTotal.WithLabelValues(r.cfg.CameraID).Inc()
+		}
+		if dropped%100 == 1 {
+			h264Logger.Warn("ring buffer full, dropped frames", "camera_id", r.cfg.CameraID, "dropped", dropped)
 		}
 	}
 }
@@ -747,22 +759,11 @@ func (r *H264Recorder) connectAndRecordRTSP(ctx context.Context) (error, bool) {
 		if r.Hub != nil {
 			r.Hub.Broadcast(int64(pkt.Timestamp), au, nalutil.IsIDR(au, false))
 		}
-		for _, nalu := range au {
-			data := make([]byte, 4+len(nalu))
-			copy(data, []byte{0x00, 0x00, 0x00, 0x01})
-			copy(data[4:], nalu)
-			select {
-			case r.frameCh <- h264QueuedFrame{data: data}:
-			default:
-				d := r.dropped.Add(1)
-				if r.metrics != nil {
-					r.metrics.RecorderRingBufferDropsTotal.WithLabelValues(r.cfg.CameraID).Inc()
-				}
-				if d%100 == 1 {
-					h264Logger.Warn("ring buffer full, dropped frames", "camera_id", r.cfg.CameraID, "dropped", d)
-				}
-			}
+		owned := make([][]byte, len(au))
+		for i, nalu := range au {
+			owned[i] = bytes.Clone(nalu)
 		}
+		r.enqueueVideo(h264QueuedFrame{nalus: owned})
 	})
 
 	// Audio RTP handler.
@@ -910,44 +911,50 @@ func (r *H264Recorder) writeFrames(done chan struct{}) {
 
 	defer close(done)
 	for queued := range r.frameCh {
-		data := queued.data
-		// If paused, consume frames but don't write to disk
-		if r.paused.Load() {
-			if len(data) >= 5 {
-				naluType := data[4] & 0x1F
-				if naluType == 5 || naluType == 1 {
-					r.preroll.Push(data, naluType == 5)
+		paused := r.paused.Load()
+		vclNALUs := make([][]byte, 0, len(queued.nalus))
+		key, pictureSize := false, 0
+		for _, nalu := range queued.nalus {
+			if len(nalu) == 0 {
+				continue
+			}
+			switch nalu[0] & 0x1f {
+			case 1, 5:
+				vclNALUs = append(vclNALUs, nalu)
+				key = key || nalu[0]&0x1f == 5
+				pictureSize += len(nalu)
+			case 7:
+				if !paused {
+					if r.sps != nil && !bytes.Equal(r.sps, nalu) {
+						h264Logger.Info("SPS change detected, rotating segment", "camera_id", r.cfg.CameraID)
+						r.closeCurrentSegment()
+					}
+					r.sps = bytes.Clone(nalu)
+				}
+			case 8:
+				if !paused {
+					if r.pps != nil && !bytes.Equal(r.pps, nalu) {
+						h264Logger.Info("PPS change detected, rotating segment", "camera_id", r.cfg.CameraID)
+						r.closeCurrentSegment()
+					}
+					r.pps = bytes.Clone(nalu)
 				}
 			}
+		}
+		if len(vclNALUs) == 0 {
 			continue
 		}
-		if len(data) < 5 {
-			continue
-		}
-		nalu := data[4:]
-		naluType := nalu[0] & 0x1F
-		switch naluType {
-		case 7:
-			if r.sps != nil && !bytes.Equal(r.sps, nalu) {
-				h264Logger.Info("SPS change detected, rotating segment", "camera_id", r.cfg.CameraID)
-				r.closeCurrentSegment()
+		if paused {
+			data, err := h264.AnnexB(vclNALUs).Marshal()
+			if err == nil {
+				r.preroll.Push(data, key)
 			}
-			r.sps = append([]byte(nil), nalu...)
-		case 8:
-			if r.pps != nil && !bytes.Equal(r.pps, nalu) {
-				h264Logger.Info("PPS change detected, rotating segment", "camera_id", r.cfg.CameraID)
-				r.closeCurrentSegment()
-			}
-			r.pps = append([]byte(nil), nalu...)
-		}
-		// Only write video frames (IDR=5, non-IDR=1)
-		if naluType != 5 && naluType != 1 {
 			continue
 		}
-		if naluType == 1 {
-			r.cfg.Adaptive.ObservePFrame(len(nalu))
+		if !key {
+			r.cfg.Adaptive.ObservePFrame(pictureSize)
 		}
-		if !r.cfg.Adaptive.ShouldWrite(naluType == 5, time.Now()) {
+		if !r.cfg.Adaptive.ShouldWrite(key, time.Now()) {
 			continue
 		}
 		if r.sps == nil || r.pps == nil {
@@ -959,14 +966,14 @@ func (r *H264Recorder) writeFrames(done chan struct{}) {
 		}
 		// Rotate at IDR boundary once segment duration is reached. This avoids
 		// closing mid-GOP and dropping frames until the next keyframe.
-		if r.pendingRotate && r.muxer != nil && naluType == 5 {
+		if r.pendingRotate && r.muxer != nil && key {
 			r.closeCurrentSegment()
 		}
 
 		// Wait for an IDR frame before starting a new segment.
 		// Without this, segments may start with P-frames that have no reference,
 		// causing black/gray output until the first IDR appears.
-		if r.muxer == nil && naluType != 5 {
+		if r.muxer == nil && !key {
 			continue
 		}
 		if r.muxer == nil {
@@ -1026,7 +1033,7 @@ func (r *H264Recorder) writeFrames(done chan struct{}) {
 			duration = time.Millisecond
 		}
 		r.lastFrameTime = now
-		if err := r.muxer.WriteSample(r.trackID, nalu, pts, duration); err != nil {
+		if err := r.muxer.WriteVideoAccessUnit(r.trackID, vclNALUs, pts, duration); err != nil {
 			h264Logger.Error("failed to write sample", "camera_id", r.cfg.CameraID, "error", err)
 			continue
 		}

@@ -37,12 +37,16 @@ func (s *Service) profile(ctx context.Context, j Job) (Profile, error) {
 	return Profile{}, &Error{Code: "profile_not_found", Message: "selected profile revision does not exist"}
 }
 func (s *Service) job(ctx context.Context, id string, generation uint64) (Job, error) {
+	return s.jobForSource(ctx, id, generation, "")
+}
+
+func (s *Service) jobForSource(ctx context.Context, id string, generation uint64, sourceID string) (Job, error) {
 	jobs, err := s.repo.ListTranscodeJobs(ctx)
 	if err != nil {
 		return Job{}, err
 	}
 	for _, j := range jobs {
-		if j.ID == id {
+		if j.ID == id && (sourceID == "" || j.Source.StreamID == sourceID) {
 			if j.Generation != generation {
 				return Job{}, conflictError()
 			}
@@ -129,6 +133,7 @@ func (s *Service) Start(ctx context.Context, id string, generation uint64) (Runt
 	}
 	return runtime, err
 }
+
 // RearmDemand is an explicit administrator action to clear a persisted Stop
 // intent. It does not acquire a process, create a lease, or bypass the probe
 // gate; only the next authorized consumer can start media with AcquireDemand.
