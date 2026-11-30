@@ -143,32 +143,49 @@ var ErrPlayProvisioning = errors.New("gb28181_play_provisioning")
 // ErrPlaySessionEnded means this dialog closed or was replaced before the camera write.
 var ErrPlaySessionEnded = errors.New("GB28181 SIP dialog ended during setup")
 
+// PreparePlayCamera runs configuration for the selected dialog. All writes
+// (including the archive transaction) must use the supplied context.
+type PreparePlayCamera func(context.Context, func(context.Context) error) error
+
 // playOwned returns a camera-sync guard for the exact generation selected.
-func (g *GB28181API) playOwned(in *PlayInput, reuse bool) (string, func(syncCamera func() error) error, error) {
-	var prepare func(func() error) error
+func (g *GB28181API) playOwned(in *PlayInput, reuse bool) (string, PreparePlayCamera, error) {
+	var prepare PreparePlayCamera
 	ssrc, err := g.play(in, reuse, &prepare)
 	return ssrc, prepare, err
 }
 
-// preparePlayCamera linearizes camera configuration with local Stop and peer
-// BYE. If a Stop wins, do not write anything; if configuration wins, Stop waits
-// for the write. Never stop a reused dialog because its caller's write failed.
-func (g *GB28181API) preparePlayCamera(key string, stream *Streams, owned bool) func(func() error) error {
-	return func(syncCamera func() error) error {
-		err := func() error {
-			stream.cleanupMu.Lock()
-			defer stream.cleanupMu.Unlock()
-			if current, ok := g.streams.loadStream(key); !ok || current != stream || !stream.isPlaying() {
-				return ErrPlaySessionEnded
-			}
-			if err := syncCamera(); err != nil {
-				return err
-			}
-			if owned {
-				stream.configPending.Store(false)
-			}
-			return nil
-		}()
+// preparePlayCamera registers cancellation under the cleanup lock, but runs
+// database and CameraManager work outside it. Stop and peer BYE cancel the
+// SQL transaction context before closing media. A commit already admitted by
+// database/sql can succeed; don't turn that successful write into a stale 409.
+func (g *GB28181API) preparePlayCamera(key string, stream *Streams, owned bool) PreparePlayCamera {
+	return func(ctx context.Context, syncCamera func(context.Context) error) error {
+		stream.cleanupMu.Lock()
+		if current, ok := g.streams.loadStream(key); !ok || current != stream || !stream.isPlaying() {
+			stream.cleanupMu.Unlock()
+			return ErrPlaySessionEnded
+		}
+		syncCtx, cancel := context.WithCancelCause(ctx)
+		if stream.cameraSyncs == nil {
+			stream.cameraSyncs = make(map[context.Context]context.CancelCauseFunc)
+		}
+		stream.cameraSyncs[syncCtx] = cancel
+		stream.cleanupMu.Unlock()
+		defer cancel(nil)
+
+		err := syncCtx.Err()
+		if err == nil {
+			err = syncCamera(syncCtx)
+		}
+		stream.cleanupMu.Lock()
+		delete(stream.cameraSyncs, syncCtx)
+		if err != nil && errors.Is(context.Cause(syncCtx), ErrPlaySessionEnded) {
+			err = ErrPlaySessionEnded
+		}
+		if err == nil && owned {
+			stream.configPending.Store(false)
+		}
+		stream.cleanupMu.Unlock()
 		// Keep configPending set until cleanup starts if the first write
 		// failed, so another request cannot reuse a dialog being rolled back.
 		if err != nil && owned && stream.configPending.Load() && !errors.Is(err, ErrPlaySessionEnded) {
@@ -178,7 +195,7 @@ func (g *GB28181API) preparePlayCamera(key string, stream *Streams, owned bool) 
 	}
 }
 
-func (g *GB28181API) play(in *PlayInput, reuseExisting bool, prepare *func(func() error) error) (string, error) {
+func (g *GB28181API) play(in *PlayInput, reuseExisting bool, prepare *PreparePlayCamera) (string, error) {
 	log := slog.With("device_id", in.DeviceID, "channel_id", in.ChannelID)
 	log.Info("starting play", "reuse_existing", reuseExisting)
 

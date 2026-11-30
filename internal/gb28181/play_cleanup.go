@@ -81,6 +81,15 @@ func (g *GB28181API) closePlayMedia(stream *Streams) error {
 	return nil
 }
 
+// cancelCameraSyncs is called with cleanupMu held before a dialog leaves
+// playing. Cancellation must reach pending SQL work before media is closed.
+func (s *Streams) cancelCameraSyncs() {
+	for _, cancel := range s.cameraSyncs {
+		cancel(ErrPlaySessionEnded)
+	}
+	s.cameraSyncs = nil
+}
+
 // Incoming BYE and the outgoing transaction share the same cleanup ownership.
 func (g *GB28181API) finishPlay(key string, stream *Streams) error {
 	stream.cleanupMu.Lock()
@@ -88,6 +97,7 @@ func (g *GB28181API) finishPlay(key string, stream *Streams) error {
 	if current, ok := g.streams.loadStream(key); !ok || current != stream {
 		return nil
 	}
+	stream.cancelCameraSyncs()
 	stream.dialogClosed.Store(true)
 	if stream.stopStage.Load() != cleanupFailed {
 		stream.stopStage.Store(cleanupPending)
@@ -150,6 +160,7 @@ func (g *GB28181API) stopPlayWithWait(key string, stream *Streams, wait bool) er
 	timing := g.stopTiming()
 	deadline, stopTimer := timing.timer(timing.wait)
 	defer stopTimer()
+	stream.cancelCameraSyncs()
 	stream.stopStage.Store(stopPending)
 	log := stream.cleanupLog()
 	log.Info("[GB28181][STOP]", "phase", "begin", "stop_state", "stop_pending")

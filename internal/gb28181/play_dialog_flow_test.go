@@ -524,7 +524,7 @@ func TestPlayOwnedRollbackOnlyStopsCreatedGeneration(t *testing.T) {
 	b, ok := api.streams.loadStream(k)
 	require.True(t, ok)
 	syncErr := errors.New("camera write failed")
-	require.ErrorIs(t, prepareA(func() error {
+	require.ErrorIs(t, prepareA(context.Background(), func(context.Context) error {
 		t.Fatal("a replaced dialog must not touch camera configuration")
 		return syncErr
 	}), ErrPlaySessionEnded)
@@ -532,16 +532,77 @@ func TestPlayOwnedRollbackOnlyStopsCreatedGeneration(t *testing.T) {
 	require.True(t, ok)
 	require.Same(t, b, live)
 	require.True(t, live.isPlaying())
-	require.NoError(t, prepareB(func() error { return nil }))
+	require.NoError(t, prepareB(context.Background(), func(context.Context) error { return nil }))
 	_, reused, err = api.playOwned(in, true)
 	require.NoError(t, err, "committed dialog is reusable")
-	require.ErrorIs(t, reused(func() error { return syncErr }), syncErr)
+	require.ErrorIs(t, reused(context.Background(), func(context.Context) error { return syncErr }), syncErr)
 	require.True(t, api.streams.hasTrackedSession(in.DeviceID, in.ChannelID), "sync failure cannot close a reused dialog")
 	require.NoError(t, api.StopPlay(&StopPlayInput{DeviceID: in.DeviceID, ChannelID: in.ChannelID}))
-	require.ErrorIs(t, reused(func() error {
+	require.ErrorIs(t, reused(context.Background(), func(context.Context) error {
 		t.Fatal("a stopped dialog must not touch camera configuration")
 		return nil
 	}), ErrPlaySessionEnded)
+}
+
+func TestPeerByeReleasesMediaWhileCameraSyncIsBlocked(t *testing.T) {
+	api, _ := playDialogClient(t)
+	const d, c = "34020000001320000001", "34020000001320000002"
+	_, prepare, err := api.playOwned(&PlayInput{DeviceID: d, ChannelID: c}, false)
+	require.NoError(t, err)
+	stream, ok := api.streams.loadStream(playStreamKey(d, c))
+	require.True(t, ok)
+
+	entered := make(chan context.Context, 1)
+	release := make(chan struct{})
+	unblock := sync.OnceFunc(func() { close(release) })
+	defer unblock()
+	syncDone := make(chan error, 1)
+	go func() {
+		syncDone <- prepare(context.Background(), func(ctx context.Context) error {
+			entered <- ctx
+			<-release // Model a driver that cannot return immediately on cancellation.
+			return ctx.Err()
+		})
+	}()
+
+	deadline, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	var syncCtx context.Context
+	select {
+	case syncCtx = <-entered:
+	case <-deadline.Done():
+		t.Fatal("camera sync did not start")
+	}
+	bye := sip.NewRequest(sip.BYE, stream.LocalIdentity)
+	bye.AppendHeader(&sip.FromHeader{Address: stream.RemoteIdentity, Params: sip.NewParams()})
+	bye.From().Params.Add("tag", stream.ToTag)
+	bye.AppendHeader(&sip.ToHeader{Address: stream.LocalIdentity, Params: sip.NewParams()})
+	bye.To().Params.Add("tag", stream.FromTag)
+	id := sip.CallIDHeader(stream.CallID)
+	bye.AppendHeader(&id)
+	bye.AppendHeader(&sip.CSeqHeader{SeqNo: 1, MethodName: sip.BYE})
+	tx := newFakeServerTx()
+	byeDone := make(chan struct{})
+	go func() {
+		api.handlerBye(bye, tx)
+		close(byeDone)
+	}()
+	select {
+	case <-byeDone:
+	case <-deadline.Done():
+		t.Fatal("peer BYE waited for blocked camera sync")
+	}
+	require.Equal(t, []int{200}, tx.StatusCodes())
+	require.False(t, api.streams.hasTrackedSession(d, c))
+	require.Equal(t, []string{"sess"}, api.mediaEngine.(*stubMediaEngine).stopped)
+	require.ErrorIs(t, context.Cause(syncCtx), ErrPlaySessionEnded)
+	unblock()
+	select {
+	case err := <-syncDone:
+		require.ErrorIs(t, err, ErrPlaySessionEnded)
+	case <-deadline.Done():
+		t.Fatal("canceled sync did not return")
+	}
 }
 
 func TestPlayRegistersDialogBeforePeerByeFromACK(t *testing.T) {

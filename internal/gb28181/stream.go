@@ -20,6 +20,7 @@ type Streams struct {
 	// Reuse checks this without waiting on a camera database write.
 	configPending atomic.Bool
 	// The following dialog fields are protected by cleanupMu.
+	cameraSyncs    map[context.Context]context.CancelCauseFunc
 	stopDone       chan struct{}
 	cleanupExpired bool
 	localCSeq      uint32

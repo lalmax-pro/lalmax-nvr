@@ -1836,6 +1836,9 @@ func (cm *CameraManager) SyncGB28181Camera(ctx context.Context, id string, archi
 	unlock := cm.lockCamera(id)
 	defer unlock()
 
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if cm.db == nil {
 		return fmt.Errorf("camera repository unavailable")
 	}
@@ -1868,6 +1871,12 @@ func (cm *CameraManager) SyncGB28181Camera(ctx context.Context, id string, archi
 		}
 		cam.StreamID = id
 		cm.mu.Lock()
+		// If the archive transaction has committed, reconcile runtime to that
+		// durable state even if Stop arrived after commit admission.
+		if err := ctx.Err(); err != nil && !row.Archived {
+			cm.mu.Unlock()
+			return err
+		}
 		for i := range cm.cfg.Cameras {
 			if cm.cfg.Cameras[i].ID == id {
 				cm.cfg.Cameras[i] = cam

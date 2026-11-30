@@ -293,7 +293,7 @@ func (s *Server) Play(in *PlayInput) (string, error) {
 
 // PlayOwned starts or reuses a dialog and returns a guard for synchronizing
 // its camera configuration. The guard does not run the sync on an ended dialog.
-func (s *Server) PlayOwned(in *PlayInput, reuse bool) (string, func(syncCamera func() error) error, error) {
+func (s *Server) PlayOwned(in *PlayInput, reuse bool) (string, PreparePlayCamera, error) {
 	return s.gb.playOwned(in, reuse)
 }
 

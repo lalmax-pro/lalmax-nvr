@@ -60,6 +60,8 @@ func (d *DB) RestoreCameraRuntime(ctx context.Context, id string) (*config.Camer
 	if _, err = tx.ExecContext(ctx, `UPDATE recordings SET archived=0 WHERE camera_id=? AND archived=1`, id); err != nil {
 		return nil, err
 	}
+	// BeginTx uses the same context as the edits: database/sql rejects
+	// Commit on cancellation and rolls back both archive changes.
 	if err = tx.Commit(); err != nil {
 		return nil, err
 	}

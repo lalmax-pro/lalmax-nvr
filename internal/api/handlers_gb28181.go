@@ -139,8 +139,8 @@ func (h *Handler) handleGB28181Play(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	if err := prepareCamera(func() error {
-		return h.ensureGB28181Camera(r.Context(), req.DeviceID, req.ChannelID, streamID)
+	if err := prepareCamera(r.Context(), func(ctx context.Context) error {
+		return h.ensureGB28181Camera(ctx, req.DeviceID, req.ChannelID, streamID)
 	}); err != nil {
 		if errors.Is(err, gb28181.ErrPlaySessionEnded) {
 			writeError(w, http.StatusConflict, err.Error())

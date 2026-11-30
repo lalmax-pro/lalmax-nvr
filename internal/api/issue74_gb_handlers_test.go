@@ -261,6 +261,7 @@ type gb74MediaEngine struct {
 	emptyPlayURL bool
 	mu           sync.Mutex
 	rtpCalls     int
+	rtpStopCalls int
 }
 
 func gb74NewMediaEngine() *gb74MediaEngine {
@@ -284,7 +285,12 @@ func (m *gb74MediaEngine) StartRTPReceive(_ context.Context, req media.StartRTPR
 	return &media.StreamSession{SessionID: "gb74-rtp-session", StreamID: req.StreamID, Port: 4600}, nil
 }
 
-func (m *gb74MediaEngine) StopRTPReceive(context.Context, string) error { return m.stopErr }
+func (m *gb74MediaEngine) StopRTPReceive(context.Context, string) error {
+	m.mu.Lock()
+	m.rtpStopCalls++
+	m.mu.Unlock()
+	return m.stopErr
+}
 
 // BuildPlayURL optionally returns a URL that is present but empty so the
 // fallback branches of the play-URL builders are exercised too.
@@ -2509,8 +2515,31 @@ func TestIssue74GB28181EnsureDoesNotReuseProvisionalSession(t *testing.T) {
 	gb74Status(t, gb74Call(b.handleGB28181Play, "POST", "/play", body, nil), http.StatusOK)
 }
 
-func TestIssue74GB28181StopAndArchiveRestoreAreOrdered(t *testing.T) {
-	f := gb74NewFixture(t, gb74NewMediaEngine())
+type gb74RestoreGate struct {
+	storage.CameraManagerRepository
+	entered     chan context.Context
+	release     chan struct{}
+	afterCommit bool
+}
+
+func (g *gb74RestoreGate) RestoreCameraRuntime(ctx context.Context, id string) (*config.CameraConfig, error) {
+	if g.afterCommit {
+		cam, err := g.CameraManagerRepository.RestoreCameraRuntime(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		g.entered <- ctx
+		<-g.release
+		return cam, nil
+	}
+	g.entered <- ctx
+	<-g.release // Hold CameraManager's per-camera lock even if ctx is canceled.
+	return g.CameraManagerRepository.RestoreCameraRuntime(ctx, id)
+}
+
+func TestIssue74GB28181StopDoesNotWaitForArchiveRestore(t *testing.T) {
+	engine := gb74NewMediaEngine()
+	f := gb74NewFixture(t, engine)
 	const device = "32010000001327000021"
 	f.seed(device, gb74Channel(device, "archived"))
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -2554,17 +2583,19 @@ func TestIssue74GB28181StopAndArchiveRestoreAreOrdered(t *testing.T) {
 		t.Fatal(err)
 	}
 	gb74Status(t, gb74Call(h.handleGB28181StopPlay, "POST", "/stop", body, nil), http.StatusOK)
-	if err := prepare(func() error { return h.ensureGB28181Camera(ctx, device, device, id) }); !errors.Is(err, gb28181.ErrPlaySessionEnded) {
+	if err := prepare(ctx, func(syncCtx context.Context) error {
+		return h.ensureGB28181Camera(syncCtx, device, device, id)
+	}); !errors.Is(err, gb28181.ErrPlaySessionEnded) {
 		t.Fatalf("expected the ended dialog to reject setup, got %v", err)
 	}
 	assertArchiveState(true)
 
-	// This time Play enters the guard first, and Stop must wait for the
-	// configuration transaction instead of making successful Play stale.
-	gate := &gb74PlayWriteGate{APIRepository: f.db, entered: make(chan struct{}), release: make(chan struct{})}
+	// Pause Play inside CameraManager before the archive transaction. Stop
+	// must finish without that lock and invalidate this transaction's context.
+	gate := &gb74RestoreGate{CameraManagerRepository: f.db, entered: make(chan context.Context, 1), release: make(chan struct{})}
 	release := sync.OnceFunc(func() { close(gate.release) })
 	defer release()
-	h.db = gate
+	h.camMgr = camera.NewCameraManager(&config.Config{Storage: config.StorageConfig{SegmentDuration: "1m"}}, nil, gate, "")
 	playDone := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
 		r := gb74Request("POST", "/play", body, nil).WithContext(ctx)
@@ -2572,8 +2603,9 @@ func TestIssue74GB28181StopAndArchiveRestoreAreOrdered(t *testing.T) {
 		h.handleGB28181Play(w, r)
 		playDone <- w
 	}()
+	var restoreCtx context.Context
 	select {
-	case <-gate.entered:
+	case restoreCtx = <-gate.entered:
 	case <-ctx.Done():
 		t.Fatal("Play did not reach the gated configuration write")
 	}
@@ -2581,19 +2613,55 @@ func TestIssue74GB28181StopAndArchiveRestoreAreOrdered(t *testing.T) {
 	go func() { stopDone <- gb74Call(h.handleGB28181StopPlay, "POST", "/stop", body, nil) }()
 	select {
 	case res := <-stopDone:
-		t.Fatalf("Stop escaped the configuration write: %d %s", res.Code, res.Body)
-	case <-time.After(200 * time.Millisecond):
-		// Stop cannot invalidate the dialog while the guarded write is blocked.
+		gb74Status(t, res, http.StatusOK)
+	case <-ctx.Done():
+		t.Fatal("Stop waited for the blocked camera restore")
+	}
+	if !errors.Is(context.Cause(restoreCtx), gb28181.ErrPlaySessionEnded) {
+		t.Fatalf("archive transaction context was not canceled: %v", context.Cause(restoreCtx))
+	}
+	engine.mu.Lock()
+	stops := engine.rtpStopCalls
+	engine.mu.Unlock()
+	if stops != 2 {
+		t.Fatalf("expected both RTP receivers closed before releasing the archive gate, got %d closes", stops)
 	}
 	assertArchiveState(true)
 	release()
-	for _, result := range []<-chan *httptest.ResponseRecorder{playDone, stopDone} {
-		select {
-		case res := <-result:
-			gb74Status(t, res, http.StatusOK)
-		case <-ctx.Done():
-			t.Fatal("Play or Stop did not complete after the gated write")
-		}
+	select {
+	case res := <-playDone:
+		gb74Status(t, res, http.StatusConflict)
+	case <-ctx.Done():
+		t.Fatal("canceled Play did not return after releasing the gate")
+	}
+	assertArchiveState(true)
+
+	// If a new generation's transaction commits first, Stop still does not
+	// wait for reconciliation and cannot retroactively invalidate the commit.
+	committed := &gb74RestoreGate{CameraManagerRepository: f.db, entered: make(chan context.Context, 1), release: make(chan struct{}), afterCommit: true}
+	releaseCommitted := sync.OnceFunc(func() { close(committed.release) })
+	defer releaseCommitted()
+	h.camMgr = camera.NewCameraManager(&config.Config{Storage: config.StorageConfig{SegmentDuration: "1m"}}, nil, committed, "")
+	go func() { playDone <- gb74Call(h.handleGB28181Play, "POST", "/play", body, nil) }()
+	select {
+	case <-committed.entered:
+	case <-ctx.Done():
+		t.Fatal("new generation did not commit the archive transaction")
+	}
+	assertArchiveState(false)
+	go func() { stopDone <- gb74Call(h.handleGB28181StopPlay, "POST", "/stop", body, nil) }()
+	select {
+	case res := <-stopDone:
+		gb74Status(t, res, http.StatusOK)
+	case <-ctx.Done():
+		t.Fatal("Stop waited for post-commit camera reconciliation")
+	}
+	releaseCommitted()
+	select {
+	case res := <-playDone:
+		gb74Status(t, res, http.StatusOK)
+	case <-ctx.Done():
+		t.Fatal("committed Play did not reconcile")
 	}
 	assertArchiveState(false)
 }
