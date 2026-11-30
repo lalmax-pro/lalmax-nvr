@@ -1262,41 +1262,6 @@
   }
 
   // GB28181 channel management functions
-  async function handleGB28181StartRecording(device: GB28181Device, channelId: string) {
-    const camera = getGB28181ChannelCamera(device, channelId);
-    if (camera) {
-      await handleStartCamera(camera);
-    }
-  }
-
-  async function handleGB28181StopRecording(device: GB28181Device, channelId: string) {
-    const camera = getGB28181ChannelCamera(device, channelId);
-    if (camera) {
-      await handleStopCamera(camera);
-    }
-  }
-
-  async function handleGB28181PauseRecording(device: GB28181Device, channelId: string) {
-    const camera = getGB28181ChannelCamera(device, channelId);
-    if (camera) {
-      await handlePauseRecording(camera);
-    }
-  }
-
-  async function handleGB28181ResumeRecording(device: GB28181Device, channelId: string) {
-    const camera = getGB28181ChannelCamera(device, channelId);
-    if (camera) {
-      await handleResumeRecording(camera);
-    }
-  }
-
-  async function handleGB28181RestartRecording(device: GB28181Device, channelId: string) {
-    const camera = getGB28181ChannelCamera(device, channelId);
-    if (camera) {
-      await handleRestartCamera(camera);
-    }
-  }
-
   function handleGB28181Edit(device: GB28181Device, channelId: string) {
     const camera = getGB28181ChannelCamera(device, channelId);
     if (camera) {
@@ -1697,51 +1662,6 @@
                                   title="语音广播"
                                 >
                                   <Mic size={14} />
-                                </button>
-                              {/if}
-
-                              <!-- Recording control -->
-                              {#if channelCamera}
-                                {#if isChannelPaused}
-                                  <button
-                                    onclick={() => handleGB28181ResumeRecording(device, channel.channel_id)}
-                                    class="btn btn-ghost px-2 py-1 text-sm"
-                                    title="恢复录制"
-                                  >
-                                    <Play size={14} />
-                                  </button>
-                                {:else if channelCamera.status === 'recording'}
-                                  <button
-                                    onclick={() => handleGB28181PauseRecording(device, channel.channel_id)}
-                                    class="btn btn-ghost px-2 py-1 text-sm"
-                                    title="暂停录制"
-                                  >
-                                    <Pause size={14} />
-                                  </button>
-                                  <button
-                                    onclick={() => handleGB28181StopRecording(device, channel.channel_id)}
-                                    class="btn btn-ghost px-2 py-1 text-sm"
-                                    title="停止录制"
-                                  >
-                                    <Square size={14} />
-                                  </button>
-                                {:else}
-                                  <button
-                                    onclick={() => handleGB28181StartRecording(device, channel.channel_id)}
-                                    class="btn btn-ghost px-2 py-1 text-sm"
-                                    disabled={!device.is_online}
-                                    title="开始录制"
-                                  >
-                                    <Play size={14} />
-                                  </button>
-                                {/if}
-                                
-                                <button
-                                  onclick={() => handleGB28181RestartRecording(device, channel.channel_id)}
-                                  class="btn btn-ghost px-2 py-1 text-sm"
-                                  title="重启录像"
-                                >
-                                  <RotateCw size={14} />
                                 </button>
                               {/if}
 

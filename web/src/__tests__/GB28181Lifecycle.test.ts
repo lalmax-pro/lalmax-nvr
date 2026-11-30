@@ -5,7 +5,6 @@ import {
   listCameras, listGB28181Devices, playGB28181Stream, startCamera, stopCamera, stopGB28181Stream,
   type Camera, type GB28181Channel,
 } from '$lib/api';
-import { t } from '$lib/i18n';
 
 vi.mock('$lib/api', async (importOriginal) => ({
   ...await importOriginal<typeof import('$lib/api')>(),
@@ -85,21 +84,23 @@ it('refreshes server state after a failed stop and does not play again', async (
   expect(playGB28181Stream).not.toHaveBeenCalled();
 });
 
-it('shows the recorder independently and uses only Camera APIs to restart it', async () => {
+it.each([
+  ['stopped', '未录像'],
+  ['paused', '录像暂停'],
+  ['recording', '录像中'],
+] as const)('shows %s recording status without manual recording controls', async (status, label) => {
   playing = false;
-  vi.mocked(listCameras).mockResolvedValue([{ ...camera, status: 'recording' } as Camera]);
+  vi.mocked(listCameras).mockResolvedValue([{ ...camera, status } as Camera]);
   const view = render(Devices, { initialTab: 'gb28181' });
-  expect(await view.findByText('未点播')).toBeTruthy();
-  expect(view.getByText('录像中')).toBeTruthy();
-  await fireEvent.click(view.getByTitle('重启录像'));
-  await fireEvent.click(await view.findByRole('button', { name: t('common.confirm') }));
-  await waitFor(() => expect(startCamera).toHaveBeenCalledWith(camera.id));
-  expect(stopCamera).toHaveBeenCalledWith(camera.id);
-  expect(playGB28181Stream).not.toHaveBeenCalled();
-  expect(stopGB28181Stream).not.toHaveBeenCalled();
+  expect(await view.findByText(label)).toBeTruthy();
+  for (const title of ['开始录制', '停止录制', '暂停录制', '恢复录制', '重启录像']) {
+    expect(view.queryByTitle(title)).toBeNull();
+  }
+  expect(view.getByTitle('开始推流')).toBeTruthy();
+  expect(view.getByTitle('重启推流')).toBeTruthy();
 });
 
-it('shows pending SIP cleanup after Stop and blocks play without changing recorder controls', async () => {
+it('shows pending SIP cleanup after Stop and blocks play without changing recording status', async () => {
   vi.mocked(stopGB28181Stream).mockImplementationOnce(async () => {
     playing = false;
     stopState = 'cleanup_pending';
