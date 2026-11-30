@@ -125,6 +125,9 @@ func (g *GB28181API) login(req *sip.Request, deviceID string) {
 		d.LastKeepaliveAt = time.Now()
 		d.Address = address
 		d.Transport = transport
+		if transport == "UDP" || transport == "TCP" {
+			d.RegisteredTransport = transport
+		}
 	})
 	if err != nil {
 		slog.Error("failed to atomically save device registration in DB", "device_id", deviceID, "error", err)

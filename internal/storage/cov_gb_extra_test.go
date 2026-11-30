@@ -573,3 +573,23 @@ func TestCovGBClosedDBErrorPaths(t *testing.T) {
 	require.Error(t, db.DetachChannelsFromGroupByParent(ctx, "parent"))
 	require.Error(t, db.DetachChannelsFromBusinessGroup(ctx, "bg"))
 }
+
+func TestGBRegisteredTransportMigrationAndRoundTrip(t *testing.T) {
+	db := newTestDB(t)
+	ctx := context.Background()
+	_, err := db.execContext(ctx, "ALTER TABLE gb28181_devices DROP COLUMN registered_transport")
+	require.NoError(t, err)
+	_, err = db.execContext(ctx, "INSERT INTO gb28181_devices (device_id) VALUES (?)", "legacy")
+	require.NoError(t, err)
+	require.NoError(t, db.createGB28181Tables(ctx))
+	require.NoError(t, db.createGB28181Tables(ctx))
+	row, err := db.GetGB28181Device(ctx, "legacy")
+	require.NoError(t, err)
+	require.Empty(t, row.RegisteredTransport)
+	require.NoError(t, db.UpsertGB28181Device(ctx, &GB28181DeviceRow{DeviceID: "legacy", RegisteredTransport: "UDP"}))
+	require.NoError(t, db.UpsertGB28181Device(ctx, &GB28181DeviceRow{DeviceID: "legacy", IsOnline: true}))
+	rows, err := db.ListGB28181Devices(ctx)
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	require.Equal(t, "UDP", rows[0].RegisteredTransport)
+}

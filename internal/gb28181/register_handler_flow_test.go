@@ -151,6 +151,7 @@ func TestHandlerRegisterDigestSuccessMarksDeviceOnline(t *testing.T) {
 	require.Equal(t, GBVersion2016, dev.GBVersion)
 	require.False(t, dev.LastRegisterAt.IsZero())
 	require.NotEmpty(t, repo.infoRows)
+	require.Equal(t, "UDP", repo.infoRows[0].RegisteredTransport)
 
 	// The post-register DeviceInfo + Catalog queries go out over SIP.
 	require.Eventually(t, func() bool { return requester.Count() >= 2 }, 2*time.Second, 10*time.Millisecond)

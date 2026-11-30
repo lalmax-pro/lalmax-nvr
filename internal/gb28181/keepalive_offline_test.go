@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/lalmax-pro/lalmax-nvr/internal/storage"
 	"github.com/stretchr/testify/require"
 )
 
@@ -93,4 +94,38 @@ func TestSendDeviceInfoQuerySkipsOffline(t *testing.T) {
 	g.sendDeviceInfoQuery("missing")
 	store.Store("34020000001110000001", &Device{DeviceID: "34020000001110000001", IsOnline: false})
 	g.sendDeviceInfoQuery("34020000001110000001")
+}
+
+func TestUDPRouteAfterReloadRequiresRegisteredTransportAndEndpoint(t *testing.T) {
+	const id = "34020000001320000202"
+	const endpoint = "192.0.2.10:8069"
+	now := time.Now()
+	for _, tc := range []struct {
+		name, registered, peer, wire, status, want string
+	}{
+		{"matching UDP", "UDP", endpoint, "UDP", "OK", "UDP"},
+		{"unknown legacy UDP", "", endpoint, "UDP", "OK", ""},
+		{"same IP different port", "UDP", "192.0.2.10:8058", "UDP", "OK", ""},
+		{"different IP", "UDP", "192.0.2.20:8069", "UDP", "OK", ""},
+		{"TCP cannot replace registered UDP", "UDP", endpoint, "TCP", "OK", ""},
+		{"offline heartbeat", "UDP", endpoint, "UDP", "OFF", ""},
+		{"registered TCP", "TCP", "192.0.2.10:8058", "TCP", "OK", "TCP"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := newFakeDeviceRepo()
+			repo.devices = []storage.GB28181DeviceRow{{
+				DeviceID: id, Address: endpoint, LastRegisterAt: &now, RegisteredTransport: tc.registered,
+			}}
+			repo.channels[id] = []storage.GB28181ChannelRow{{DeviceID: id, ChannelID: "ch"}}
+			store := NewDeviceStore(repo, nil)
+			require.NoError(t, store.LoadFromDB())
+			dev, exists := store.Load(id)
+			require.True(t, exists)
+			require.Empty(t, dev.messagingSnapshot().transport)
+			api := &GB28181API{store: store}
+			api.handleKeepaliveFromRequest(id, tc.peer, tc.status, tc.wire)
+			require.Equal(t, tc.want, dev.messagingSnapshot().transport)
+			require.Equal(t, tc.registered, dev.RegisteredTransport)
+		})
+	}
 }

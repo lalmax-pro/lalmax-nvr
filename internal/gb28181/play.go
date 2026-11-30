@@ -142,7 +142,7 @@ func (g *GB28181API) play(in *PlayInput, reuseExisting bool) (string, error) {
 	ch.device.playMutex.Lock()
 	defer ch.device.playMutex.Unlock()
 
-	if !ch.device.IsOnline {
+	if !ch.device.messagingSnapshot().online {
 		return "", ErrDeviceOffline
 	}
 
@@ -197,9 +197,10 @@ func (g *GB28181API) play(in *PlayInput, reuseExisting bool) (string, error) {
 	}
 	// Never silently downgrade SIP signaling to UDP when transport is unknown.
 	// RTP StreamMode is independent and remains unchanged.
-	transport := strings.ToUpper(strings.TrimSpace(ch.device.Transport))
+	transport := strings.ToUpper(strings.TrimSpace(ch.device.messagingSnapshot().transport))
 	if transport != "TCP" && transport != "UDP" {
-		return "", fmt.Errorf("GB28181 SIP transport unknown for %s; awaiting REGISTER or verified TCP route", in.DeviceID)
+		log.Warn("[GB28181][PLAY]", "phase", "sip_route", "result", "unavailable")
+		return "", fmt.Errorf("GB28181 SIP transport unknown for %s; awaiting REGISTER or a matching signaling route", in.DeviceID)
 	}
 	if hasExisting {
 		if reuseExisting {
