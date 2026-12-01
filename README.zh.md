@@ -86,38 +86,29 @@ H.264/H.265 播放取决于终端编码支持；H.265 WebRTC 需要 V1.0.2 之�
 
 ## 架构
 
-lalmax-nvr 是叠在内嵌 [lalmax](https://github.com/q191201771/lalmax) 引擎上的业务 NVR。受支持的媒体来源在统一链路中接入 **一次**，直播与录像复用该链路。
+lalmax-nvr 默认使用内嵌的 [lalmax](https://github.com/q191201771/lalmax) 媒体引擎。进入 lalmax 的媒体流可通过同一个流组供直播和录像复用。
 
 ```mermaid
-flowchart LR
-  Cam[摄像头 RTSP / ONVIF] -->|拉流| Group[lalmax group]
-  GB[GB28181] -->|INVITE 后 RTP 推流| Group
-  JT[JT1078] -->|TCP/UDP :1078| Group
-  Push[RTMP / SRT / WHIP / RTSP 推流] --> Group
+flowchart TB
+  Camera["RTSP / ONVIF 与小米摄像头"] -->|拉流| Group["lalmax 流组"]
+  Push["RTMP / SRT / WHIP / RTSP 推流端"] -->|推流| Group
+  Devices["GB28181 / JT1078 设备"] -->|推流| Group
+  Sources["IPTV 频道 / Emby 媒体"] --> Group
 
-  Phone[SIP 电话 / 可视门禁] -->|REGISTER / INVITE| VoIPSIP[VoIP SIP 信令]
-  VoIPSIP <-->|注册 / 主动外呼| PBX[上级 SIP PBX]
-  Phone <-->|RTP / SRTP| VoIPMedia[VoIP 媒体桥接]
-  VoIPMedia -->|发布通话流| Group
-  Browser[Web 浏览器] -->|拨号 / 接听 / DTMF| API[NVR Web API]
-  API --> VoIPSIP
-  Browser <-->|WebRTC 麦克风 / 音频| Talk[WebRTC 对讲桥接]
-  Talk <-->|双向语音| VoIPMedia
-
-  Group --> Live[HLS / FLV / WebRTC / fMP4 / RTSP]
-  Group -->|AddSubscriber| Rec[组写入器]
-  Plan[录像计划] -->|写盘开关| Rec
-  Rec --> Disk[(MP4 + SQLite / PostgreSQL / MySQL)]
-  VoIPSIP -->|通话记录| Disk
-  Disk --> VOD[连续 VOD]
+  Group --> Live["实时播放"]
+  Group -->|订阅| Writer["组写入器（H.264 / H.265）"]
+  Plan["流录像计划"] -->|控制写盘| Writer
+  Writer --> Files[("录像文件")]
+  Writer --> DB[("录像索引（SQLite / PostgreSQL / MySQL）")]
+  Files --> Playback["单文件回放 / 连续 VOD"]
+  DB --> Playback
 ```
 
-- **lalmax** — 收流、转协议、直播分发（含 `rtsp://host:15544/live/{id}`）
-- **NVR** — 相机、ONVIF/GB28181、订阅 lalmax group 的**组写入器**（写盘跟着流上的计划）、滚动小时合并、健康、Web UI
-- **`media.mode: embedded`** — 引擎同进程，录像可以对 lalmax group `AddSubscriber`。`http` 连外部 lalmax，仍走 record task
-- MJPEG / HTTP JPEG / 延时摄影仍由各自的采集器写盘（lalmax 限制）
+- **NVR 服务**负责摄像头生命周期、ONVIF 发现、GB28181 与 JT808 信令、录像计划、片段合并、监控和 Web 界面。
+- **录像路径**在内嵌模式下通过组订阅录制符合条件的 H.264/H.265 流。外部 lalmax（`media.mode: http`）和自适应计划使用录像任务。MJPEG、HTTP JPEG 和延时摄影由各自的采集器处理。
+- **集成能力**包括 SIP VoIP、可选的 SFU 会议，以及在 Home Assistant 中访问已发布的摄像头、事件和录像。IPTV 频道可先通过 HLS 代理在浏览器预览，需要发布或录像时再接入 lalmax。
 
-完整图、端口与模块表见 **[架构](docs/zh/architecture.md)**。文档目录：**[docs/zh](docs/zh/README.md)**。
+[详细架构和端口](docs/zh/architecture.md) · [录制流程](docs/zh/recording-flow.md) · [VoIP](docs/zh/voip.md) · [Home Assistant](docs/zh/home-assistant.md) · [数据库指南](docs/zh/database-migration.md)
 
 ## 流媒体协议
 
