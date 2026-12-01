@@ -86,38 +86,29 @@ These screenshots show the light-theme interface using demo cameras and recordin
 
 ## Architecture
 
-lalmax-nvr is a business NVR on top of an embedded [lalmax](https://github.com/q191201771/lalmax) engine. Supported sources enter a shared media pipeline **once**, where live playback and recording reuse the same stream.
+lalmax-nvr uses the embedded [lalmax](https://github.com/q191201771/lalmax) media engine by default. Sources ingested into lalmax can share one stream group across live playback and recording.
 
 ```mermaid
-flowchart LR
-  Cam[Camera RTSP / ONVIF] -->|pull| Group[lalmax group]
-  GB[GB28181] -->|RTP push after INVITE| Group
-  JT[JT1078] -->|TCP/UDP :1078| Group
-  Push[RTMP / SRT / WHIP / RTSP publish] --> Group
+flowchart TB
+  Camera["RTSP / ONVIF and Xiaomi cameras"] -->|Pull| Group["lalmax stream group"]
+  Push["RTMP / SRT / WHIP / RTSP publishers"] -->|Push| Group
+  Devices["GB28181 / JT1078 devices"] -->|Push| Group
+  Sources["IPTV channels / Emby media"] --> Group
 
-  Phone[SIP phone / video door station] -->|REGISTER / INVITE| VoIPSIP[VoIP SIP signaling]
-  VoIPSIP <-->|REGISTER / outbound calls| PBX[Upstream SIP PBX]
-  Phone <-->|RTP / SRTP| VoIPMedia[VoIP media bridge]
-  VoIPMedia -->|publish call stream| Group
-  Browser[Web browser] -->|dial / answer / DTMF| API[NVR Web API]
-  API --> VoIPSIP
-  Browser <-->|WebRTC microphone / audio| Talk[WebRTC talk bridge]
-  Talk <-->|duplex audio| VoIPMedia
-
-  Group --> Live[HLS / FLV / WebRTC / fMP4 / RTSP]
-  Group -->|AddSubscriber| Rec[Group writer]
-  Plan[Recording plan] -->|write switch| Rec
-  Rec --> Disk[(MP4 + SQLite / PostgreSQL / MySQL)]
-  VoIPSIP -->|call history| Disk
-  Disk --> VOD[Continuous VOD]
+  Group --> Live["Live playback"]
+  Group -->|Subscribe| Writer["Group writer (H.264 / H.265)"]
+  Plan["Stream recording plan"] -->|Controls disk writes| Writer
+  Writer --> Files[("Recording files")]
+  Writer --> DB[("Recording index in SQLite / PostgreSQL / MySQL")]
+  Files --> Playback["File playback / continuous VOD"]
+  DB --> Playback
 ```
 
-- **lalmax** — ingest, protocol conversion, live fan-out (including `rtsp://host:15544/live/{id}`)
-- **NVR** — cameras, ONVIF/GB28181, a **group subscriber** whose disk writing follows the stream plan, rolling hour merge, health, Web UI
-- **`media.mode: embedded`** — engine in-process, so recording can `AddSubscriber` on the lalmax group. `http` talks to an external lalmax and keeps a record task
-- MJPEG / HTTP JPEG / timelapse still write through their own collectors (lalmax limitation)
+- **NVR service** manages camera lifecycle, ONVIF discovery, GB28181 and JT808 signaling, recording plans, segment merging, monitoring, and the Web UI.
+- **Recording paths** use a group subscriber for eligible H.264/H.265 streams in embedded mode. External lalmax (`media.mode: http`) and adaptive plans use recording tasks. MJPEG, HTTP JPEG, and timelapse use dedicated collectors.
+- **Integrations** include SIP VoIP, optional SFU meetings, and Home Assistant access to published cameras, events, and recordings. IPTV browser preview can use the HLS proxy before a channel enters lalmax for publication or recording.
 
-Full diagrams, ports, and module map: **[Architecture](docs/en/architecture.md)**. Database setup and SQLite migration: **[Database guide](docs/en/database-migration.md)**. Documentation index: **[docs/en](docs/en/README.md)**.
+[Detailed architecture and ports](docs/en/architecture.md) · [Recording flow](docs/en/recording-flow.md) · [VoIP](docs/en/voip.md) · [Home Assistant](docs/en/home-assistant.md) · [Database guide](docs/en/database-migration.md)
 
 ## Streaming Protocols
 
