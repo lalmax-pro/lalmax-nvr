@@ -65,6 +65,29 @@ func (d *DB) CreateGB28181Camera(ctx context.Context, id, name, url string) (*co
 	return &configs[0], nil
 }
 
+// CheckCameraStreamBinding checks both persisted representations of a binding.
+// Legacy camera extras can omit the stream ID and use the binding index alone.
+func (d *DB) CheckCameraStreamBinding(ctx context.Context, cameraID, streamID string) error {
+	var raw sql.NullString
+	err := d.queryRowContext(ctx, `SELECT c.extras_json FROM cameras c
+		JOIN stream_bindings b ON b.camera_id = c.id
+		WHERE c.id = ? AND b.stream_id = ?`, cameraID, streamID).Scan(&raw)
+	if err == sql.ErrNoRows {
+		return ErrCameraStreamBindingChanged
+	}
+	if err != nil {
+		return err
+	}
+	extras, err := unmarshalCameraExtras(raw.String)
+	if err != nil {
+		return err
+	}
+	if extras.StreamID != "" && extras.StreamID != streamID {
+		return ErrCameraStreamBindingChanged
+	}
+	return nil
+}
+
 // RestoreCameraRuntime validates runtime config before changing archive state.
 // The camera and all its recordings are restored in the same transaction.
 func (d *DB) RestoreCameraRuntime(ctx context.Context, id string) (*config.CameraConfig, error) {

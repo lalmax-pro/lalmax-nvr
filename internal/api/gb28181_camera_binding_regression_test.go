@@ -8,6 +8,7 @@ import (
 
 	"github.com/lalmax-pro/lalmax-nvr/internal/gb28181"
 	"github.com/lalmax-pro/lalmax-nvr/internal/media"
+	"github.com/lalmax-pro/lalmax-nvr/internal/storage"
 	"github.com/stretchr/testify/require"
 )
 
@@ -219,6 +220,73 @@ func TestGB28181PlayRejectsDefaultStreamReboundDuringInvite(t *testing.T) {
 	f.engine.mu.Unlock()
 	require.Equal(t, 1, rtpStarts)
 	require.Equal(t, 1, rtpStops)
+}
+
+type playRebindAfterBindingCheck struct {
+	storage.APIRepository
+	afterCheck func()
+}
+
+func (r *playRebindAfterBindingCheck) UpdateDefaultGB28181CameraName(ctx context.Context, id, channelID, name string) error {
+	r.afterCheck()
+	return r.APIRepository.UpdateDefaultGB28181CameraName(ctx, id, channelID, name)
+}
+
+func TestGB28181PlayRejectsRebindAfterBindingCheck(t *testing.T) {
+	f := gb74NewFixture(t, gb74NewMediaEngine())
+	const device = "32010000001327000727"
+	const channel = "32010000001327000728"
+	const alias = "gb-camera-rebound-after-check"
+	f.seed(device, gb74Channel(channel, "Late rebind"))
+	h := f.handler()
+	ctx := context.Background()
+	id := gb28181.StreamID(device, channel)
+	body := fmt.Sprintf(`{"device_id":%q,"channel_id":%q}`, device, channel)
+
+	gb74Status(t, gb74Call(h.handleGB28181Play, http.MethodPost, "/play", body, nil), http.StatusOK)
+	gb74Status(t, gb74Call(h.handleGB28181StopPlay, http.MethodPost, "/stop", body, nil), http.StatusOK)
+	f.engine.mu.Lock()
+	startsBefore, stopsBefore := f.engine.rtpCalls, f.engine.rtpStopCalls
+	f.engine.mu.Unlock()
+	f.engine.streamInfo = &media.StreamInfo{StreamID: alias}
+	rebound := false
+	h.db = &playRebindAfterBindingCheck{
+		APIRepository: f.db,
+		afterCheck: func() {
+			// Play has already accepted the default binding. Commit the new
+			// alias through the same handler that also updates runtime config.
+			require.True(t, f.srv.IsStreamPlaying(id))
+			bind := fmt.Sprintf(`{"camera_id":%q}`, id)
+			gb74Status(t, gb74Call(h.handleBindCamera, http.MethodPost, "/api/streams/"+alias+"/bind-camera", bind, map[string]string{"stream_id": alias}), http.StatusOK)
+			rebound = true
+		},
+	}
+	res := gb74Call(h.handleGB28181Play, http.MethodPost, "/play", body, nil)
+	h.db = f.db
+	require.True(t, rebound)
+
+	binding, err := f.db.GetStreamBinding(ctx, alias)
+	require.NoError(t, err)
+	require.NotNil(t, binding)
+	require.Equal(t, id, binding.CameraID)
+	defaultBinding, err := f.db.GetStreamBinding(ctx, id)
+	require.NoError(t, err)
+	require.Nil(t, defaultBinding)
+	runtime := h.camMgr.GetCameraConfig(id)
+	require.NotNil(t, runtime)
+	require.Equal(t, alias, runtime.StreamID)
+	require.Equal(t, http.StatusConflict, res.Code, "body=%s, default stream playing=%t", res.Body.String(), f.srv.IsStreamPlaying(id))
+	require.False(t, f.srv.IsStreamPlaying(id))
+	f.engine.mu.Lock()
+	rtpStarts, rtpStops := f.engine.rtpCalls, f.engine.rtpStopCalls
+	f.engine.mu.Unlock()
+	require.Equal(t, startsBefore+1, rtpStarts)
+	require.Equal(t, stopsBefore+1, rtpStops)
+
+	retry := gb74Call(h.handleGB28181Play, http.MethodPost, "/play", body, nil)
+	gb74Status(t, retry, http.StatusOK)
+	require.Equal(t, alias, gb74JSON(t, retry)["stream_id"])
+	require.True(t, f.srv.IsStreamPlaying(alias))
 }
 
 func TestGB28181PlayRejectsBindingOwnedByAnotherCamera(t *testing.T) {

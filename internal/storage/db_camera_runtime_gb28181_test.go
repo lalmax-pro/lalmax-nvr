@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/lalmax-pro/lalmax-nvr/internal/config"
 	"github.com/stretchr/testify/require"
 )
 
@@ -119,6 +120,32 @@ func TestSetCameraStreamIfUnboundPreservesOtherOwner(t *testing.T) {
 	require.Equal(t, streamID, configs[0].StreamID)
 	require.Equal(t, candidate, configs[1].ID)
 	require.Empty(t, configs[1].StreamID)
+}
+
+func TestCheckCameraStreamBinding(t *testing.T) {
+	ctx := context.Background()
+	db := newTestDB(t)
+	const id = "device:channel"
+	const other = "other-device:channel"
+	const alias = "rebound-stream"
+	for _, cameraID := range []string{id, other} {
+		require.NoError(t, db.UpsertCamera(ctx, cameraID, cameraID, "gb28181", "h264",
+			"rtsp://127.0.0.1:5544/live/stream", "", "", true, "", "", ""))
+	}
+
+	require.ErrorIs(t, db.CheckCameraStreamBinding(ctx, id, id), ErrCameraStreamBindingChanged)
+	require.NoError(t, db.BindStreamToCamera(ctx, id, other))
+	require.ErrorIs(t, db.CheckCameraStreamBinding(ctx, id, id), ErrCameraStreamBindingChanged)
+
+	// Older cameras can have a binding index entry and no stream ID in extras.
+	require.NoError(t, db.BindStreamToCamera(ctx, id, id))
+	require.NoError(t, db.CheckCameraStreamBinding(ctx, id, id))
+
+	// A stale index entry must not override an explicit stream ID in extras.
+	require.NoError(t, db.SaveCameraExtras(ctx, config.CameraConfig{ID: id, StreamID: alias}))
+	require.ErrorIs(t, db.CheckCameraStreamBinding(ctx, id, id), ErrCameraStreamBindingChanged)
+	require.NoError(t, db.BindStreamToCamera(ctx, alias, id))
+	require.NoError(t, db.CheckCameraStreamBinding(ctx, id, alias))
 }
 
 func TestDeleteCameraRemovesOnlyOwnStreamBindings(t *testing.T) {

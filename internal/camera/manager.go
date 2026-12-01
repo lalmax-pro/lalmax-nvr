@@ -1848,7 +1848,7 @@ func (cm *CameraManager) CreateGB28181Camera(ctx context.Context, id, name, url 
 }
 
 // SyncGB28181Camera reconciles persisted settings without starting or replacing
-// a recorder. The database owns persisted fields; the stream binding is stable.
+// a recorder. The camera lock serializes validation and sync with rebinding.
 func (cm *CameraManager) SyncGB28181Camera(ctx context.Context, id, streamID string, archived bool) error {
 	unlock := cm.lockCamera(id)
 	defer unlock()
@@ -1865,6 +1865,9 @@ func (cm *CameraManager) SyncGB28181Camera(ctx context.Context, id, streamID str
 	}
 	if row == nil {
 		return &model.CameraNotFoundError{CameraID: id}
+	}
+	if err := cm.db.CheckCameraStreamBinding(ctx, id, streamID); err != nil {
+		return err
 	}
 	var configs []config.CameraConfig
 	if row.Archived {

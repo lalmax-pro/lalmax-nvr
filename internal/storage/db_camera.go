@@ -306,7 +306,7 @@ func (d *DB) SetCameraStream(ctx context.Context, cameraID, streamID string) err
 	return d.setCameraStream(ctx, cameraID, streamID, false)
 }
 
-// ErrCameraStreamBindingChanged means a conditional bind found an existing binding.
+// ErrCameraStreamBindingChanged means the current binding differs from the expected one.
 var ErrCameraStreamBindingChanged = errors.New("camera stream binding changed")
 
 // SetCameraStreamIfUnbound binds the camera only if both it and the stream
