@@ -31,16 +31,58 @@ H.264/H.265 播放取决于终端编码支持；H.265 WebRTC 需要 V1.0.2 之�
 
 以下为浅色主题界面截图，摄像头和录像均使用演示数据。
 
-![登录页](docs/images/login-light-zh.png)
-![监控大屏](docs/images/dashboard-light-zh.jpg)
-![仪表盘](docs/images/stats-light-zh.png)
-![设备管理](docs/images/devices-light-zh.png)
-![实时预览](docs/images/live-light-zh.jpg)
-![录像回放](docs/images/recordings-light-zh.jpg)
-![事件](docs/images/events-light-zh.png)
-![流管理](docs/images/streams-light-zh.png)
-![用户管理](docs/images/users-light-zh.png)
-![设置页](docs/images/settings-light-zh.png)
+<table>
+  <tr>
+    <td align="center" width="50%">
+      <a href="docs/images/login-light-zh.png"><img src="docs/images/login-light-zh.png" alt="登录页" width="100%"></a>
+      <br><strong>登录页</strong>
+    </td>
+    <td align="center" width="50%">
+      <a href="docs/images/dashboard-light-zh.jpg"><img src="docs/images/dashboard-light-zh.jpg" alt="监控大屏" width="100%"></a>
+      <br><strong>监控大屏</strong>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
+      <a href="docs/images/stats-light-zh.png"><img src="docs/images/stats-light-zh.png" alt="仪表盘" width="100%"></a>
+      <br><strong>仪表盘</strong>
+    </td>
+    <td align="center" width="50%">
+      <a href="docs/images/devices-light-zh.png"><img src="docs/images/devices-light-zh.png" alt="设备管理" width="100%"></a>
+      <br><strong>设备管理</strong>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
+      <a href="docs/images/live-light-zh.jpg"><img src="docs/images/live-light-zh.jpg" alt="实时预览" width="100%"></a>
+      <br><strong>实时预览</strong>
+    </td>
+    <td align="center" width="50%">
+      <a href="docs/images/recordings-light-zh.jpg"><img src="docs/images/recordings-light-zh.jpg" alt="录像回放" width="100%"></a>
+      <br><strong>录像回放</strong>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
+      <a href="docs/images/events-light-zh.png"><img src="docs/images/events-light-zh.png" alt="事件" width="100%"></a>
+      <br><strong>事件</strong>
+    </td>
+    <td align="center" width="50%">
+      <a href="docs/images/streams-light-zh.png"><img src="docs/images/streams-light-zh.png" alt="流管理" width="100%"></a>
+      <br><strong>流管理</strong>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
+      <a href="docs/images/users-light-zh.png"><img src="docs/images/users-light-zh.png" alt="用户管理" width="100%"></a>
+      <br><strong>用户管理</strong>
+    </td>
+    <td align="center" width="50%">
+      <a href="docs/images/settings-light-zh.png"><img src="docs/images/settings-light-zh.png" alt="设置页" width="100%"></a>
+      <br><strong>设置页</strong>
+    </td>
+  </tr>
+</table>
 
 ## 架构
 

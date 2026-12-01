@@ -31,16 +31,58 @@ H.264/H.265 playback depends on client codec support; HEVC WebRTC requires an NV
 
 These screenshots show the light-theme interface using demo cameras and recordings.
 
-![Login](docs/images/login-light.png)
-![Monitoring](docs/images/dashboard-light.jpg)
-![Statistics](docs/images/stats-light.png)
-![Device manager](docs/images/devices-light.png)
-![Live preview](docs/images/live-light.jpg)
-![Recordings](docs/images/recordings-light.jpg)
-![Events](docs/images/events-light.png)
-![Streams](docs/images/streams-light.png)
-![Users](docs/images/users-light.png)
-![Settings](docs/images/settings-light.png)
+<table>
+  <tr>
+    <td align="center" width="50%">
+      <a href="docs/images/login-light.png"><img src="docs/images/login-light.png" alt="Login" width="100%"></a>
+      <br><strong>Login</strong>
+    </td>
+    <td align="center" width="50%">
+      <a href="docs/images/dashboard-light.jpg"><img src="docs/images/dashboard-light.jpg" alt="Monitoring" width="100%"></a>
+      <br><strong>Monitoring</strong>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
+      <a href="docs/images/stats-light.png"><img src="docs/images/stats-light.png" alt="Statistics" width="100%"></a>
+      <br><strong>Statistics</strong>
+    </td>
+    <td align="center" width="50%">
+      <a href="docs/images/devices-light.png"><img src="docs/images/devices-light.png" alt="Device manager" width="100%"></a>
+      <br><strong>Device manager</strong>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
+      <a href="docs/images/live-light.jpg"><img src="docs/images/live-light.jpg" alt="Live preview" width="100%"></a>
+      <br><strong>Live preview</strong>
+    </td>
+    <td align="center" width="50%">
+      <a href="docs/images/recordings-light.jpg"><img src="docs/images/recordings-light.jpg" alt="Recordings" width="100%"></a>
+      <br><strong>Recordings</strong>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
+      <a href="docs/images/events-light.png"><img src="docs/images/events-light.png" alt="Events" width="100%"></a>
+      <br><strong>Events</strong>
+    </td>
+    <td align="center" width="50%">
+      <a href="docs/images/streams-light.png"><img src="docs/images/streams-light.png" alt="Streams" width="100%"></a>
+      <br><strong>Streams</strong>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
+      <a href="docs/images/users-light.png"><img src="docs/images/users-light.png" alt="Users" width="100%"></a>
+      <br><strong>Users</strong>
+    </td>
+    <td align="center" width="50%">
+      <a href="docs/images/settings-light.png"><img src="docs/images/settings-light.png" alt="Settings" width="100%"></a>
+      <br><strong>Settings</strong>
+    </td>
+  </tr>
+</table>
 
 ## Architecture
 
