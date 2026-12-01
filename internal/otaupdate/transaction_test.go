@@ -862,9 +862,76 @@ func TestTransactionFailureWithUnusableBackupBlocksStartup(t *testing.T) {
 	require.FileExists(t, filepath.Join(f.u.jobDir(job.ID), sourceBinary))
 	require.FileExists(t, f.u.paths.TrialFile)
 	require.NoError(t, os.WriteFile(filepath.Join(f.u.jobDir(job.ID), databaseBackup), original, 0600))
-	require.NoError(t, f.u.RecoverManuallyBeforeStart(t.Context()))
+	f.service.callOrder = nil
+	waitingForMount := errors.New("recovery storage is temporarily unavailable")
+	f.service.recoveryMounts = func(context.Context, []string) ([]string, error) {
+		return nil, waitingForMount
+	}
+	require.ErrorIs(t, f.u.RecoverManuallyBeforeStart(t.Context()), waitingForMount)
+	f.status(t, job.ID, StateRollingBack)
+	require.ErrorIs(t, f.u.CheckStart(), ErrRecoveryRequired)
+	require.FileExists(t, f.u.paths.TrialFile)
+	require.Empty(t, f.service.callOrder)
+
+	f.service.recoveryMounts = nil
+	resumed, err := New(f.u.paths, f.service, f.u.arch, []ed25519.PublicKey{f.pub})
+	require.NoError(t, err)
+	require.NoError(t, resumed.RecoverManuallyBeforeStart(t.Context()))
 	f.status(t, job.ID, StateRollbackStarting)
-	require.NoError(t, f.u.CheckStart())
-	require.NoError(t, f.u.RecoverLive(t.Context()))
+	require.NoError(t, resumed.RecoverManuallyBeforeStart(t.Context()), "a lost response at rollback_starting stays retryable")
+	require.Empty(t, f.service.callOrder)
+	require.NoError(t, resumed.CheckStart())
+	require.NoError(t, resumed.RecoverLive(t.Context()))
 	f.status(t, job.ID, StateRolledBack)
+	require.NoError(t, resumed.RecoverManuallyBeforeStart(t.Context()))
+	require.Equal(t, []string{"start-recovered", "observe-recovered"}, f.service.callOrder)
+	state, err := resumed.journal()
+	require.NoError(t, err)
+	require.True(t, state.rejected(job.Tag, job.Digest))
+}
+
+func TestManualRecoveryResumesCommitAndAllowsCompletedRetry(t *testing.T) {
+	f := setupFixture(t)
+	job := f.submit(t)
+	f.checkpoint(t, job, StateCommitting)
+	resumed, err := New(f.u.paths, f.service, f.u.arch, []ed25519.PublicKey{f.pub})
+	require.NoError(t, err)
+
+	require.NoError(t, resumed.RecoverManuallyBeforeStart(t.Context()))
+	f.status(t, job.ID, StateSucceeded)
+	require.NoFileExists(t, f.u.paths.TrialFile)
+	require.NoError(t, resumed.RecoverManuallyBeforeStart(t.Context()), "a lost response after commit stays retryable")
+	require.Empty(t, f.service.callOrder)
+	active, err := os.ReadFile(f.u.paths.Executable)
+	require.NoError(t, err)
+	require.Equal(t, f.target, active)
+	state, err := resumed.journal()
+	require.NoError(t, err)
+	require.Equal(t, job.ID, state.LastGoodSnapshot)
+	require.False(t, state.rejected(job.Tag, job.Digest))
+
+	require.NoError(t, os.WriteFile(f.u.paths.TrialFile, []byte(job.ID+"\n"), 0644))
+	require.ErrorIs(t, resumed.RecoverManuallyBeforeStart(t.Context()), ErrRecoveryRequired)
+	require.FileExists(t, f.u.paths.TrialFile, "the terminal no-op must not clear a stray trial marker")
+}
+
+func TestManualRecoveryRejectsTasksOutsideRecovery(t *testing.T) {
+	for _, phase := range []string{"no task", StateQueued, StatePreflight, StateStopping, StateBackingUp,
+		StateSwitching, StateStarting, StateValidating, StateCanceled, StateFailed} {
+		t.Run(phase, func(t *testing.T) {
+			f := setupFixture(t)
+			switch phase {
+			case "no task":
+			case StateQueued:
+				f.submit(t)
+			case StatePreflight, StateCanceled, StateFailed:
+				job := f.submit(t)
+				require.NoError(t, f.u.update(&transaction{Job: job}, phase))
+			default:
+				f.checkpoint(t, f.submit(t), phase)
+			}
+			require.ErrorIs(t, f.u.RecoverManuallyBeforeStart(t.Context()), ErrUnknown)
+			require.Empty(t, f.service.callOrder)
+		})
+	}
 }

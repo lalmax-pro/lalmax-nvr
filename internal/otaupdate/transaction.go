@@ -660,10 +660,12 @@ func (u *Updater) RecoverLive(ctx context.Context) error {
 	return u.recover(ctx, true)
 }
 
-// RecoverManuallyBeforeStart retries a failed recovery after an operator
-// repairs the underlying files or storage. The caller must establish that the
-// service is stopped. The update digest remains rejected.
+// RecoverManuallyBeforeStart retries a failed recovery or resumes a durable
+// recovery phase. The caller must establish that the service is stopped.
 func (u *Updater) RecoverManuallyBeforeStart(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	lock, err := u.runLock()
 	if err != nil {
 		return err
@@ -674,18 +676,32 @@ func (u *Updater) RecoverManuallyBeforeStart(ctx context.Context) error {
 		return err
 	}
 	tx := state.Current
-	if tx == nil || tx.State != StateRecoveryRequired {
+	if tx == nil {
 		return ErrUnknown
 	}
-	tx.FinishedAt = nil
-	phase := StateRollingBack
-	if tx.Accepted {
-		phase = StateCommitting
-	} else if tx.Restored {
-		phase = StateRollbackStarting
-	}
-	if err := u.update(tx, phase); err != nil {
-		return err
+	switch tx.State {
+	case StateRecoveryRequired:
+		tx.FinishedAt = nil
+		phase := StateRollingBack
+		if tx.Accepted {
+			phase = StateCommitting
+		} else if tx.Restored {
+			phase = StateRollbackStarting
+		}
+		if err := u.update(tx, phase); err != nil {
+			return err
+		}
+	case StateRollingBack, StateCommitting, StateRollbackStarting:
+		// Keep the recovery decision already recorded by the updater.
+	case StateSucceeded, StateRolledBack:
+		return u.noTrialMarker()
+	case StateFailed:
+		if tx.Restored {
+			return u.noTrialMarker()
+		}
+		return ErrUnknown
+	default:
+		return ErrUnknown
 	}
 	return u.recoverLocked(ctx, false, "")
 }

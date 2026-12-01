@@ -76,4 +76,6 @@ sudo systemctl restart lalmax-nvr-updater-recover.service
 sudo systemctl start lalmax-nvr.service
 ```
 
+若重试期间存储暂时不可用或命令中断，保持 NVR 和更新器服务停止。修正故障后再次运行 `retry-recovery`，它会从已保存的恢复阶段继续。命令成功后再启动服务。
+
 如果保留文件的完整性无法确认，应从引导前的独立备份恢复。核对源程序、SQLite 和配置来自同一次备份，再用已验证的独立服务配置启动。保留录像文件，尤其是试运行中产生的片段。
