@@ -6,13 +6,26 @@ import "context"
 type AnalysisResult struct {
 	CameraID          string             `json:"camera_id"`
 	Timestamp         int64              `json:"timestamp"`
-	Analysis          string             `json:"analysis"`                     // Natural language analysis from the model
-	Labels            []string           `json:"labels"`                       // Detected objects/activities
-	Confidence        float32            `json:"confidence"`                   // Overall confidence score
+	Analysis          string             `json:"analysis"`             // Natural language analysis from the model
+	Labels            []string           `json:"labels"`               // Detected objects/activities
+	Confidence        float32            `json:"confidence,omitempty"` // Legacy overall score, when available
+	RiskLevel         RiskLevel          `json:"risk_level,omitempty"`
+	Evidence          []string           `json:"evidence,omitempty"`
 	ImageURL          string             `json:"image_url,omitempty"`          // Data URL or public URL for the analyzed image
 	TriggerDetections []TriggerDetection `json:"trigger_detections,omitempty"` // YOLO detections that triggered this analysis
 	Metadata          map[string]string  `json:"metadata"`                     // Additional model-specific data
 }
+
+// RiskLevel is the reserved set of risk labels accepted from structured analyses.
+type RiskLevel string
+
+const (
+	RiskLevelUnknown RiskLevel = "unknown"
+	RiskLevelNormal  RiskLevel = "normal"
+	RiskLevelCaution RiskLevel = "caution"
+	RiskLevelWarning RiskLevel = "warning"
+	RiskLevelDanger  RiskLevel = "danger"
+)
 
 // TriggerDetection is the object detection context that caused an LLM analysis.
 type TriggerDetection struct {
@@ -47,12 +60,4 @@ type ProviderConfig struct {
 }
 
 // DefaultPrompt is the default analysis prompt for surveillance footage.
-const DefaultPrompt = `你是一个专业的监控画面分析师。请仔细观察这张监控画面截图，并提供以下分析：
-
-1. **场景描述**：描述画面中的主要场景和环境
-2. **人员活动**：识别画面中的人物及其活动
-3. **物体识别**：识别重要的物体、车辆等
-4. **异常检测**：指出任何可能的异常或安全隐患
-5. **安全建议**：根据画面内容提供安全建议
-
-请用简洁专业的语言描述，并在最后给出一个总体的安全评估等级（正常/注意/警告/危险）。`
+const DefaultPrompt = "Describe the scene visible in the image in one sentence. Only describe what you can see."

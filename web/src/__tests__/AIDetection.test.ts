@@ -5,7 +5,7 @@ import {
   getAiStatus, getMultimodalStatus, listAiAnalyses, listAiDetections, listCameras,
   subscribeAiEvents, subscribeMultimodalEvents,
 } from '$lib/api';
-import type { AiDetection, AiDetectionEvent, AiDetectionHistoryResponse, AiStatusResponse, MultimodalStatus } from '$lib/api';
+import type { AiDetection, AiDetectionEvent, AiDetectionHistoryResponse, AiStatusResponse, MultimodalAnalysisEvent, MultimodalStatus } from '$lib/api';
 
 vi.mock('$lib/api', async (importOriginal) => ({
   ...await importOriginal<typeof import('$lib/api')>(),
@@ -215,5 +215,57 @@ describe('AI Detection frame presentation', () => {
       if (originalClose) Object.defineProperty(dialog, 'close', originalClose);
       else Reflect.deleteProperty(dialog, 'close');
     }
+  });
+});
+
+describe('Multimodal analysis verdicts', () => {
+  it.each([
+    { name: 'legacy text', fields: {} },
+    { name: 'a level without evidence', fields: { risk_level: 'danger' as const, evidence: [' '] } },
+  ])('shows an unknown verdict for $name', async ({ fields }) => {
+    const legacy: MultimodalAnalysisEvent = {
+      camera_id: 'door', timestamp: frameTime, analysis: '画面模糊，未能确认危险或正常。',
+      labels: ['person'], confidence: 0.85, metadata: { provider: 'legacy' }, ...fields,
+    };
+    vi.mocked(listAiAnalyses).mockResolvedValue({ analyses: [legacy], total: 1 });
+    const view = render(AIDetection);
+    await fireEvent.click(view.getByRole('button', { name: '大模型分析', exact: true }));
+
+    const card = within(await view.findByRole('article', { name: '分析记录' }));
+    expect(card.getByText(legacy.analysis)).toBeTruthy();
+    expect(card.getByText('未判定', { exact: true })).toBeTruthy();
+    expect(card.queryByText('危险', { exact: true })).toBeNull();
+    expect(card.queryByText('正常', { exact: true })).toBeNull();
+    expect(card.queryByText(/85%|置信度/)).toBeNull();
+    expect(card.queryByRole('region', { name: '判断依据' })).toBeNull();
+  });
+
+  it('renders structured risk and evidence from a live result while keeping the trigger detection score', async () => {
+    vi.mocked(getMultimodalStatus).mockResolvedValue(multimodalEnabled);
+    const view = render(AIDetection);
+    await waitFor(() => expect(subscribeMultimodalEvents).toHaveBeenCalledTimes(1));
+    await fireEvent.click(view.getByRole('button', { name: '大模型分析', exact: true }));
+
+    const incoming = vi.mocked(subscribeMultimodalEvents).mock.calls[0][0];
+    await act(() => incoming({
+      camera_id: 'door', timestamp: frameTime, analysis: '周围的行走活动正常，入口地面有积水。',
+      labels: [], risk_level: 'warning', evidence: ['入口地面存在明显反光与积水。', ''], confidence: 0.85,
+      image_url: 'data:image/jpeg;base64,YQ==', trigger_detections: [object('person', 0.94)],
+    }));
+
+    const card = within(await view.findByRole('article', { name: '分析记录' }));
+    expect(card.getByText('警告', { exact: true })).toBeTruthy();
+    expect(card.getByRole('img', { name: '分析取样画面' })).toBeTruthy();
+    const evidence = within(card.getByRole('region', { name: '判断依据' }));
+    expect(evidence.getAllByRole('listitem')).toHaveLength(1);
+    expect(evidence.getByText('入口地面存在明显反光与积水。')).toBeTruthy();
+    expect(card.getByText('person (94%)')).toBeTruthy();
+    expect(card.queryByText(/85%|置信度/)).toBeNull();
+
+    const filter = view.getByRole('searchbox', { name: '按分析标签检索' });
+    await fireEvent.input(filter, { target: { value: 'bicycle' } });
+    expect(view.queryByRole('article', { name: '分析记录' })).toBeNull();
+    await fireEvent.input(filter, { target: { value: 'person' } });
+    expect(view.getByRole('article', { name: '分析记录' })).toBeTruthy();
   });
 });

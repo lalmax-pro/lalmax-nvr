@@ -54,7 +54,8 @@ func TestAnalyzerDefaultRequestPayloadsWithoutNetwork(t *testing.T) {
 				require.Len(t, payload.Messages, 1)
 				require.Equal(t, DefaultPrompt, payload.Messages[0].Content[0].Text)
 				require.Equal(t, "data:image/jpeg;base64,YWJj", payload.Messages[0].Content[1].ImageURL.URL)
-				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"choices":[{"message":{"content":"quiet"}}]}`)), Header: make(http.Header)}, nil
+				response := `{"choices":[{"message":{"content":"{\"analysis\":\"quiet\",\"risk_level\":\"normal\",\"evidence\":[\"Empty walkway\"],\"confidence\":0.99}"}}]}`
+				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(response)), Header: make(http.Header)}, nil
 			})}
 			if provider == "openai" {
 				a := NewOpenAICompatibleAnalyzer(cfg)
@@ -69,6 +70,9 @@ func TestAnalyzerDefaultRequestPayloadsWithoutNetwork(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, "quiet", result.Analysis)
 			require.Empty(t, result.Labels)
+			require.Equal(t, RiskLevelNormal, result.RiskLevel)
+			require.Equal(t, []string{"Empty walkway"}, result.Evidence)
+			require.Zero(t, result.Confidence)
 			require.Equal(t, "vision", result.Metadata["model"])
 		})
 	}

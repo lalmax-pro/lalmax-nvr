@@ -130,18 +130,14 @@ func (a *OpenAICompatibleAnalyzer) Analyze(ctx context.Context, frame []byte, pr
 		return nil, fmt.Errorf("no response from %s", a.providerName())
 	}
 
-	analysis := parsed.Choices[0].Message.Content
-	return &AnalysisResult{
-		Timestamp:  time.Now().UnixMilli(),
-		Analysis:   analysis,
-		Labels:     extractLabels(analysis),
-		Confidence: 0.85,
-		Metadata: map[string]string{
-			"model":    model,
-			"provider": a.providerName(),
-			"latency":  latency.String(),
-		},
-	}, nil
+	result := parseAnalysisResult(parsed.Choices[0].Message.Content)
+	result.Timestamp = time.Now().UnixMilli()
+	result.Metadata = map[string]string{
+		"model":    model,
+		"provider": a.providerName(),
+		"latency":  latency.String(),
+	}
+	return &result, nil
 }
 
 func (a *OpenAICompatibleAnalyzer) IsAvailable() bool {

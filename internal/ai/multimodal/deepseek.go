@@ -209,18 +209,14 @@ func (a *DeepSeekAnalyzer) Analyze(ctx context.Context, frame []byte, prompt str
 		"response_length", len(analysis),
 	)
 
-	return &AnalysisResult{
-		CameraID:   "", // Will be set by caller
-		Timestamp:  time.Now().UnixMilli(),
-		Analysis:   analysis,
-		Labels:     extractLabels(analysis),
-		Confidence: 0.85, // Default confidence for LLM analysis
-		Metadata: map[string]string{
-			"model":    model,
-			"provider": "deepseek",
-			"latency":  latency.String(),
-		},
-	}, nil
+	result := parseAnalysisResult(analysis)
+	result.Timestamp = time.Now().UnixMilli()
+	result.Metadata = map[string]string{
+		"model":    model,
+		"provider": "deepseek",
+		"latency":  latency.String(),
+	}
+	return &result, nil
 }
 
 // IsAvailable checks if the DeepSeek API is reachable.
