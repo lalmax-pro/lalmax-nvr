@@ -89,19 +89,30 @@ These screenshots show the light-theme interface using demo cameras and recordin
 lalmax-nvr uses the embedded [lalmax](https://github.com/q191201771/lalmax) media engine by default. Sources ingested into lalmax can share one stream group across live playback and recording.
 
 ```mermaid
-flowchart TB
-  Camera["RTSP / ONVIF and Xiaomi cameras"] -->|Pull| Group["lalmax stream group"]
-  Push["RTMP / SRT / WHIP / RTSP publishers"] -->|Push| Group
-  Devices["GB28181 / JT1078 devices"] -->|Push| Group
-  Sources["IPTV channels / Emby media"] --> Group
+flowchart LR
+  Cam[RTSP / ONVIF / Xiaomi cameras] -->|pull| Group[lalmax group]
+  GB[GB28181] -->|RTP push after INVITE| Group
+  JT[JT1078] -->|TCP/UDP :1078| Group
+  Push[RTMP / SRT / WHIP / RTSP publish] --> Group
+  Sources[IPTV / Emby] -->|ingest| Group
 
-  Group --> Live["Live playback"]
-  Group -->|Subscribe| Writer["Group writer (H.264 / H.265)"]
-  Plan["Stream recording plan"] -->|Controls disk writes| Writer
-  Writer --> Files[("Recording files")]
-  Writer --> DB[("Recording index in SQLite / PostgreSQL / MySQL")]
-  Files --> Playback["File playback / continuous VOD"]
-  DB --> Playback
+  Phone[SIP phone / video door station] -->|REGISTER / INVITE| VoIPSIP[VoIP SIP signaling]
+  VoIPSIP <-->|REGISTER / outbound calls| PBX[Upstream SIP PBX]
+  Phone <-->|RTP / SRTP| VoIPMedia[VoIP media bridge]
+  VoIPMedia -->|publish call stream| Group
+  Browser[Web browser] -->|dial / answer / DTMF| API[NVR Web API]
+  API --> VoIPSIP
+  Browser <-->|WebRTC microphone / audio| Talk[WebRTC talk bridge]
+  Talk <-->|duplex audio| VoIPMedia
+
+  Group --> Live[HLS / FLV / WebRTC / fMP4 / RTSP]
+  Group -->|AddSubscriber| Rec[Group writer]
+  Plan[Recording plan] -->|write switch| Rec
+  Rec --> Disk[(Recording files)]
+  Rec -->|recording index| DB[(SQLite / PostgreSQL / MySQL)]
+  VoIPSIP -->|call history| DB
+  Disk --> VOD[File playback / continuous VOD]
+  DB --> VOD
 ```
 
 - **NVR service** manages camera lifecycle, ONVIF discovery, GB28181 and JT808 signaling, recording plans, segment merging, monitoring, and the Web UI.
