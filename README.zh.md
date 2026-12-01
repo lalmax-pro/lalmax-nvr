@@ -82,6 +82,16 @@ H.264/H.265 播放取决于终端编码支持；H.265 WebRTC 需要 V1.0.2 之�
       <br><strong>设置页</strong>
     </td>
   </tr>
+  <tr>
+    <td align="center" width="50%">
+      <a href="docs/images/transcoding-capabilities-light-zh.png"><img src="docs/images/transcoding-capabilities-light-zh.png" alt="FFmpeg 能力检测" width="100%"></a>
+      <br><strong>FFmpeg 能力检测</strong>
+    </td>
+    <td align="center" width="50%">
+      <a href="docs/images/transcoding-light-zh.jpg"><img src="docs/images/transcoding-light-zh.jpg" alt="转码派生流预览" width="100%"></a>
+      <br><strong>转码派生流预览</strong>
+    </td>
+  </tr>
 </table>
 
 ## 架构
