@@ -96,8 +96,7 @@ func requestOTAStop(t *testing.T, app *App) *httptest.ResponseRecorder {
 
 func TestOTAStopAndDatabaseMigrationAdmission(t *testing.T) {
 	app := newTestOTAStopApp(t, true)
-	app.ota.ffmpeg = filepath.Join(t.TempDir(), "ffmpeg")
-	require.NoError(t, os.WriteFile(app.ota.ffmpeg, []byte("#!/bin/sh\nprintf ' V h264\\n V hevc\\n'\n"), 0755))
+	app.ota.ffmpeg = otaFFmpegFixture(t, otaTestFFmpegEncoders, otaTestFFmpegMuxers)
 
 	finish, err := app.beginDatabaseMigration()
 	require.NoError(t, err)
@@ -212,30 +211,38 @@ func TestOTAShutdownReceiptMatchesLiveChallenge(t *testing.T) {
 	require.NoFileExists(t, receiptPath)
 }
 
-func TestOTARecordingProbeChecksFFmpegComponentsBeforeStop(t *testing.T) {
+const otaTestFFmpegEncoders = "V..... wrapped_avframe\\nA..... pcm_s16le\\n"
+const otaTestFFmpegMuxers = " E framecrc\\n"
+
+func otaFFmpegFixture(t *testing.T, encoders, muxers string) string {
+	t.Helper()
 	if _, err := os.Stat("/bin/sh"); err != nil {
 		t.Skip("POSIX shell required for the FFmpeg fixture")
 	}
-	for _, tc := range []struct {
-		name, encoders, muxers, missing string
-	}{
-		{"full", "V..... wrapped_avframe\\nA..... pcm_s16le\\n", " E framecrc\\n", ""},
-		{"without wrapped frames", "A..... pcm_s16le\\n", " E framecrc\\n", "wrapped_avframe"},
-		{"without PCM", "V..... wrapped_avframe\\n", " E framecrc\\n", "pcm_s16le"},
-		{"without packet checksums", "V..... wrapped_avframe\\nA..... pcm_s16le\\n", " E null\\n", "framecrc"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			path := filepath.Join(t.TempDir(), "ffmpeg")
-			script := fmt.Sprintf(`#!/bin/sh
+	path := filepath.Join(t.TempDir(), "ffmpeg")
+	script := fmt.Sprintf(`#!/bin/sh
 case "$2" in
   -decoders) printf ' V..... h264\n V..... hevc\n' ;;
   -encoders) printf '%s' ;;
   -muxers) printf '%s' ;;
   *) exit 2 ;;
 esac
-`, tc.encoders, tc.muxers)
-			require.NoError(t, os.WriteFile(path, []byte(script), 0700))
-			app := &App{ota: &otaRuntime{ffmpeg: path}}
+`, encoders, muxers)
+	require.NoError(t, os.WriteFile(path, []byte(script), 0700))
+	return path
+}
+
+func TestOTARecordingProbeChecksFFmpegComponentsBeforeStop(t *testing.T) {
+	for _, tc := range []struct {
+		name, encoders, muxers, missing string
+	}{
+		{"full", otaTestFFmpegEncoders, otaTestFFmpegMuxers, ""},
+		{"without wrapped frames", "A..... pcm_s16le\\n", otaTestFFmpegMuxers, "wrapped_avframe"},
+		{"without PCM", "V..... wrapped_avframe\\n", otaTestFFmpegMuxers, "pcm_s16le"},
+		{"without packet checksums", otaTestFFmpegEncoders, " E null\\n", "framecrc"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			app := &App{ota: &otaRuntime{ffmpeg: otaFFmpegFixture(t, tc.encoders, tc.muxers)}}
 			err := app.checkOTADependencies(t.Context())
 			if tc.missing == "" {
 				require.NoError(t, err)
