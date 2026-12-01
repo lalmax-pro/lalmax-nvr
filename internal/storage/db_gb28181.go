@@ -9,18 +9,19 @@ import (
 
 // GB28181DeviceRow represents a GB28181 device in the database.
 type GB28181DeviceRow struct {
-	DeviceID        string     `json:"device_id"`
-	Name            string     `json:"name"`
-	Manufacturer    string     `json:"manufacturer"`
-	Model           string     `json:"model"`
-	Firmware        string     `json:"firmware"`
-	GBVersion       string     `json:"gb_version"`
-	IsOnline        bool       `json:"is_online"`
-	Address         string     `json:"address"`
-	LastKeepaliveAt *time.Time `json:"last_keepalive_at,omitempty"`
-	LastRegisterAt  *time.Time `json:"last_register_at,omitempty"`
-	CreatedAt       time.Time  `json:"created_at"`
-	UpdatedAt       time.Time  `json:"updated_at"`
+	DeviceID            string     `json:"device_id"`
+	Name                string     `json:"name"`
+	Manufacturer        string     `json:"manufacturer"`
+	Model               string     `json:"model"`
+	Firmware            string     `json:"firmware"`
+	RegisteredTransport string     `json:"registered_transport,omitempty"`
+	GBVersion           string     `json:"gb_version"`
+	IsOnline            bool       `json:"is_online"`
+	Address             string     `json:"address"`
+	LastKeepaliveAt     *time.Time `json:"last_keepalive_at,omitempty"`
+	LastRegisterAt      *time.Time `json:"last_register_at,omitempty"`
+	CreatedAt           time.Time  `json:"created_at"`
+	UpdatedAt           time.Time  `json:"updated_at"`
 }
 
 // GB28181ChannelRow represents a channel of a GB28181 device.
@@ -96,6 +97,7 @@ func (d *DB) createGB28181Tables(ctx context.Context) error {
 		model TEXT DEFAULT '',
 		firmware TEXT DEFAULT '',
 		gb_version TEXT DEFAULT '2016',
+		registered_transport TEXT NOT NULL DEFAULT '',
 		is_online INTEGER DEFAULT 0,
 		address TEXT DEFAULT '',
 		last_keepalive_at DATETIME,
@@ -176,6 +178,7 @@ func (d *DB) createGB28181Tables(ctx context.Context) error {
 
 	// 迁移：添加新列（如果不存在）
 	migrations := []string{
+		`ALTER TABLE gb28181_devices ADD COLUMN registered_transport TEXT NOT NULL DEFAULT '';`,
 		`ALTER TABLE gb28181_channels ADD COLUMN last_seen_at DATETIME;`,
 		`ALTER TABLE gb28181_channels ADD COLUMN status TEXT DEFAULT '';`,
 		`ALTER TABLE gb28181_channels ADD COLUMN missing_count INTEGER DEFAULT 0;`,
@@ -245,7 +248,7 @@ func (d *DB) createGB28181Tables(ctx context.Context) error {
 // ListGB28181Devices returns all GB28181 devices.
 func (d *DB) ListGB28181Devices(ctx context.Context) ([]GB28181DeviceRow, error) {
 	rows, err := d.queryContext(ctx, `
-		SELECT device_id, name, manufacturer, model, firmware, gb_version, is_online, address,
+		SELECT device_id, name, manufacturer, model, firmware, gb_version, registered_transport, is_online, address,
 			   last_keepalive_at, last_register_at, created_at, updated_at
 		FROM gb28181_devices 
 		ORDER BY is_online DESC, device_id;`)
@@ -258,7 +261,7 @@ func (d *DB) ListGB28181Devices(ctx context.Context) ([]GB28181DeviceRow, error)
 	for rows.Next() {
 		var d GB28181DeviceRow
 		var lastKeepalive, lastRegister sql.NullString
-		if err := rows.Scan(&d.DeviceID, &d.Name, &d.Manufacturer, &d.Model, &d.Firmware, &d.GBVersion,
+		if err := rows.Scan(&d.DeviceID, &d.Name, &d.Manufacturer, &d.Model, &d.Firmware, &d.GBVersion, &d.RegisteredTransport,
 			&d.IsOnline, &d.Address, &lastKeepalive, &lastRegister, &d.CreatedAt, &d.UpdatedAt); err != nil {
 			return nil, err
 		}
@@ -280,10 +283,10 @@ func (d *DB) GetGB28181Device(ctx context.Context, deviceID string) (*GB28181Dev
 	var dev GB28181DeviceRow
 	var lastKeepalive, lastRegister sql.NullString
 	err := d.queryRowContext(ctx, `
-		SELECT device_id, name, manufacturer, model, firmware, gb_version, is_online, address,
+		SELECT device_id, name, manufacturer, model, firmware, gb_version, registered_transport, is_online, address,
 			   last_keepalive_at, last_register_at, created_at, updated_at
 		FROM gb28181_devices WHERE device_id = ?;`, deviceID).Scan(
-		&dev.DeviceID, &dev.Name, &dev.Manufacturer, &dev.Model, &dev.Firmware, &dev.GBVersion,
+		&dev.DeviceID, &dev.Name, &dev.Manufacturer, &dev.Model, &dev.Firmware, &dev.GBVersion, &dev.RegisteredTransport,
 		&dev.IsOnline, &dev.Address, &lastKeepalive, &lastRegister, &dev.CreatedAt, &dev.UpdatedAt)
 	if err != nil {
 		return nil, err
@@ -302,20 +305,21 @@ func (d *DB) GetGB28181Device(ctx context.Context, deviceID string) (*GB28181Dev
 // UpsertGB28181Device creates or updates a GB28181 device.
 func (d *DB) UpsertGB28181Device(ctx context.Context, device *GB28181DeviceRow) error {
 	_, err := d.execContext(ctx, `
-		INSERT INTO gb28181_devices (device_id, name, manufacturer, model, firmware, gb_version, is_online, address, last_keepalive_at, last_register_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+		INSERT INTO gb28181_devices (device_id, name, manufacturer, model, firmware, gb_version, registered_transport, is_online, address, last_keepalive_at, last_register_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
 		ON CONFLICT(device_id) DO UPDATE SET
 			name = COALESCE(NULLIF(excluded.name, ''), gb28181_devices.name),
 			manufacturer = COALESCE(NULLIF(excluded.manufacturer, ''), gb28181_devices.manufacturer),
 			model = COALESCE(NULLIF(excluded.model, ''), gb28181_devices.model),
 			firmware = COALESCE(NULLIF(excluded.firmware, ''), gb28181_devices.firmware),
 			gb_version = COALESCE(NULLIF(excluded.gb_version, ''), gb28181_devices.gb_version),
+			registered_transport = COALESCE(NULLIF(excluded.registered_transport, ''), gb28181_devices.registered_transport),
 			is_online = excluded.is_online,
 			address = COALESCE(NULLIF(excluded.address, ''), gb28181_devices.address),
 			last_keepalive_at = COALESCE(excluded.last_keepalive_at, gb28181_devices.last_keepalive_at),
 			last_register_at = COALESCE(excluded.last_register_at, gb28181_devices.last_register_at),
 			updated_at = CURRENT_TIMESTAMP;`,
-		device.DeviceID, device.Name, device.Manufacturer, device.Model, device.Firmware, device.GBVersion,
+		device.DeviceID, device.Name, device.Manufacturer, device.Model, device.Firmware, device.GBVersion, device.RegisteredTransport,
 		boolToInt(device.IsOnline), device.Address, device.LastKeepaliveAt, device.LastRegisterAt)
 	return err
 }

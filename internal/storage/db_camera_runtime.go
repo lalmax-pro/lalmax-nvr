@@ -3,6 +3,9 @@ package storage
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
+	"fmt"
+	"strings"
 
 	"github.com/lalmax-pro/lalmax-nvr/internal/config"
 )
@@ -19,11 +22,129 @@ func (d *DB) SaveCameraExtras(ctx context.Context, cam config.CameraConfig) erro
 
 // ListCameraConfigs returns runtime camera configs from the database (including passwords).
 func (d *DB) ListCameraConfigs(ctx context.Context) ([]config.CameraConfig, error) {
-	rows, err := d.queryContext(ctx, `SELECT id, name, protocol, encoding, rtsp_transport, url, username, password, enabled,
+	return listCameraConfigs(ctx, d.queryContext, "", "")
+}
+
+// CreateGB28181Camera commits the camera and both representations of the stream
+// binding together and clearing conflicting bindings left by deleted cameras.
+func (d *DB) CreateGB28181Camera(ctx context.Context, id, name, url string) (*config.CameraConfig, error) {
+	raw, err := json.Marshal(cameraExtras{StreamID: id})
+	if err != nil {
+		return nil, err
+	}
+	tx, err := d.beginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+
+	// Clear legacy orphan bindings before creating the camera, including aliases
+	// that would otherwise become associated with it once its ID is reused.
+	if err := deleteOrphanStreamBindings(ctx, tx, id, id); err != nil {
+		return nil, err
+	}
+	if _, err = tx.ExecContext(ctx, `INSERT INTO cameras (id, name, protocol, encoding, url, enabled, extras_json)
+		VALUES (?, ?, 'gb28181', 'h264', ?, 1, ?)`, id, name, url, string(raw)); err != nil {
+		return nil, err
+	}
+	if _, err = tx.ExecContext(ctx, `INSERT INTO stream_bindings (stream_id, camera_id) VALUES (?, ?)`, id, id); err != nil {
+		return nil, err
+	}
+	configs, err := listCameraConfigs(ctx, tx.QueryContext, "", id)
+	if err != nil {
+		return nil, err
+	}
+	if len(configs) != 1 || configs[0].ID != id {
+		return nil, sql.ErrNoRows
+	}
+	// The transaction uses the play context so Stop or peer BYE can cancel
+	// it before commit, without waiting for the database or runtime locks.
+	if err = tx.Commit(); err != nil {
+		return nil, err
+	}
+	return &configs[0], nil
+}
+
+// CheckCameraStreamBinding checks both persisted representations of a binding.
+// Legacy camera extras can omit the stream ID and use the binding index alone.
+func (d *DB) CheckCameraStreamBinding(ctx context.Context, cameraID, streamID string) error {
+	var raw sql.NullString
+	err := d.queryRowContext(ctx, `SELECT c.extras_json FROM cameras c
+		JOIN stream_bindings b ON b.camera_id = c.id
+		WHERE c.id = ? AND b.stream_id = ?`, cameraID, streamID).Scan(&raw)
+	if err == sql.ErrNoRows {
+		return ErrCameraStreamBindingChanged
+	}
+	if err != nil {
+		return err
+	}
+	extras, err := unmarshalCameraExtras(raw.String)
+	if err != nil {
+		return err
+	}
+	if extras.StreamID != "" && extras.StreamID != streamID {
+		return ErrCameraStreamBindingChanged
+	}
+	return nil
+}
+
+// RestoreCameraRuntime validates runtime config before changing archive state.
+// The camera and all its recordings are restored in the same transaction.
+func (d *DB) RestoreCameraRuntime(ctx context.Context, id string) (*config.CameraConfig, error) {
+	tx, err := d.beginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	configs, err := listCameraConfigs(ctx, tx.QueryContext, id, "")
+	if err != nil {
+		return nil, err
+	}
+	var target *config.CameraConfig
+	for i := range configs {
+		if configs[i].ID == id {
+			target = &configs[i]
+			break
+		}
+	}
+	if target == nil {
+		return nil, sql.ErrNoRows
+	}
+	res, err := tx.ExecContext(ctx, `UPDATE cameras SET archived=0, archived_at=NULL WHERE id=? AND archived=1`, id)
+	if err != nil {
+		return nil, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return nil, err
+	}
+	if n != 1 {
+		return nil, sql.ErrNoRows
+	}
+	if _, err = tx.ExecContext(ctx, `UPDATE recordings SET archived=0 WHERE camera_id=? AND archived=1`, id); err != nil {
+		return nil, err
+	}
+	// BeginTx uses the same context as the edits: database/sql rejects
+	// Commit on cancellation and rolls back both archive changes.
+	if err = tx.Commit(); err != nil {
+		return nil, err
+	}
+	d.invalidateRecordingsCache()
+	return target, nil
+}
+
+func listCameraConfigs(ctx context.Context, query func(context.Context, string, ...any) (*sql.Rows, error), archivedID, onlyID string) ([]config.CameraConfig, error) {
+	filter := `WHERE archived=0 OR (id=? AND ?<>'')`
+	args := []any{archivedID, archivedID}
+	if onlyID != "" {
+		filter = `WHERE archived=0 AND id=?`
+		args = []any{onlyID}
+	}
+	rows, err := query(ctx, `SELECT id, name, protocol, encoding, rtsp_transport, url, username, password, enabled,
 		onvif_endpoint, profile_token, stream_encoding, extras_json,
 		merge_enabled, merge_check_interval, merge_window_size, merge_batch_limit, merge_min_segment_age, merge_min_segments_to_merge, merge_rolling_enabled, merge_rolling_debounce,
 		COALESCE(activation_state,'active'), COALESCE(stable_id,'')
-		FROM cameras WHERE archived=0 ORDER BY id`)
+		FROM cameras `+filter+` ORDER BY id`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -72,4 +193,35 @@ func (d *DB) ListCameraConfigs(ctx context.Context) ([]config.CameraConfig, erro
 		configs = append(configs, cam)
 	}
 	return configs, rows.Err()
+}
+
+// GetCameraIngestConfig loads the identity and ingest stream for teardown when
+// the camera is not in runtime configuration. It includes archived cameras.
+func (d *DB) GetCameraIngestConfig(ctx context.Context, cameraID string) (*config.CameraConfig, error) {
+	cam := config.CameraConfig{ID: cameraID}
+	var raw, boundStream sql.NullString
+	var bindingCount int
+	err := d.queryRowContext(ctx, `SELECT c.protocol, c.extras_json, MIN(b.stream_id), COUNT(b.stream_id)
+		FROM cameras c LEFT JOIN stream_bindings b ON b.camera_id = c.id
+		WHERE c.id = ? GROUP BY c.id, c.protocol, c.extras_json`, cameraID).
+		Scan(&cam.Protocol, &raw, &boundStream, &bindingCount)
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	extras, err := unmarshalCameraExtras(raw.String)
+	if err != nil {
+		return nil, err
+	}
+	cam.StreamID = strings.TrimSpace(extras.StreamID)
+	if cam.StreamID == "" {
+		if bindingCount > 1 {
+			return nil, fmt.Errorf("camera %q has multiple stream bindings and no explicit ingest stream", cameraID)
+		}
+		cam.StreamID = strings.TrimSpace(boundStream.String)
+	}
+	cam.StreamID = config.IngestStreamID(cam)
+	return &cam, nil
 }

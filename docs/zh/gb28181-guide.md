@@ -8,6 +8,10 @@ lalmax 解复用 PS 后写入 `live/{camera_id}`，之后的 HLS / FLV / WebRTC 
 
 支持设备注册、录像查询、录像回放、语音对讲、级联上级平台等。分层总图见 [架构](architecture.md)。
 
+## 外置 lalmax 升级
+
+使用 `media.mode: http`接入 GB28181 时，请先升级外置 lalmax，再升级 NVR。变更 SDP SSRC 的设备需要外置引擎支持更新 RTP 接收会话的 SSRC；详见[外置 lalmax 升级说明](../gb28181/rtp-source-isolation.md#external-lalmax-upgrade-order)。
+
 ## 架构与流程
 
 ```mermaid
@@ -281,6 +285,8 @@ GET  /api/gb28181/devices          # 获取设备列表
 POST /api/gb28181/play             # 开始实时播放
 POST /api/gb28181/stop             # 停止播放
 ```
+
+带 `ensure: true` 的点播请求只复用已完成摄像机配置同步的会话。如果创建请求仍在同步，返回 HTTP 409 和 `error: gb28181_play_provisioning`；客户端可以稍后重试。
 
 ### 录像查询与回放
 

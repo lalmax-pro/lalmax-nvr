@@ -116,6 +116,7 @@ func (m *Manager) Start(req base.ApiCtrlStartRtpPubReq) (ret base.ApiCtrlStartRt
 		Network:    network,
 		Port:       port,
 		mediaInfo: mediaserver.MediaInfo{
+			Ssrc:         req.ExpectedSSRC,
 			StreamName:   req.StreamName,
 			DumpFileName: req.DebugDumpPacket,
 			MediaKey:     mediaKey,
@@ -203,7 +204,22 @@ func (m *Manager) GetMediaInfoByKey(key string) (*mediaserver.MediaInfo, bool) {
 	if !ok {
 		return nil, false
 	}
-	return &session.mediaInfo, true
+	snapshot := session.mediaInfo
+	return &snapshot, true
+}
+
+func (m *Manager) UpdateExpectedSSRC(sessionID string, ssrc uint32) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	session, ok := m.sessionsByID[sessionID]
+	if !ok {
+		return errSessionNotFound
+	}
+	if ssrc == 0 {
+		return errors.New("expected SSRC cannot be zero")
+	}
+	session.mediaInfo.Ssrc = ssrc
+	return nil
 }
 
 func (m *Manager) CheckSsrc(ssrc uint32) (*mediaserver.MediaInfo, bool) {

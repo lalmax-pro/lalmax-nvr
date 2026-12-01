@@ -1,6 +1,12 @@
 package mediaserver
 
 import (
+	"errors"
+	"io"
+
+	"github.com/pion/rtp"
+	"github.com/q191201771/lal/pkg/base"
+	"github.com/q191201771/lal/pkg/logic"
 	"net"
 	"testing"
 	"time"
@@ -89,5 +95,92 @@ func TestUDPIdleSourceCanBeReplaced(t *testing.T) {
 	value, _ := s.conns.Load("cam")
 	if value != next {
 		t.Fatal("replacement was not installed")
+	}
+}
+
+type sourceTestObserver struct {
+	media   MediaInfo
+	packets int
+}
+
+func (o *sourceTestObserver) GetMediaInfoByKey(string) (*MediaInfo, bool) { return &o.media, true }
+func (*sourceTestObserver) CheckSsrc(uint32) (*MediaInfo, bool)           { return nil, false }
+func (*sourceTestObserver) NotifyClose(string)                            {}
+func (o *sourceTestObserver) OnRtpPacket(string, string)                  { o.packets++ }
+
+type sourceTestConn struct {
+	udpTestConn
+	packets [][]byte
+}
+
+func (c *sourceTestConn) Read(dst []byte) (int, error) {
+	if len(c.packets) == 0 {
+		return 0, io.EOF
+	}
+	n := copy(dst, c.packets[0])
+	c.packets = c.packets[1:]
+	return n, nil
+}
+
+type sourceTestPublisher struct {
+	logic.ICustomizePubSessionContext
+}
+
+func (sourceTestPublisher) WithOption(fn func(*base.AvPacketStreamOption)) {
+	fn(&base.AvPacketStreamOption{})
+}
+
+type sourceTestLal struct {
+	logic.ILalServer
+	published []string
+}
+
+func (l *sourceTestLal) AddCustomizePubSession(name string) (logic.ICustomizePubSessionContext, error) {
+	l.published = append(l.published, name)
+	return sourceTestPublisher{}, nil
+}
+
+func (*sourceTestLal) DelCustomizePubSession(logic.ICustomizePubSessionContext) {}
+
+func TestSessionSSRCFiltersBeforeAndAfterPublisherClaim(t *testing.T) {
+	const expected = 100000002
+	observer := &sourceTestObserver{media: MediaInfo{StreamName: "device:channel", Ssrc: expected}}
+	server := &GB28181MediaServer{}
+	lal := &sourceTestLal{}
+
+	run := func(ssrcs ...uint32) *Conn {
+		t.Helper()
+		side, peer := net.Pipe()
+		defer peer.Close()
+		wire := &sourceTestConn{udpTestConn: udpTestConn{side}}
+		for i, ssrc := range ssrcs {
+			pkt := rtp.Packet{Header: rtp.Header{Version: 2, PayloadType: 96, SSRC: ssrc, Timestamp: uint32(i + 1)}}
+			data, err := pkt.Marshal()
+			if err != nil {
+				t.Fatal(err)
+			}
+			wire.packets = append(wire.packets, data)
+		}
+		conn := NewConn(wire, observer, lal)
+		conn.SetKey("udp30001")
+		conn.SetMediaServer(server)
+		conn.SetPreferMediaKeyLookup(true)
+		conn.demuxer = nil
+		if err := conn.Serve(); !errors.Is(err, io.EOF) {
+			t.Fatalf("unexpected connection result: %v", err)
+		}
+		return conn
+	}
+
+	run(100000003, 0)
+	if _, claimed := server.conns.Load(observer.media.StreamName); claimed || len(lal.published) != 0 || observer.packets != 0 {
+		t.Fatal("mismatched RTP acquired or refreshed the receiver")
+	}
+	conn := run(100000003, expected, 100000003)
+	if len(lal.published) != 1 || lal.published[0] != observer.media.StreamName || conn.rtpPts != 2 {
+		t.Fatalf("matching RTP did not publish exclusively: %v, pts=%d", lal.published, conn.rtpPts)
+	}
+	if observer.packets != 2 { // owner notification and packet notification for the one accepted packet
+		t.Fatalf("unexpected RTP activity callbacks: %d", observer.packets)
 	}
 }

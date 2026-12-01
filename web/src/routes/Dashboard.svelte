@@ -15,6 +15,7 @@
     playGB28181Stream,
   } from '$lib/api';  import type { NvrEvent } from '$lib/api';
   import type { Camera, ProtocolInfo, StreamInfo } from '$lib/api';
+  import { isGB28181PlayProvisioning } from '$lib/api/gb28181';
   import { t } from '$lib/i18n';
   import { loadGBChannelNames, gbDisplayName, cameraDisplayName, type ChannelNames } from '$lib/gb-channel-names';
   import { showToast } from '$lib/toast';
@@ -196,6 +197,12 @@
       }
     } catch (err) {
       if (!dashboardDisposed && slotAssignments.includes(cameraId)) {
+        // A simultaneous Play is still committing camera configuration.
+        // A later media event or the normal retry can resolve this state.
+        if (isGB28181PlayProvisioning(err)) {
+          gbPlayStates[cameraId] = gbVideoReady.has(cameraId) ? 'ready' : 'starting';
+          return;
+        }
         // Do not unmount an already-working WHEP player because of a SIP or
         // media-stat API error. Display a non-blocking retry indication.
         gbPlayStates[cameraId] = 'error';
@@ -210,8 +217,10 @@
     const { cameraId, state } = event.detail || {};
     const camera = cameraById.get(cameraId);
     if (!camera || !isGB28181WallCamera(camera) || defaultProtocol !== 'webrtc') return;
-    if (state === 'playing') gbVideoReady.add(cameraId);
-    else gbVideoReady.delete(cameraId);
+    if (state === 'playing') {
+      gbVideoReady.add(cameraId);
+      if (gbPlayStates[cameraId] === 'starting') gbPlayStates[cameraId] = 'ready';
+    } else gbVideoReady.delete(cameraId);
   }
 
   function retryUnreadyGBPlayers() {

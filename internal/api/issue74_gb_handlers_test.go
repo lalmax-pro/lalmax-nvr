@@ -33,6 +33,7 @@ import (
 	"github.com/lalmax-pro/lalmax-nvr/internal/config"
 	"github.com/lalmax-pro/lalmax-nvr/internal/gb28181"
 	"github.com/lalmax-pro/lalmax-nvr/internal/media"
+	"github.com/lalmax-pro/lalmax-nvr/internal/middleware"
 	"github.com/lalmax-pro/lalmax-nvr/internal/model"
 	"github.com/lalmax-pro/lalmax-nvr/internal/storage"
 )
@@ -260,6 +261,7 @@ type gb74MediaEngine struct {
 	emptyPlayURL bool
 	mu           sync.Mutex
 	rtpCalls     int
+	rtpStopCalls int
 }
 
 func gb74NewMediaEngine() *gb74MediaEngine {
@@ -283,7 +285,12 @@ func (m *gb74MediaEngine) StartRTPReceive(_ context.Context, req media.StartRTPR
 	return &media.StreamSession{SessionID: "gb74-rtp-session", StreamID: req.StreamID, Port: 4600}, nil
 }
 
-func (m *gb74MediaEngine) StopRTPReceive(context.Context, string) error { return m.stopErr }
+func (m *gb74MediaEngine) StopRTPReceive(context.Context, string) error {
+	m.mu.Lock()
+	m.rtpStopCalls++
+	m.mu.Unlock()
+	return m.stopErr
+}
 
 // BuildPlayURL optionally returns a URL that is present but empty so the
 // fallback branches of the play-URL builders are exercised too.
@@ -317,7 +324,12 @@ func gb74NewHandler(db *storage.DB, engine media.Engine, srv *gb28181.Server) *H
 	if db != nil {
 		apiRepo = db
 	}
-	h := NewHandler(apiRepo, nil, noopAuthMW(), gb74Config("2016"), nil, "", nil, nil)
+	cfg := gb74Config("2016")
+	var mgr *camera.CameraManager
+	if db != nil {
+		mgr = camera.NewCameraManager(cfg, nil, db, "")
+	}
+	h := NewHandler(apiRepo, nil, noopAuthMW(), cfg, mgr, "", nil, nil)
 	if engine != nil {
 		h.SetMediaEngine(engine)
 	}
@@ -865,7 +877,7 @@ func TestIssue74GB28181PlayLifecycle(t *testing.T) {
 	gb74Status(t, gb74Call(h.handleGB28181Play, "POST", "/play", `{`, nil), http.StatusBadRequest)
 	gb74Status(t, gb74Call(h.handleGB28181Play, "POST", "/play", `{"device_id":""}`, nil), http.StatusBadRequest)
 	gb74Status(t, gb74Call(h.handleGB28181Play, "POST", "/play",
-		fmt.Sprintf(`{"device_id":%q,"channel_id":"34020000001320009999"}`, deviceID), nil), http.StatusInternalServerError)
+		fmt.Sprintf(`{"device_id":%q,"channel_id":"34020000001320009999"}`, deviceID), nil), http.StatusNotFound)
 
 	// Success: the SIP INVITE is answered by the fake f.peer and a camera row is created.
 	rr := gb74Call(h.handleGB28181Play, "POST", "/play", playBody, nil)
@@ -888,6 +900,14 @@ func TestIssue74GB28181PlayLifecycle(t *testing.T) {
 
 	// A second play refreshes the existing camera row (default-name update path).
 	gb74Status(t, gb74Call(h.handleGB28181Play, "POST", "/play", playBody, nil), http.StatusOK)
+
+	runtime := h.camMgr.ListCameraConfigs()
+	if len(runtime) != 1 || runtime[0].ID != streamID || runtime[0].StreamID != streamID || h.camMgr.RecorderCount() != 0 {
+		t.Fatal("repeat Play should reconcile one runtime camera without starting a recorder")
+	}
+	if err := h.camMgr.StopCamera(context.Background(), streamID); err != nil {
+		t.Fatalf("stopping configured camera with no recorder: %v", err)
+	}
 
 	// Explicit stream_id is honoured.
 	custom := fmt.Sprintf(`{"device_id":%q,"channel_id":%q,"stream_id":"gb74-custom-stream"}`, deviceID, channelID)
@@ -999,9 +1019,44 @@ func TestIssue74GB28181EnsureCameraFallbacks(t *testing.T) {
 		t.Fatal("expected the archived camera to be restored")
 	}
 
-	// A handler without a database still starts play; camera registration is skipped.
+	// A handler without camera persistence must not start play.
 	hNoDB := gb74NewHandler(nil, f.engine, f.srv)
-	gb74Status(t, gb74Call(hNoDB.handleGB28181Play, "POST", "/play", playBody, nil), http.StatusOK)
+	gb74Status(t, gb74Call(hNoDB.handleGB28181Play, "POST", "/play", playBody, nil), http.StatusServiceUnavailable)
+}
+
+func TestGB28181ReconcilesMissingRuntimeFromPersistedCamera(t *testing.T) {
+	f := gb74NewFixture(t, nil)
+	h := f.handler()
+	ctx := context.Background()
+	const deviceID, channelID = "34020000001110000015", "34020000001320000015"
+	f.seed(deviceID, gb74Channel(channelID, "Catalog name"))
+	streamID := gb28181.StreamID(deviceID, channelID)
+	const cameraURL = "rtsp://127.0.0.1:15544/live/existing"
+	if err := f.db.UpsertCamera(ctx, streamID, "Custom name", "gb28181", "h265",
+		cameraURL, "", "", false, "", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.db.SaveCameraExtras(ctx, config.CameraConfig{ID: streamID, SampleInterval: 17}); err != nil {
+		t.Fatal(err)
+	}
+	if h.camMgr.GetCameraConfig(streamID) != nil {
+		t.Fatal("fixture should not have a runtime camera yet")
+	}
+	if err := h.camMgr.StopCamera(ctx, streamID); err != nil {
+		t.Fatalf("known DB-only camera should already be stopped: %v", err)
+	}
+	body := fmt.Sprintf(`{"device_id":%q,"channel_id":%q}`, deviceID, channelID)
+	gb74Status(t, gb74Call(h.handleGB28181Play, "POST", "/play", body, nil), http.StatusOK)
+
+	cam := h.camMgr.GetCameraConfig(streamID)
+	if cam == nil || cam.Name != "Custom name" || cam.URL != cameraURL || cam.Enabled ||
+		cam.Encoding != "h265" || cam.SampleInterval != 17 || cam.StreamID != streamID {
+		t.Fatal("reconciliation did not preserve persisted camera settings")
+	}
+	var disabled *model.CameraDisabledError
+	if err := h.camMgr.StartCamera(ctx, streamID); !errors.As(err, &disabled) {
+		t.Fatalf("expected a registered but disabled camera: %v", err)
+	}
 }
 
 func TestIssue74GB28181ArchivedPlayRestoresRuntimeState(t *testing.T) {
@@ -1010,7 +1065,7 @@ func TestIssue74GB28181ArchivedPlayRestoresRuntimeState(t *testing.T) {
 	const (
 		deviceID  = "32010000001327000001"
 		channelID = "32010000001327000001"
-		oldName   = "HuaiHai nei"
+		oldName   = "GB28181 " + channelID
 		newName   = "银川路沿河桥西-短"
 	)
 	f.seed(deviceID, gb74Channel(channelID, newName))
@@ -2047,8 +2102,21 @@ func TestIssue74GB28181StopPlayFailure(t *testing.T) {
 	body := fmt.Sprintf(`{"device_id":%q,"channel_id":%q}`, deviceID, channelID)
 
 	gb74Status(t, gb74Call(h.handleGB28181Play, "POST", "/play", body, nil), http.StatusOK)
-	// The device rejects the BYE, so the session is retained and the request fails.
-	gb74Status(t, gb74Call(h.handleGB28181StopPlay, "POST", "/stop", body, nil), http.StatusInternalServerError)
+	// The device rejects the BYE; retain only dialog recovery and report it.
+	res := gb74Call(h.handleGB28181StopPlay, "POST", "/stop", body, nil)
+	gb74Status(t, res, http.StatusInternalServerError)
+	var pending struct {
+		Error string `json:"error"`
+		gb28181.CleanupStatus
+	}
+	if err := json.Unmarshal(res.Body.Bytes(), &pending); err != nil {
+		t.Fatal(err)
+	}
+	if pending.Error != "gb28181_cleanup_pending" || pending.State != "cleanup_pending" ||
+		!pending.MediaStopped || pending.DialogClosed || !pending.Retryable {
+		t.Fatalf("unexpected Stop result: %+v", pending)
+	}
+	gb74Status(t, gb74Call(h.handleGB28181Play, "POST", "/play", body, nil), http.StatusConflict)
 }
 
 func TestIssue74GB28181CameraRegistrationFailure(t *testing.T) {
@@ -2060,12 +2128,16 @@ func TestIssue74GB28181CameraRegistrationFailure(t *testing.T) {
 		channelID = "34020000001320000120"
 	)
 	f.seed(deviceID, gb74Channel(channelID, "DB failure"))
-	// Play still succeeds: camera registration failures are warnings only.
+	// A persistence failure must prevent the INVITE.
+	seen := f.peer.seen()
 	if err := f.db.Close(); err != nil {
 		t.Fatalf("close db: %v", err)
 	}
 	gb74Status(t, gb74Call(h.handleGB28181Play, "POST", "/play",
-		fmt.Sprintf(`{"device_id":%q,"channel_id":%q}`, deviceID, channelID), nil), http.StatusOK)
+		fmt.Sprintf(`{"device_id":%q,"channel_id":%q}`, deviceID, channelID), nil), http.StatusInternalServerError)
+	if f.peer.seen() != seen {
+		t.Fatal("sent SIP traffic after camera registration failed")
+	}
 }
 
 func TestIssue74GB28181DeleteDeviceStorageFailure(t *testing.T) {
@@ -2188,5 +2260,557 @@ func TestIssue74GB28181TalkWebsocketStream(t *testing.T) {
 			t.Fatal("talk session was not stopped after the websocket closed")
 		}
 		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+func TestGB28181ControlRoutePermissions(t *testing.T) {
+	const prefix = "/api/gb28181"
+	routes := []struct {
+		method, path string
+		operator     bool
+		businessCode int // offline SIP server, empty DB and empty request body
+	}{
+		{"GET", "/devices", false, 200},
+		{"DELETE", "/devices/{deviceID}", true, 503},
+		{"POST", "/play", true, 503},
+		{"POST", "/stop", true, 503},
+		{"POST", "/record_info", false, 503},
+		{"POST", "/playback", true, 503},
+		{"POST", "/playback/speed", true, 503},
+		{"POST", "/playback/seek", true, 503},
+		{"POST", "/playback/pause", true, 503},
+		{"POST", "/playback/resume", true, 503},
+		{"GET", "/platforms", false, 200},
+		{"POST", "/platforms", true, 503},
+		{"DELETE", "/platforms", true, 503},
+		{"POST", "/broadcast/start", true, 503},
+		{"POST", "/broadcast/stop", true, 503},
+		{"GET", "/talk/ws", true, 503},
+		{"POST", "/talk/start", true, 503},
+		{"POST", "/talk/stop", true, 503},
+		{"GET", "/alarms", false, 200},
+		{"GET", "/platform/events", false, 200},
+		{"GET", "/platform/status", false, 200},
+		{"POST", "/download/start", true, 503},
+		{"POST", "/download/batch", true, 503},
+		{"POST", "/download/stop", true, 503},
+		{"GET", "/downloads", false, 200},
+		{"GET", "/regions/tree", false, 200},
+		{"GET", "/regions/candidates", false, 200},
+		{"GET", "/regions/description", false, 400},
+		{"POST", "/regions", true, 400},
+		{"PUT", "/regions/{id}", true, 404},
+		{"DELETE", "/regions/{id}", true, 404},
+		{"POST", "/regions/sync", true, 200},
+		{"POST", "/regions/by-civil-code", true, 400},
+		{"GET", "/groups/tree", false, 200},
+		{"POST", "/groups", true, 400},
+		{"PUT", "/groups/{id}", true, 404},
+		{"DELETE", "/groups/{id}", true, 404},
+		{"GET", "/catalog/channels", false, 200},
+		{"POST", "/channels/region", true, 400},
+		{"DELETE", "/channels/region", true, 400},
+		{"POST", "/channels/group", true, 400},
+		{"DELETE", "/channels/group", true, 400},
+		{"POST", "/devices/{deviceID}/channels/{channelID}/ptz", true, 503},
+		{"POST", "/devices/{deviceID}/channels/{channelID}/ptz/position", true, 503},
+		{"GET", "/devices/{deviceID}/channels/{channelID}/ptz/position", false, 503},
+		{"POST", "/devices/{deviceID}/channels/{channelID}/preset/{presetID}", true, 503},
+		{"POST", "/devices/{deviceID}/channels/{channelID}/preset/{presetID}/call", true, 503},
+		{"DELETE", "/devices/{deviceID}/channels/{channelID}/preset/{presetID}", true, 503},
+		{"POST", "/devices/{deviceID}/channels/{channelID}/cruise/point", true, 503},
+		{"DELETE", "/devices/{deviceID}/channels/{channelID}/cruise/point", true, 503},
+		{"POST", "/devices/{deviceID}/channels/{channelID}/cruise/{cruiseID}/start", true, 503},
+		{"POST", "/devices/{deviceID}/channels/{channelID}/cruise/{cruiseID}/stop", true, 503},
+		{"POST", "/devices/{deviceID}/channels/{channelID}/snapshot", true, 503},
+		{"POST", "/devices/{deviceID}/channels/{channelID}/reset", true, 503},
+		{"POST", "/devices/{deviceID}/channels/{channelID}/record", true, 503},
+		{"POST", "/devices/{deviceID}/channels/{channelID}/home-position", true, 503},
+		{"GET", "/devices/{deviceID}/channels/{channelID}/info", false, 503},
+		{"GET", "/devices/{deviceID}/channels/{channelID}/status", false, 503},
+		{"GET", "/devices/{deviceID}/channels/{channelID}/config", false, 503},
+	}
+	params := strings.NewReplacer(
+		"{deviceID}", "device", "{channelID}", "channel", "{presetID}", "1", "{cruiseID}", "1", "{id}", "1",
+	)
+	for _, role := range []model.Role{model.RoleUser, model.RoleSuperAdmin, ""} {
+		name := string(role)
+		if role == "" {
+			name = "legacy-single-user"
+		}
+		t.Run(name, func(t *testing.T) {
+			db, _ := setupTestDB(t)
+			h := gb74NewHandler(db, nil, nil)
+			if role != "" {
+				h.SetMultiUserAuthMW(middleware.InjectUser(&model.User{Role: role, Enabled: true}))
+			}
+			router := h.Routes()
+			unseen := make(map[string]bool, len(routes))
+			for _, route := range routes {
+				key := route.method + " " + prefix + route.path
+				unseen[key] = true
+				t.Run(route.method+" "+route.path, func(t *testing.T) {
+					want := route.businessCode
+					if route.operator && role == model.RoleUser {
+						want = http.StatusForbidden
+					}
+					rr := httptest.NewRecorder()
+					req := httptest.NewRequest(route.method, prefix+params.Replace(route.path), nil)
+					if route.path == "/talk/ws" {
+						req.Header.Set("Connection", "Upgrade")
+						req.Header.Set("Upgrade", "websocket")
+					}
+					router.ServeHTTP(rr, req)
+					gb74Status(t, rr, want)
+				})
+			}
+			err := chi.Walk(router.(chi.Routes), func(method, path string, _ http.Handler, _ ...func(http.Handler) http.Handler) error {
+				if strings.HasPrefix(path, prefix+"/") {
+					key := method + " " + path
+					if !unseen[key] {
+						t.Errorf("route missing from permission audit: %s", key)
+					}
+					delete(unseen, key)
+				}
+				return nil
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for route := range unseen {
+				t.Errorf("permission audit entry is not registered: %s", route)
+			}
+		})
+	}
+}
+
+func TestIssue74FailedGB28181PlayPreservesArchive(t *testing.T) {
+	f := gb74NewFixture(t, gb74NewMediaEngine())
+	const device = "34020000001110000013"
+	const channel = "34020000001320000013"
+	f.seedOffline(device, gb74Channel(channel, "Archived"))
+	id := gb28181.StreamID(device, channel)
+	ctx := context.Background()
+	if err := f.db.UpsertCamera(ctx, id, "Archived", "gb28181", "h264", "rtsp://127.0.0.1/live/test", "", "", true, "", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.db.ArchiveCameraDB(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	h := gb74NewHandler(f.db, f.engine, f.srv)
+	rr := gb74Call(h.handleGB28181Play, "POST", "/play", fmt.Sprintf(`{"device_id":%q,"channel_id":%q}`, device, channel), nil)
+	gb74Status(t, rr, http.StatusInternalServerError)
+	cam, err := f.db.GetCamera(ctx, id)
+	if err != nil || cam == nil || !cam.Archived {
+		t.Fatalf("failed Play changed archive: %v %v", cam, err)
+	}
+}
+
+func TestIssue74GB28181ConfigFailurePreservesArchiveAndStopsOwnedEnsure(t *testing.T) {
+	f := gb74NewFixture(t, gb74NewMediaEngine())
+	const device = "32010000001327000019"
+	f.seed(device, gb74Channel(device, "archived"))
+	ctx := context.Background()
+	id := gb28181.StreamID(device, device)
+	if err := f.db.UpsertCamera(ctx, id, "archived", "gb28181", "h264", "rtsp://127.0.0.1/live/test", "", "", true, "", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.db.UpsertCamera(ctx, "bad-config", "bad-config", "rtsp", "h264", "rtsp://127.0.0.1/live/test", "", "", true, "", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.db.DB().ExecContext(ctx, `UPDATE cameras SET extras_json=? WHERE id=?`, "{", "bad-config"); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	if err := f.db.InsertRecording(ctx, &model.Recording{ID: id + "-recording", CameraID: id, FilePath: "/archive/test.mp4", Format: model.FormatH264, StartedAt: now, EndedAt: now.Add(time.Minute), FileSize: 100}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.db.ArchiveCameraDB(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.db.ArchiveAllRecordings(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	h := gb74NewHandler(f.db, f.engine, f.srv)
+	h.camMgr = camera.NewCameraManager(&config.Config{Storage: config.StorageConfig{SegmentDuration: "1m"}}, nil, f.db, "")
+	body := fmt.Sprintf(`{"device_id":%q,"channel_id":%q,"ensure":true}`, device, device)
+	gb74Status(t, gb74Call(h.handleGB28181Play, "POST", "/play", body, nil), http.StatusInternalServerError)
+	if cam, err := f.db.GetCamera(ctx, id); err != nil || cam == nil || !cam.Archived {
+		t.Fatalf("archive changed: %v %v", cam, err)
+	}
+	if n, _, err := f.db.GetArchiveGroupStats(ctx, id); err != nil || n != 1 {
+		t.Fatalf("recording archive changed: %d %v", n, err)
+	}
+	devices := f.srv.ListDevices()
+	for _, d := range devices {
+		if d["device_id"] == device {
+			for _, ch := range d["channels"].([]map[string]interface{}) {
+				if ch["channel_id"] != device {
+					continue
+				}
+				if ch["is_playing"] != false || ch["stop_state"] != "stopped" {
+					t.Fatalf("failed ensure did not stop its own session: playing=%v state=%v", ch["is_playing"], ch["stop_state"])
+				}
+				return
+			}
+		}
+	}
+	t.Fatal("expected channel missing from the directory")
+}
+
+type gb74PlayBindingHook struct {
+	storage.APIRepository
+	beforeLookup func(context.Context, string) error
+}
+
+func (r *gb74PlayBindingHook) GetStreamBinding(ctx context.Context, streamID string) (*storage.StreamBinding, error) {
+	if err := r.beforeLookup(ctx, streamID); err != nil {
+		return nil, err
+	}
+	return r.APIRepository.GetStreamBinding(ctx, streamID)
+}
+
+func TestGB28181PlayRejectsImplicitAliasChangedDuringInvite(t *testing.T) {
+	f := gb74NewFixture(t, gb74NewMediaEngine())
+	const device = "32010000001327000723"
+	const channel = "32010000001327000724"
+	const alias = "gb-camera-old-alias"
+	const replacement = "gb-camera-new-alias"
+	f.seed(device, gb74Channel(channel, "Rebound GB28181 camera"))
+	ctx := context.Background()
+	id := gb28181.StreamID(device, channel)
+	if err := f.db.UpsertCamera(ctx, id, "Rebound GB28181 camera", "gb28181", "h264", "rtsp://127.0.0.1/live/test", "", "", true, "", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.db.SetCameraStream(ctx, id, alias); err != nil {
+		t.Fatal(err)
+	}
+
+	h := f.handler()
+	h.db = &gb74PlayBindingHook{
+		APIRepository: f.db,
+		beforeLookup: func(ctx context.Context, streamID string) error {
+			// Change the binding after the dialog starts, just before its
+			// camera preparation checks whether the selected alias still exists.
+			if streamID == alias && f.srv.IsStreamPlaying(alias) {
+				return f.db.SetCameraStream(ctx, id, replacement)
+			}
+			return nil
+		},
+	}
+	body := fmt.Sprintf(`{"device_id":%q,"channel_id":%q}`, device, channel)
+	gb74Status(t, gb74Call(h.handleGB28181Play, http.MethodPost, "/play", body, nil), http.StatusConflict)
+
+	if binding, err := f.db.GetStreamBinding(ctx, replacement); err != nil || binding == nil || binding.CameraID != id {
+		t.Fatalf("replacement binding was not preserved: %v, err=%v", binding, err)
+	}
+	if binding, err := f.db.GetStreamBinding(ctx, alias); err != nil || binding != nil {
+		t.Fatalf("obsolete alias was rebound: %v, err=%v", binding, err)
+	}
+	if row, err := f.db.GetCamera(ctx, alias); err != nil || row != nil {
+		t.Fatalf("unexpected camera under the obsolete alias: %v, err=%v", row, err)
+	}
+	if f.srv.IsStreamPlaying(alias) {
+		t.Fatal("conflicting play left the obsolete alias dialog running")
+	}
+}
+
+// Delays only the first request's camera write, without blocking the database.
+type gb74PlayWriteGate struct {
+	storage.CameraManagerRepository
+	entered     chan context.Context
+	release     chan struct{}
+	err         error
+	afterCommit bool
+}
+
+func (g *gb74PlayWriteGate) CreateGB28181Camera(ctx context.Context, id, name, url string) (*config.CameraConfig, error) {
+	if g.afterCommit {
+		cam, err := g.CameraManagerRepository.CreateGB28181Camera(ctx, id, name, url)
+		if err != nil {
+			return nil, err
+		}
+		g.entered <- ctx
+		<-g.release
+		return cam, nil
+	}
+	g.entered <- ctx
+	<-g.release
+	if g.err != nil {
+		return nil, g.err
+	}
+	return g.CameraManagerRepository.CreateGB28181Camera(ctx, id, name, url)
+}
+
+func TestIssue74GB28181EnsureDoesNotReuseProvisionalSession(t *testing.T) {
+	f := gb74NewFixture(t, gb74NewMediaEngine())
+	const device = "32010000001327000020"
+	f.seed(device, gb74Channel(device, "pending config"))
+	a, b := f.handler(), f.handler()
+	for _, h := range []*Handler{a, b} {
+		h.camMgr = camera.NewCameraManager(&config.Config{Storage: config.StorageConfig{SegmentDuration: "1m"}}, nil, f.db, "")
+	}
+	gate := &gb74PlayWriteGate{CameraManagerRepository: f.db, entered: make(chan context.Context, 1), release: make(chan struct{}), err: errors.New("test provisioning failure")}
+	a.camMgr = camera.NewCameraManager(&config.Config{}, nil, gate, "")
+	release := sync.OnceFunc(func() { close(gate.release) })
+	defer release()
+	body := fmt.Sprintf(`{"device_id":%q,"channel_id":%q,"ensure":true}`, device, device)
+	done := make(chan *httptest.ResponseRecorder, 1)
+	go func() { done <- gb74Call(a.handleGB28181Play, "POST", "/play", body, nil) }()
+	select {
+	case <-gate.entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("initial Play never reached camera configuration")
+	}
+	reuse := gb74Call(b.handleGB28181Play, "POST", "/play", body, nil)
+	gb74Status(t, reuse, http.StatusConflict)
+	if !strings.Contains(reuse.Body.String(), "gb28181_play_provisioning") {
+		t.Fatalf("expected retryable provisioning conflict, got %s", reuse.Body)
+	}
+	release()
+	select {
+	case res := <-done:
+		gb74Status(t, res, http.StatusInternalServerError)
+	case <-time.After(5 * time.Second):
+		t.Fatal("initial Play did not return after provisioning failed")
+	}
+	gb74Status(t, gb74Call(b.handleGB28181Play, "POST", "/play", body, nil), http.StatusOK)
+	gb74Status(t, gb74Call(b.handleGB28181Play, "POST", "/play", body, nil), http.StatusOK)
+}
+
+type gb74RestoreGate struct {
+	storage.CameraManagerRepository
+	entered     chan context.Context
+	release     chan struct{}
+	afterCommit bool
+}
+
+func (g *gb74RestoreGate) RestoreCameraRuntime(ctx context.Context, id string) (*config.CameraConfig, error) {
+	if g.afterCommit {
+		cam, err := g.CameraManagerRepository.RestoreCameraRuntime(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		g.entered <- ctx
+		<-g.release
+		return cam, nil
+	}
+	g.entered <- ctx
+	<-g.release // Hold CameraManager's per-camera lock even if ctx is canceled.
+	return g.CameraManagerRepository.RestoreCameraRuntime(ctx, id)
+}
+
+func TestIssue74GB28181StopDoesNotWaitForArchiveRestore(t *testing.T) {
+	engine := gb74NewMediaEngine()
+	f := gb74NewFixture(t, engine)
+	const device = "32010000001327000021"
+	f.seed(device, gb74Channel(device, "archived"))
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	id := gb28181.StreamID(device, device)
+	if err := f.db.UpsertCamera(ctx, id, "archived", "gb28181", "h264", "rtsp://127.0.0.1/live/test", "", "", true, "", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	if err := f.db.InsertRecording(ctx, &model.Recording{ID: id + "-recording", CameraID: id, FilePath: "/archive/test.mp4", Format: model.FormatH264, StartedAt: now, EndedAt: now.Add(time.Minute), FileSize: 100}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.db.ArchiveCameraDB(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.db.ArchiveAllRecordings(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	assertArchiveState := func(archived bool) {
+		t.Helper()
+		cam, err := f.db.GetCamera(ctx, id)
+		if err != nil || cam == nil || cam.Archived != archived {
+			t.Fatalf("expected archived camera=%t: %v %v", archived, cam, err)
+		}
+		wantCount := 0
+		if archived {
+			wantCount = 1
+		}
+		if count, _, err := f.db.GetArchiveGroupStats(ctx, id); err != nil || count != wantCount {
+			t.Fatalf("expected %d archived recordings, got %d: %v", wantCount, count, err)
+		}
+	}
+	h := f.handler()
+	h.camMgr = camera.NewCameraManager(&config.Config{Storage: config.StorageConfig{SegmentDuration: "1m"}}, nil, f.db, "")
+	body := fmt.Sprintf(`{"device_id":%q,"channel_id":%q}`, device, device)
+
+	// Stop wins before the API's configuration phase. The guarded sync
+	// fails without unarchiving either the camera or its recordings.
+	_, prepare, err := f.srv.PlayOwned(&gb28181.PlayInput{DeviceID: device, ChannelID: device}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gb74Status(t, gb74Call(h.handleGB28181StopPlay, "POST", "/stop", body, nil), http.StatusOK)
+	if err := prepare(ctx, func(syncCtx context.Context) error {
+		return h.ensureGB28181Camera(syncCtx, device, device, id, false)
+	}); !errors.Is(err, gb28181.ErrPlaySessionEnded) {
+		t.Fatalf("expected the ended dialog to reject setup, got %v", err)
+	}
+	assertArchiveState(true)
+
+	// Pause Play inside CameraManager before the archive transaction. Stop
+	// must finish without that lock and invalidate this transaction's context.
+	gate := &gb74RestoreGate{CameraManagerRepository: f.db, entered: make(chan context.Context, 1), release: make(chan struct{})}
+	release := sync.OnceFunc(func() { close(gate.release) })
+	defer release()
+	h.camMgr = camera.NewCameraManager(&config.Config{Storage: config.StorageConfig{SegmentDuration: "1m"}}, nil, gate, "")
+	playDone := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		r := gb74Request("POST", "/play", body, nil).WithContext(ctx)
+		w := httptest.NewRecorder()
+		h.handleGB28181Play(w, r)
+		playDone <- w
+	}()
+	var restoreCtx context.Context
+	select {
+	case restoreCtx = <-gate.entered:
+	case <-ctx.Done():
+		t.Fatal("Play did not reach the gated configuration write")
+	}
+	stopDone := make(chan *httptest.ResponseRecorder, 1)
+	go func() { stopDone <- gb74Call(h.handleGB28181StopPlay, "POST", "/stop", body, nil) }()
+	select {
+	case res := <-stopDone:
+		gb74Status(t, res, http.StatusOK)
+	case <-ctx.Done():
+		t.Fatal("Stop waited for the blocked camera restore")
+	}
+	if !errors.Is(context.Cause(restoreCtx), gb28181.ErrPlaySessionEnded) {
+		t.Fatalf("archive transaction context was not canceled: %v", context.Cause(restoreCtx))
+	}
+	engine.mu.Lock()
+	stops := engine.rtpStopCalls
+	engine.mu.Unlock()
+	if stops != 2 {
+		t.Fatalf("expected both RTP receivers closed before releasing the archive gate, got %d closes", stops)
+	}
+	assertArchiveState(true)
+	release()
+	select {
+	case res := <-playDone:
+		gb74Status(t, res, http.StatusConflict)
+	case <-ctx.Done():
+		t.Fatal("canceled Play did not return after releasing the gate")
+	}
+	assertArchiveState(true)
+
+	// If a new generation's transaction commits first, Stop still does not
+	// wait for reconciliation and cannot retroactively invalidate the commit.
+	committed := &gb74RestoreGate{CameraManagerRepository: f.db, entered: make(chan context.Context, 1), release: make(chan struct{}), afterCommit: true}
+	releaseCommitted := sync.OnceFunc(func() { close(committed.release) })
+	defer releaseCommitted()
+	h.camMgr = camera.NewCameraManager(&config.Config{Storage: config.StorageConfig{SegmentDuration: "1m"}}, nil, committed, "")
+	go func() { playDone <- gb74Call(h.handleGB28181Play, "POST", "/play", body, nil) }()
+	select {
+	case <-committed.entered:
+	case <-ctx.Done():
+		t.Fatal("new generation did not commit the archive transaction")
+	}
+	assertArchiveState(false)
+	go func() { stopDone <- gb74Call(h.handleGB28181StopPlay, "POST", "/stop", body, nil) }()
+	select {
+	case res := <-stopDone:
+		gb74Status(t, res, http.StatusOK)
+	case <-ctx.Done():
+		t.Fatal("Stop waited for post-commit camera reconciliation")
+	}
+	releaseCommitted()
+	select {
+	case res := <-playDone:
+		gb74Status(t, res, http.StatusOK)
+	case <-ctx.Done():
+		t.Fatal("committed Play did not reconcile")
+	}
+	assertArchiveState(false)
+}
+
+func TestIssue74GB28181StopDuringFirstCameraCreation(t *testing.T) {
+	for _, afterCommit := range []bool{false, true} {
+		t.Run(fmt.Sprintf("afterCommit=%t", afterCommit), func(t *testing.T) {
+			engine := gb74NewMediaEngine()
+			f := gb74NewFixture(t, engine)
+			const device = "32010000001327000022"
+			const name = "new camera"
+			f.seed(device, gb74Channel(device, name))
+			id := gb28181.StreamID(device, device)
+			body := fmt.Sprintf(`{"device_id":%q,"channel_id":%q}`, device, device)
+
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			h := f.handler()
+			gate := &gb74PlayWriteGate{CameraManagerRepository: f.db, entered: make(chan context.Context, 1), release: make(chan struct{}), afterCommit: afterCommit}
+			release := sync.OnceFunc(func() { close(gate.release) })
+			defer release()
+			h.camMgr = camera.NewCameraManager(&config.Config{}, nil, gate, "")
+
+			playDone := make(chan *httptest.ResponseRecorder, 1)
+			go func() { playDone <- gb74Call(h.handleGB28181Play, "POST", "/play", body, nil) }()
+			var playCtx context.Context
+			select {
+			case playCtx = <-gate.entered:
+			case <-ctx.Done():
+				t.Fatal("Play never reached camera creation")
+			}
+			if h.camMgr.GetCameraConfig(id) != nil {
+				t.Fatal("camera reached runtime before reconciliation")
+			}
+
+			stopDone := make(chan *httptest.ResponseRecorder, 1)
+			go func() { stopDone <- gb74Call(h.handleGB28181StopPlay, "POST", "/stop", body, nil) }()
+			select {
+			case res := <-stopDone:
+				gb74Status(t, res, http.StatusOK)
+			case <-ctx.Done():
+				t.Fatal("Stop waited for camera creation")
+			}
+			if !errors.Is(context.Cause(playCtx), gb28181.ErrPlaySessionEnded) {
+				t.Fatalf("camera transaction context was not canceled: %v", context.Cause(playCtx))
+			}
+			engine.mu.Lock()
+			stops := engine.rtpStopCalls
+			engine.mu.Unlock()
+			if stops != 1 {
+				t.Fatalf("Stop did not close RTP before releasing the camera gate: %d closes", stops)
+			}
+			release()
+			wantStatus := http.StatusConflict
+			if afterCommit {
+				wantStatus = http.StatusOK
+			}
+			select {
+			case res := <-playDone:
+				gb74Status(t, res, wantStatus)
+			case <-ctx.Done():
+				t.Fatal("Play did not finish after releasing the camera gate")
+			}
+
+			row, err := f.db.GetCamera(ctx, id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			binding, err := f.db.GetStreamBinding(ctx, id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			runtime := h.camMgr.GetCameraConfig(id)
+			if afterCommit {
+				if row == nil || binding == nil || binding.CameraID != id ||
+					runtime == nil || runtime.StreamID != id || runtime.Name != name {
+					t.Fatalf("committed camera not fully reconciled: camera=%v binding=%v runtime=%v", row, binding, runtime)
+				}
+			} else {
+				if row != nil || binding != nil || runtime != nil {
+					t.Fatalf("canceled Play left partial camera settings: camera=%v binding=%v runtime=%v", row, binding, runtime)
+				}
+				// A canceled first Play leaves the channel usable.
+				h.camMgr = camera.NewCameraManager(&config.Config{}, nil, f.db, "")
+				gb74Status(t, gb74Call(h.handleGB28181Play, "POST", "/play", body, nil), http.StatusOK)
+			}
+		})
 	}
 }

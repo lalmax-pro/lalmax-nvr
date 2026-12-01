@@ -3,6 +3,7 @@ package gb28181
 import (
 	"log/slog"
 	"net"
+	"net/netip"
 	"strings"
 	"time"
 
@@ -39,12 +40,13 @@ func (g *GB28181API) handlerNotify(req *sip.Request, tx sip.ServerTransaction) {
 	tx.Respond(sip.NewResponseFromRequest(req, 200, "OK", nil))
 }
 
-// handleKeepaliveFromRequest restores a TCP signaling route for a previously
-// registered device after restart, using a restricted source-IP compatibility
-// policy. A SIP MESSAGE itself is NOT authentication; this must only be enabled
-// for deployments that trust their device network/source IP.
+// A heartbeat is not authentication. Restore persisted UDP routes only at the
+// registered endpoint, or use the existing same-IP TCP compatibility policy.
 func (g *GB28181API) handleKeepaliveFromRequest(deviceID, source, status, transport string) {
-	g.restoreHistoricalTCPRoute(deviceID, source, transport)
+	if status == "OK" || status == "ON" {
+		g.restoreHistoricalTCPRoute(deviceID, source, transport)
+		g.restoreRegisteredUDPRoute(deviceID, source, transport)
+	}
 	g.handleKeepalive(deviceID, source, status)
 }
 
@@ -60,7 +62,7 @@ func (g *GB28181API) restoreHistoricalTCPRoute(deviceID, source, transport strin
 	// a stale Device pointer obtained before a concurrent offline deletion.
 	changed := false
 	if err := g.store.Change(deviceID, func(d *Device) {
-		if !d.LastRegisterAt.After(time.Time{}) || d.Transport != "" {
+		if !d.LastRegisterAt.After(time.Time{}) || d.Transport != "" || (d.RegisteredTransport != "" && d.RegisteredTransport != "TCP") {
 			return
 		}
 		oldHost, _, oldErr := net.SplitHostPort(d.Address)
@@ -75,6 +77,33 @@ func (g *GB28181API) restoreHistoricalTCPRoute(deviceID, source, transport strin
 	}
 	slog.Warn("[SIP] historical TCP route restored from matching source IP (compatibility trust)",
 		"device_id", deviceID, "source", source)
+}
+
+// An existing UDP registration can be reused only at its exact prior endpoint.
+// A heartbeat cannot enroll a device, select its protocol, or rebind a NAT port.
+func (g *GB28181API) restoreRegisteredUDPRoute(deviceID, source, transport string) {
+	if !strings.EqualFold(transport, "UDP") || filterUnknowDevices(deviceID) != nil {
+		return
+	}
+	peer, err := netip.ParseAddrPort(source)
+	if err != nil || peer.Port() == 0 {
+		return
+	}
+	restored := false
+	if err := g.store.Change(deviceID, func(d *Device) {
+		if d.LastRegisterAt.IsZero() || d.Transport != "" || d.RegisteredTransport != "UDP" {
+			return
+		}
+		registered, err := netip.ParseAddrPort(d.Address)
+		if err != nil || registered != peer {
+			return
+		}
+		d.Transport = "UDP"
+		restored = true
+	}); err == nil && restored {
+		slog.Info("[SIP] registered UDP route restored from matching endpoint",
+			"device_id", deviceID, "source", source)
+	}
 }
 
 func (g *GB28181API) handleKeepalive(deviceID, source, status string) {

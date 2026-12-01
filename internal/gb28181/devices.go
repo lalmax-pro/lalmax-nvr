@@ -23,8 +23,10 @@ type Device struct {
 	IsOnline  bool
 	Address   string
 	Transport string
-	Password  string
-	region    string
+	// Last transport authenticated by REGISTER; distinct from a live route.
+	RegisteredTransport string
+	Password            string
+	region              string
 
 	conn   sip.Connection
 	source string
@@ -173,10 +175,11 @@ func (s *DeviceStore) LoadFromDB() error {
 
 	for _, dbDev := range dbDevices {
 		dev := &Device{
-			DeviceID:  dbDev.DeviceID,
-			IsOnline:  false, // Will be updated when device registers/heartbeats
-			Address:   dbDev.Address,
-			GBVersion: NormalizeGBVersion(dbDev.GBVersion),
+			DeviceID:            dbDev.DeviceID,
+			IsOnline:            false, // Will be updated when device registers/heartbeats
+			Address:             dbDev.Address,
+			RegisteredTransport: dbDev.RegisteredTransport,
+			GBVersion:           NormalizeGBVersion(dbDev.GBVersion),
 		}
 		if dbDev.LastKeepaliveAt != nil {
 			dev.LastKeepaliveAt = *dbDev.LastKeepaliveAt
@@ -353,10 +356,11 @@ func (s *DeviceStore) RangeDevices(fn func(key string, value *Device) bool) {
 func (s *DeviceStore) SaveDevice(deviceID string, dev *Device) error {
 	ctx := context.Background()
 	dbDev := &storage.GB28181DeviceRow{
-		DeviceID:  deviceID,
-		IsOnline:  dev.IsOnline,
-		Address:   dev.Address,
-		GBVersion: string(dev.GBVersion),
+		DeviceID:            deviceID,
+		IsOnline:            dev.IsOnline,
+		Address:             dev.Address,
+		GBVersion:           string(dev.GBVersion),
+		RegisteredTransport: dev.RegisteredTransport,
 	}
 	if !dev.LastKeepaliveAt.IsZero() {
 		dbDev.LastKeepaliveAt = &dev.LastKeepaliveAt
@@ -533,7 +537,7 @@ func (s *DeviceStore) DeleteOfflineDevice(deviceID string) error {
 	hasActive := false
 	dev.Channels.Range(func(_, value any) bool {
 		ch := value.(*Channel)
-		if globalStreams.isPlaying(deviceID, ch.ChannelID) {
+		if globalStreams.hasTrackedSession(deviceID, ch.ChannelID) {
 			hasActive = true
 			return false
 		}

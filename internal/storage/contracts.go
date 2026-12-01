@@ -300,6 +300,10 @@ type GB28181Repository interface {
 // CameraManagerRepository is the composition needed by CameraManager. Keeping
 // the smaller domain contracts above lets other components depend on less.
 type CameraManagerRepository interface {
+	CreateGB28181Camera(ctx context.Context, id, name, url string) (*config.CameraConfig, error)
+	CheckCameraStreamBinding(ctx context.Context, cameraID, streamID string) error
+	RestoreCameraRuntime(ctx context.Context, id string) (*config.CameraConfig, error)
+	GetCameraIngestConfig(ctx context.Context, cameraID string) (*config.CameraConfig, error)
 	CameraRepository
 	StreamBindingRepository
 	CameraArchiveRepository

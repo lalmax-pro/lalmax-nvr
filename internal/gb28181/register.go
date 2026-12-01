@@ -1,6 +1,7 @@
 package gb28181
 
 import (
+	"context"
 	"fmt"
 	"log/slog"
 	"strconv"
@@ -24,6 +25,12 @@ type GB28181API struct {
 	mediaEngine      media.Engine
 	hub              *WSHub
 	digestNonces     *coreauth.DigestNonceStore
+	cleanupWorkers   sync.WaitGroup
+	cleanupWorkersMu sync.Mutex
+	cleanupShutdown  bool
+	cleanupCtx       context.Context
+	cleanupCancel    context.CancelFunc
+	cleanupTiming    *playCleanupTiming
 	recoveryAttempts sync.Map // stream key -> last automatic restart attempt
 }
 
@@ -118,6 +125,9 @@ func (g *GB28181API) login(req *sip.Request, deviceID string) {
 		d.LastKeepaliveAt = time.Now()
 		d.Address = address
 		d.Transport = transport
+		if transport == "UDP" || transport == "TCP" {
+			d.RegisteredTransport = transport
+		}
 	})
 	if err != nil {
 		slog.Error("failed to atomically save device registration in DB", "device_id", deviceID, "error", err)
@@ -132,12 +142,17 @@ func (g *GB28181API) logout(deviceID string) {
 	wasOnline := false
 
 	if dev, ok := g.store.Load(deviceID); ok {
+		dev.playMutex.Lock()
+		defer dev.playMutex.Unlock()
 		wasOnline = dev.IsOnline
-		dev.Channels.Range(func(key, value any) bool {
-			ch := value.(*Channel)
-			streamKey := "play:" + deviceID + ":" + ch.ChannelID
-			if stream, loaded := g.streams.deleteStream(streamKey); loaded {
-				g.stopPlay(stream)
+		g.streams.streams.Range(func(key, value any) bool {
+			stream := value.(*Streams)
+			if stream.DeviceID == deviceID {
+				// Close the receiver and mark the dialog before releasing the device
+				// lock, but do not wait for the outgoing SIP transaction.
+				if err := g.stopPlayWithWait(key.(string), stream, false); err != nil {
+					slog.Warn("[GB28181][STOP] logout cleanup incomplete", "device_id", deviceID, "channel_id", stream.ChannelID, "error", err)
+				}
 			}
 			return true
 		})
@@ -228,6 +243,7 @@ func (g *GB28181API) handlerMessage(req *sip.Request, tx sip.ServerTransaction) 
 
 	var msg struct {
 		CmdType string `xml:"CmdType"`
+		Status  string `xml:"Status"`
 	}
 	if err := xmlUnmarshal(body, &msg); err != nil {
 		slog.Error("[SIP] MESSAGE xml decode error", "device_id", deviceID, "error", err, "body", string(body))
@@ -244,7 +260,11 @@ func (g *GB28181API) handlerMessage(req *sip.Request, tx sip.ServerTransaction) 
 	case "RecordInfo":
 		g.handleRecordInfoResponse(deviceID, body)
 	case "Keepalive":
-		g.handleKeepaliveFromRequest(deviceID, source, "OK", req.Transport())
+		status := strings.ToUpper(strings.TrimSpace(msg.Status))
+		if status == "" {
+			status = "OK"
+		}
+		g.handleKeepaliveFromRequest(deviceID, source, status, req.Transport())
 	case "Alarm":
 		if g.svr != nil && g.svr.alarm != nil {
 			g.svr.alarm.HandleAlarm(deviceID, body)

@@ -808,28 +808,28 @@ func (h *Handler) Routes() http.Handler {
 		r.Route("/api/gb28181", func(r chi.Router) {
 			r.Get("/devices", h.handleGB28181ListDevices)
 			r.With(middleware.RequireOperatePermission()).Delete("/devices/{deviceID}", h.handleGB28181DeleteDevice)
-			r.Post("/play", h.handleGB28181Play)
-			r.Post("/stop", h.handleGB28181StopPlay)
+			r.With(middleware.RequireOperatePermission()).Post("/play", h.handleGB28181Play)
+			r.With(middleware.RequireOperatePermission()).Post("/stop", h.handleGB28181StopPlay)
 			r.Post("/record_info", h.handleGB28181RecordInfo)
-			r.Post("/playback", h.handleGB28181Playback)
-			r.Post("/playback/speed", h.handleGB28181PlaySpeed)
-			r.Post("/playback/seek", h.handleGB28181PlaySeek)
-			r.Post("/playback/pause", h.handleGB28181PlayPause)
-			r.Post("/playback/resume", h.handleGB28181PlayResume)
+			r.With(middleware.RequireOperatePermission()).Post("/playback", h.handleGB28181Playback)
+			r.With(middleware.RequireOperatePermission()).Post("/playback/speed", h.handleGB28181PlaySpeed)
+			r.With(middleware.RequireOperatePermission()).Post("/playback/seek", h.handleGB28181PlaySeek)
+			r.With(middleware.RequireOperatePermission()).Post("/playback/pause", h.handleGB28181PlayPause)
+			r.With(middleware.RequireOperatePermission()).Post("/playback/resume", h.handleGB28181PlayResume)
 			r.Get("/platforms", h.handleGB28181ListPlatforms)
-			r.Post("/platforms", h.handleGB28181AddPlatform)
-			r.Delete("/platforms", h.handleGB28181DeletePlatform)
-			r.Post("/broadcast/start", h.handleGB28181StartBroadcast)
-			r.Post("/broadcast/stop", h.handleGB28181StopBroadcast)
-			r.Get("/talk/ws", h.handleGB28181TalkWS)
-			r.Post("/talk/start", h.handleGB28181StartTalkWhip)
-			r.Post("/talk/stop", h.handleGB28181StopTalkWhip)
+			r.With(middleware.RequireOperatePermission()).Post("/platforms", h.handleGB28181AddPlatform)
+			r.With(middleware.RequireOperatePermission()).Delete("/platforms", h.handleGB28181DeletePlatform)
+			r.With(middleware.RequireOperatePermission()).Post("/broadcast/start", h.handleGB28181StartBroadcast)
+			r.With(middleware.RequireOperatePermission()).Post("/broadcast/stop", h.handleGB28181StopBroadcast)
+			r.With(middleware.RequireOperatePermission()).Get("/talk/ws", h.handleGB28181TalkWS)
+			r.With(middleware.RequireOperatePermission()).Post("/talk/start", h.handleGB28181StartTalkWhip)
+			r.With(middleware.RequireOperatePermission()).Post("/talk/stop", h.handleGB28181StopTalkWhip)
 			r.Get("/alarms", h.handleGB28181ListAlarms)
 			r.Get("/platform/events", h.handleGB28181ListPlatformEvents)
 			r.Get("/platform/status", h.handleGB28181GetPlatformStatus)
-			r.Post("/download/start", h.handleGB28181StartDownload)
-			r.Post("/download/batch", h.handleGB28181BatchDownload)
-			r.Post("/download/stop", h.handleGB28181StopDownload)
+			r.With(middleware.RequireOperatePermission()).Post("/download/start", h.handleGB28181StartDownload)
+			r.With(middleware.RequireOperatePermission()).Post("/download/batch", h.handleGB28181BatchDownload)
+			r.With(middleware.RequireOperatePermission()).Post("/download/stop", h.handleGB28181StopDownload)
 			r.Get("/downloads", h.handleGB28181ListDownloads)
 
 			// 国标目录: 行政区划 / 业务分组
@@ -854,28 +854,28 @@ func (h *Handler) Routes() http.Handler {
 			r.With(middleware.RequireOperatePermission()).Delete("/channels/group", h.handleGBChannelDetachGroup)
 			r.Route("/devices/{deviceID}/channels/{channelID}", func(r chi.Router) {
 				// PTZ控制
-				r.Post("/ptz", h.handleGB28181PTZControl)
-				r.Post("/ptz/position", h.handleGB28181PTZPositionControl)
+				r.With(middleware.RequireOperatePermission()).Post("/ptz", h.handleGB28181PTZControl)
+				r.With(middleware.RequireOperatePermission()).Post("/ptz/position", h.handleGB28181PTZPositionControl)
 				r.Get("/ptz/position", h.handleGB28181PTZQueryPosition)
 
 				// 预置位管理
-				r.Post("/preset/{presetID}", h.handleGB28181PresetSet)
-				r.Post("/preset/{presetID}/call", h.handleGB28181PresetCall)
-				r.Delete("/preset/{presetID}", h.handleGB28181PresetDelete)
+				r.With(middleware.RequireOperatePermission()).Post("/preset/{presetID}", h.handleGB28181PresetSet)
+				r.With(middleware.RequireOperatePermission()).Post("/preset/{presetID}/call", h.handleGB28181PresetCall)
+				r.With(middleware.RequireOperatePermission()).Delete("/preset/{presetID}", h.handleGB28181PresetDelete)
 
 				// 巡航控制
-				r.Post("/cruise/point", h.handleGB28181CruiseAddPoint)
-				r.Delete("/cruise/point", h.handleGB28181CruiseDeletePoint)
-				r.Post("/cruise/{cruiseID}/start", h.handleGB28181CruiseStart)
-				r.Post("/cruise/{cruiseID}/stop", h.handleGB28181CruiseStop)
+				r.With(middleware.RequireOperatePermission()).Post("/cruise/point", h.handleGB28181CruiseAddPoint)
+				r.With(middleware.RequireOperatePermission()).Delete("/cruise/point", h.handleGB28181CruiseDeletePoint)
+				r.With(middleware.RequireOperatePermission()).Post("/cruise/{cruiseID}/start", h.handleGB28181CruiseStart)
+				r.With(middleware.RequireOperatePermission()).Post("/cruise/{cruiseID}/stop", h.handleGB28181CruiseStop)
 
 				// 图像抓拍
-				r.Post("/snapshot", h.handleGB28181Snapshot)
+				r.With(middleware.RequireOperatePermission()).Post("/snapshot", h.handleGB28181Snapshot)
 
 				// 设备控制
-				r.Post("/reset", h.handleGB28181DeviceReset)
-				r.Post("/record", h.handleGB28181RecordControl)
-				r.Post("/home-position", h.handleGB28181HomePosition)
+				r.With(middleware.RequireOperatePermission()).Post("/reset", h.handleGB28181DeviceReset)
+				r.With(middleware.RequireOperatePermission()).Post("/record", h.handleGB28181RecordControl)
+				r.With(middleware.RequireOperatePermission()).Post("/home-position", h.handleGB28181HomePosition)
 
 				// 设备查询
 				r.Get("/info", h.handleGB28181DeviceInfoQuery)

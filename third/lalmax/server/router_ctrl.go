@@ -17,6 +17,7 @@ func (s *LalMaxServer) initCtrlRouter(router *gin.Engine, handlers ...gin.Handle
 	ctrl.POST("/kick_session", s.ctrlKickSessionHandler)
 	ctrl.POST("/start_rtp_pub", s.ctrlStartRtpPubHandler)
 	ctrl.POST("/stop_rtp_pub", s.ctrlStopRtpPubHandler)
+	ctrl.POST("/update_rtp_pub_ssrc", s.ctrlUpdateRtpPubSSRC)
 }
 
 func (s *LalMaxServer) ctrlStartRelayPullHandler(c *gin.Context) {
@@ -132,6 +133,22 @@ func (s *LalMaxServer) ctrlStartRtpPubHandler(c *gin.Context) {
 
 	resp := s.rtpPubMgr.Start(info)
 	c.JSON(http.StatusOK, resp)
+}
+
+func (s *LalMaxServer) ctrlUpdateRtpPubSSRC(c *gin.Context) {
+	var in struct {
+		SessionID string `json:"session_id"`
+		SSRC      uint32 `json:"expected_ssrc"`
+	}
+	var out base.ApiCtrlStopRelayPullResp
+	if err := c.ShouldBindJSON(&in); err != nil || in.SessionID == "" || in.SSRC == 0 {
+		out.ErrorCode, out.Desp = base.ErrorCodeParamMissing, base.DespParamMissing
+	} else if err := s.rtpPubMgr.UpdateExpectedSSRC(in.SessionID, in.SSRC); err != nil {
+		out.ErrorCode, out.Desp = base.ErrorCodeSessionNotFound, err.Error()
+	} else {
+		out.ErrorCode, out.Desp = base.ErrorCodeSucc, base.DespSucc
+	}
+	c.JSON(http.StatusOK, out)
 }
 
 func (s *LalMaxServer) ctrlStopRtpPubHandler(c *gin.Context) {

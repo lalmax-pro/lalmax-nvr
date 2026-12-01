@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { gb28181CleanupLabel, gb28181ControlError, gb28181StopFeedback } from '$lib/api/gb28181';
   import { onMount, onDestroy } from 'svelte';
   import { listGB28181Devices, playGB28181Stream, stopGB28181Stream, deleteGB28181Device, apiRequest } from '$lib/api';
   import type { GB28181Device } from '$lib/api';
@@ -137,7 +138,8 @@
       // Reload devices to update playing status
       await loadDevices();
     } catch (e) {
-      showToast(e instanceof Error ? e.message : 'Failed to start stream', 'error');
+      showToast(gb28181ControlError(e), 'error');
+      await loadDevices();
     }
   }
 
@@ -150,7 +152,9 @@
       // Reload devices to update playing status
       await loadDevices();
     } catch (e) {
-      showToast(e instanceof Error ? e.message : 'Failed to stop stream', 'error');
+      const { message, type } = gb28181StopFeedback(e);
+      showToast(message, type);
+      await loadDevices();
     }
   }
 
@@ -198,6 +202,12 @@
   onMount(() => {
     loadDevices();
     connectWebSocket();
+    const timer = window.setInterval(() => {
+      if (devices.some(device => device.channels.some(channel => gb28181CleanupLabel(channel.stop_state)))) {
+        void loadDevices();
+      }
+    }, 5000);
+    return () => window.clearInterval(timer);
   });
 
   onDestroy(() => {
@@ -362,12 +372,15 @@
                 <div class="grid gap-2">
                   {#each device.channels as channel}
                     {@const streamKey = `${device.device_id}:${channel.channel_id}`}
+                    {@const cleanupLabel = gb28181CleanupLabel(channel.stop_state)}
                     <div class="p-3 bg-white dark:bg-gray-800 rounded-lg border th-border">
                       <div class="flex items-center justify-between gap-2">
                       <div class="flex items-center gap-2">
                         <Video class="w-4 h-4 th-text-tertiary" />
                         <span class="text-sm th-text-primary">{channel.channel_id}</span>
-                        {#if channel.is_playing}
+                        {#if cleanupLabel}
+                          <span class="px-1.5 py-0.5 text-xs bg-amber-100 text-amber-800 rounded">{cleanupLabel}</span>
+                        {:else if channel.is_playing}
                           <span class="px-1.5 py-0.5 text-xs bg-green-100 text-green-800 rounded">播放中</span>
                         {/if}
                       </div>
@@ -388,11 +401,14 @@
                             <Square class="w-3 h-3" />
                             停止
                           </button>
+                        {:else if channel.stop_state === 'cleanup_failed' && channel.cleanup_pending}
+                          <button type="button" class="btn btn-sm btn-secondary"
+                            onclick={() => handleStop(device, channel.channel_id)}>重试清理</button>
                         {:else}
                           <button
                             onclick={() => handlePlay(device, channel.channel_id)}
                             class="btn btn-sm btn-primary flex items-center gap-1"
-                            disabled={!device.is_online}
+                            disabled={Boolean(cleanupLabel) || !device.is_online}
                           >
                             <Play class="w-3 h-3" />
                             播放
