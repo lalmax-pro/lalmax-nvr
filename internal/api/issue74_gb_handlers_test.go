@@ -2458,6 +2458,63 @@ func TestIssue74GB28181ConfigFailurePreservesArchiveAndStopsOwnedEnsure(t *testi
 	t.Fatal("expected channel missing from the directory")
 }
 
+type gb74PlayBindingHook struct {
+	storage.APIRepository
+	beforeLookup func(context.Context, string) error
+}
+
+func (r *gb74PlayBindingHook) GetStreamBinding(ctx context.Context, streamID string) (*storage.StreamBinding, error) {
+	if err := r.beforeLookup(ctx, streamID); err != nil {
+		return nil, err
+	}
+	return r.APIRepository.GetStreamBinding(ctx, streamID)
+}
+
+func TestGB28181PlayRejectsImplicitAliasChangedDuringInvite(t *testing.T) {
+	f := gb74NewFixture(t, gb74NewMediaEngine())
+	const device = "32010000001327000723"
+	const channel = "32010000001327000724"
+	const alias = "gb-camera-old-alias"
+	const replacement = "gb-camera-new-alias"
+	f.seed(device, gb74Channel(channel, "Rebound GB28181 camera"))
+	ctx := context.Background()
+	id := gb28181.StreamID(device, channel)
+	if err := f.db.UpsertCamera(ctx, id, "Rebound GB28181 camera", "gb28181", "h264", "rtsp://127.0.0.1/live/test", "", "", true, "", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.db.SetCameraStream(ctx, id, alias); err != nil {
+		t.Fatal(err)
+	}
+
+	h := f.handler()
+	h.db = &gb74PlayBindingHook{
+		APIRepository: f.db,
+		beforeLookup: func(ctx context.Context, streamID string) error {
+			// Change the binding after the dialog starts, just before its
+			// camera preparation checks whether the selected alias still exists.
+			if streamID == alias && f.srv.IsStreamPlaying(alias) {
+				return f.db.SetCameraStream(ctx, id, replacement)
+			}
+			return nil
+		},
+	}
+	body := fmt.Sprintf(`{"device_id":%q,"channel_id":%q}`, device, channel)
+	gb74Status(t, gb74Call(h.handleGB28181Play, http.MethodPost, "/play", body, nil), http.StatusConflict)
+
+	if binding, err := f.db.GetStreamBinding(ctx, replacement); err != nil || binding == nil || binding.CameraID != id {
+		t.Fatalf("replacement binding was not preserved: %v, err=%v", binding, err)
+	}
+	if binding, err := f.db.GetStreamBinding(ctx, alias); err != nil || binding != nil {
+		t.Fatalf("obsolete alias was rebound: %v, err=%v", binding, err)
+	}
+	if row, err := f.db.GetCamera(ctx, alias); err != nil || row != nil {
+		t.Fatalf("unexpected camera under the obsolete alias: %v, err=%v", row, err)
+	}
+	if f.srv.IsStreamPlaying(alias) {
+		t.Fatal("conflicting play left the obsolete alias dialog running")
+	}
+}
+
 // Delays only the first request's camera write, without blocking the database.
 type gb74PlayWriteGate struct {
 	storage.CameraManagerRepository
@@ -2590,7 +2647,7 @@ func TestIssue74GB28181StopDoesNotWaitForArchiveRestore(t *testing.T) {
 	}
 	gb74Status(t, gb74Call(h.handleGB28181StopPlay, "POST", "/stop", body, nil), http.StatusOK)
 	if err := prepare(ctx, func(syncCtx context.Context) error {
-		return h.ensureGB28181Camera(syncCtx, device, device, id)
+		return h.ensureGB28181Camera(syncCtx, device, device, id, false)
 	}); !errors.Is(err, gb28181.ErrPlaySessionEnded) {
 		t.Fatalf("expected the ended dialog to reject setup, got %v", err)
 	}

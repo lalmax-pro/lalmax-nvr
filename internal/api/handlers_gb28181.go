@@ -18,7 +18,10 @@ import (
 	"github.com/lalmax-pro/lalmax-nvr/internal/storage"
 )
 
-var errGB28181StreamBindingConflict = errors.New("stream already bound to another camera")
+var (
+	errGB28181StreamBindingConflict = errors.New("stream already bound to another camera")
+	errGB28181StreamBindingChanged  = errors.New("camera stream binding changed during play")
+)
 
 // handleGB28181DeleteDevice removes only an offline SIP device and its
 // discovered channels, never camera records, recordings or stream history.
@@ -99,15 +102,10 @@ func (h *Handler) handleGB28181Play(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	channelCameraID := gb28181.StreamID(req.DeviceID, req.ChannelID)
-	streamID := req.StreamID
-	if streamID == "" {
-		streamID = channelCameraID
-	}
 	if _, ok := h.gb28181Server.GetDeviceStore().GetChannel(req.DeviceID, req.ChannelID); !ok {
 		writeError(w, http.StatusNotFound, "GB28181 channel not found")
 		return
 	}
-	log := slog.With("device_id", req.DeviceID, "channel_id", req.ChannelID, "stream_id", streamID)
 	if h.camMgr == nil {
 		writeError(w, http.StatusServiceUnavailable, "camera manager unavailable")
 		return
@@ -115,6 +113,11 @@ func (h *Handler) handleGB28181Play(w http.ResponseWriter, r *http.Request) {
 	// Validate the camera ID without mutating an archived camera before INVITE.
 	if h.db == nil {
 		writeError(w, http.StatusServiceUnavailable, "database unavailable")
+		return
+	}
+	streamID, err := h.resolveGB28181PlayStream(r.Context(), channelCameraID, req.StreamID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "GB28181 camera registration failed")
 		return
 	}
 	if _, _, err := h.gb28181CameraForStream(r.Context(), channelCameraID, streamID); err != nil {
@@ -125,6 +128,7 @@ func (h *Handler) handleGB28181Play(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "GB28181 camera registration failed")
 		return
 	}
+	log := slog.With("device_id", req.DeviceID, "channel_id", req.ChannelID, "stream_id", streamID)
 
 	playInput := &gb28181.PlayInput{
 		DeviceID:   req.DeviceID,
@@ -146,10 +150,11 @@ func (h *Handler) handleGB28181Play(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	requireChannelBinding := req.StreamID == "" && streamID != channelCameraID
 	if err := prepareCamera(r.Context(), func(ctx context.Context) error {
-		return h.ensureGB28181Camera(ctx, req.DeviceID, req.ChannelID, streamID)
+		return h.ensureGB28181Camera(ctx, req.DeviceID, req.ChannelID, streamID, requireChannelBinding)
 	}); err != nil {
-		if errors.Is(err, gb28181.ErrPlaySessionEnded) || errors.Is(err, errGB28181StreamBindingConflict) {
+		if errors.Is(err, gb28181.ErrPlaySessionEnded) || errors.Is(err, errGB28181StreamBindingConflict) || errors.Is(err, errGB28181StreamBindingChanged) {
 			writeError(w, http.StatusConflict, err.Error())
 			return
 		}
@@ -203,6 +208,28 @@ func gbMediaReady(info *media.StreamInfo) bool {
 	return info.InFPS > 0 || (!info.LastFrameTime.IsZero() && age >= 0 && age <= 15*time.Second)
 }
 
+func (h *Handler) resolveGB28181PlayStream(ctx context.Context, channelCameraID, requestedStreamID string) (string, error) {
+	if requestedStreamID != "" {
+		return requestedStreamID, nil
+	}
+	binding, err := h.db.GetBindingByCameraID(ctx, channelCameraID)
+	if err != nil {
+		return "", err
+	}
+	if binding == nil || binding.StreamID == "" || binding.StreamID == channelCameraID {
+		return channelCameraID, nil
+	}
+	// Older databases may still have bindings for permanently deleted cameras.
+	camera, err := h.db.GetCamera(ctx, channelCameraID)
+	if err != nil {
+		return "", err
+	}
+	if camera != nil && camera.Protocol == "gb28181" {
+		return binding.StreamID, nil
+	}
+	return channelCameraID, nil
+}
+
 func (h *Handler) gb28181CameraForStream(ctx context.Context, channelCameraID, streamID string) (*storage.CameraRow, bool, error) {
 	binding, err := h.db.GetStreamBinding(ctx, streamID)
 	if err != nil {
@@ -231,10 +258,14 @@ func (h *Handler) gb28181CameraForStream(ctx context.Context, channelCameraID, s
 	return camera, false, nil
 }
 
-func (h *Handler) ensureGB28181Camera(ctx context.Context, deviceID, channelID, streamID string) error {
-	existing, bound, err := h.gb28181CameraForStream(ctx, gb28181.StreamID(deviceID, channelID), streamID)
+func (h *Handler) ensureGB28181Camera(ctx context.Context, deviceID, channelID, streamID string, requireChannelBinding bool) error {
+	channelCameraID := gb28181.StreamID(deviceID, channelID)
+	existing, bound, err := h.gb28181CameraForStream(ctx, channelCameraID, streamID)
 	if err != nil {
 		return err
+	}
+	if requireChannelBinding && (!bound || existing.ID != channelCameraID) {
+		return errGB28181StreamBindingChanged
 	}
 
 	// Resolve channel name using both device ID and channel ID.

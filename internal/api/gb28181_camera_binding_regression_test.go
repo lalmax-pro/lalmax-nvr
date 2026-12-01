@@ -70,6 +70,36 @@ func TestGB28181PlayReclaimsLegacyCameraBinding(t *testing.T) {
 	require.True(t, f.srv.IsStreamPlaying(id))
 }
 
+func TestGB28181PlayWithoutStreamIDIgnoresOrphanAlias(t *testing.T) {
+	f := gb74NewFixture(t, gb74NewMediaEngine())
+	const device = "32010000001327000722"
+	const alias = "deleted-gb-camera"
+	f.seed(device, gb74Channel(device, "Deleted GB28181 camera"))
+	h := f.handler()
+	ctx := context.Background()
+	id := gb28181.StreamID(device, device)
+	body := fmt.Sprintf(`{"device_id":%q,"channel_id":%q}`, device, device)
+
+	require.NoError(t, f.db.UpsertCamera(ctx, id, "Deleted GB28181 camera", "gb28181", "h264",
+		"rtsp://127.0.0.1/live/deleted", "", "", true, "", "", ""))
+	require.NoError(t, f.db.SetCameraStream(ctx, id, alias))
+	// Simulate a legacy camera deletion that left its alias in SQLite.
+	_, err := f.db.DB().ExecContext(ctx, "DELETE FROM cameras WHERE id = ?", id)
+	require.NoError(t, err)
+
+	res := gb74Call(h.handleGB28181Play, http.MethodPost, "/play", body, nil)
+	gb74Status(t, res, http.StatusOK)
+	require.Equal(t, id, gb74JSON(t, res)["stream_id"])
+	binding, err := f.db.GetStreamBinding(ctx, id)
+	require.NoError(t, err)
+	require.NotNil(t, binding)
+	require.Equal(t, id, binding.CameraID)
+	orphan, err := f.db.GetStreamBinding(ctx, alias)
+	require.NoError(t, err)
+	require.Nil(t, orphan)
+	require.True(t, f.srv.IsStreamPlaying(id))
+}
+
 func TestGB28181EnsurePreservesAliasBinding(t *testing.T) {
 	f := gb74NewFixture(t, gb74NewMediaEngine())
 	const device = "32010000001327000716"
@@ -105,6 +135,44 @@ func TestGB28181EnsurePreservesAliasBinding(t *testing.T) {
 	require.NotNil(t, runtime)
 	require.Equal(t, alias, runtime.StreamID)
 	require.True(t, f.srv.IsStreamPlaying(alias))
+}
+
+func TestGB28181PlayWithoutStreamIDPreservesAliasBinding(t *testing.T) {
+	f := gb74NewFixture(t, gb74NewMediaEngine())
+	const device = "32010000001327000720"
+	const channel = "32010000001327000721"
+	const alias = "device-page-gb-camera"
+	f.seed(device, gb74Channel(channel, "GB28181 device page camera"))
+	h := f.handler()
+	ctx := context.Background()
+	id := gb28181.StreamID(device, channel)
+	body := fmt.Sprintf(`{"device_id":%q,"channel_id":%q}`, device, channel)
+
+	initial := gb74Call(h.handleGB28181Play, http.MethodPost, "/play", body, nil)
+	gb74Status(t, initial, http.StatusOK)
+	require.Equal(t, id, gb74JSON(t, initial)["stream_id"])
+	gb74Status(t, gb74Call(h.handleGB28181StopPlay, http.MethodPost, "/stop", body, nil), http.StatusOK)
+	f.engine.streamInfo = &media.StreamInfo{StreamID: alias}
+	bind := fmt.Sprintf(`{"camera_id":%q}`, id)
+	gb74Status(t, gb74Call(h.handleBindCamera, http.MethodPost, "/bind-camera", bind, map[string]string{"stream_id": alias}), http.StatusOK)
+
+	for _, action := range []string{"start", "restart"} {
+		if action == "restart" {
+			gb74Status(t, gb74Call(h.handleGB28181StopPlay, http.MethodPost, "/stop", body, nil), http.StatusOK)
+		}
+		res := gb74Call(h.handleGB28181Play, http.MethodPost, "/play", body, nil)
+		gb74Status(t, res, http.StatusOK)
+		require.Equal(t, alias, gb74JSON(t, res)["stream_id"], action)
+
+		binding, err := f.db.GetStreamBinding(ctx, alias)
+		require.NoError(t, err)
+		require.NotNil(t, binding, action)
+		require.Equal(t, id, binding.CameraID, action)
+		canonicalBinding, err := f.db.GetStreamBinding(ctx, id)
+		require.NoError(t, err)
+		require.Nil(t, canonicalBinding, action)
+		require.True(t, f.srv.IsStreamPlaying(alias), action)
+	}
 }
 
 func TestGB28181PlayRejectsBindingOwnedByAnotherCamera(t *testing.T) {
