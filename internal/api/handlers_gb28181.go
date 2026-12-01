@@ -18,10 +18,7 @@ import (
 	"github.com/lalmax-pro/lalmax-nvr/internal/storage"
 )
 
-var (
-	errGB28181StreamBindingConflict = errors.New("stream already bound to another camera")
-	errGB28181StreamBindingChanged  = errors.New("camera stream binding changed during play")
-)
+var errGB28181StreamBindingConflict = errors.New("stream already bound to another camera")
 
 // handleGB28181DeleteDevice removes only an offline SIP device and its
 // discovered channels, never camera records, recordings or stream history.
@@ -154,7 +151,7 @@ func (h *Handler) handleGB28181Play(w http.ResponseWriter, r *http.Request) {
 	if err := prepareCamera(r.Context(), func(ctx context.Context) error {
 		return h.ensureGB28181Camera(ctx, req.DeviceID, req.ChannelID, streamID, requireChannelBinding)
 	}); err != nil {
-		if errors.Is(err, gb28181.ErrPlaySessionEnded) || errors.Is(err, errGB28181StreamBindingConflict) || errors.Is(err, errGB28181StreamBindingChanged) {
+		if errors.Is(err, gb28181.ErrPlaySessionEnded) || errors.Is(err, errGB28181StreamBindingConflict) || errors.Is(err, storage.ErrCameraStreamBindingChanged) {
 			writeError(w, http.StatusConflict, err.Error())
 			return
 		}
@@ -265,7 +262,7 @@ func (h *Handler) ensureGB28181Camera(ctx context.Context, deviceID, channelID, 
 		return err
 	}
 	if requireChannelBinding && (!bound || existing.ID != channelCameraID) {
-		return errGB28181StreamBindingChanged
+		return storage.ErrCameraStreamBindingChanged
 	}
 
 	// Resolve channel name using both device ID and channel ID.
@@ -291,7 +288,7 @@ func (h *Handler) ensureGB28181Camera(ctx context.Context, deviceID, channelID, 
 			}
 		}
 		if !bound {
-			if err := h.db.SetCameraStream(ctx, existing.ID, streamID); err != nil {
+			if err := h.db.SetCameraStreamIfUnbound(ctx, existing.ID, streamID); err != nil {
 				return err
 			}
 		}

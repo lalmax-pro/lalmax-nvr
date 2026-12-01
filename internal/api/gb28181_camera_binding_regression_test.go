@@ -175,6 +175,52 @@ func TestGB28181PlayWithoutStreamIDPreservesAliasBinding(t *testing.T) {
 	}
 }
 
+func TestGB28181PlayRejectsDefaultStreamReboundDuringInvite(t *testing.T) {
+	f := gb74NewFixture(t, gb74NewMediaEngine())
+	const device = "32010000001327000725"
+	const channel = "32010000001327000726"
+	const alias = "newly-bound-gb-camera"
+	f.seed(device, gb74Channel(channel, "Rebound GB28181 camera"))
+	ctx := context.Background()
+	id := gb28181.StreamID(device, channel)
+	require.NoError(t, f.db.UpsertCamera(ctx, id, "Rebound GB28181 camera", "gb28181", "h264",
+		"rtsp://127.0.0.1/live/rebound", "", "", true, "", "", ""))
+	require.NoError(t, f.db.SetCameraStream(ctx, id, id))
+
+	h := f.handler()
+	rebound := false
+	h.db = &gb74PlayBindingHook{
+		APIRepository: f.db,
+		beforeLookup: func(ctx context.Context, streamID string) error {
+			// Rebind after the default stream's dialog starts and before
+			// Play finishes preparing its camera binding.
+			if streamID == id && !rebound && f.srv.IsStreamPlaying(id) {
+				rebound = true
+				return f.db.SetCameraStream(ctx, id, alias)
+			}
+			return nil
+		},
+	}
+	body := fmt.Sprintf(`{"device_id":%q,"channel_id":%q}`, device, channel)
+	res := gb74Call(h.handleGB28181Play, http.MethodPost, "/play", body, nil)
+	require.True(t, rebound, "the binding change must occur during play")
+	gb74Status(t, res, http.StatusConflict)
+
+	binding, err := f.db.GetStreamBinding(ctx, alias)
+	require.NoError(t, err)
+	require.NotNil(t, binding)
+	require.Equal(t, id, binding.CameraID)
+	defaultBinding, err := f.db.GetStreamBinding(ctx, id)
+	require.NoError(t, err)
+	require.Nil(t, defaultBinding)
+	require.False(t, f.srv.IsStreamPlaying(id))
+	f.engine.mu.Lock()
+	rtpStarts, rtpStops := f.engine.rtpCalls, f.engine.rtpStopCalls
+	f.engine.mu.Unlock()
+	require.Equal(t, 1, rtpStarts)
+	require.Equal(t, 1, rtpStops)
+}
+
 func TestGB28181PlayRejectsBindingOwnedByAnotherCamera(t *testing.T) {
 	f := gb74NewFixture(t, gb74NewMediaEngine())
 	const device = "32010000001327000718"

@@ -40,8 +40,7 @@ func (d *DB) CreateGB28181Camera(ctx context.Context, id, name, url string) (*co
 
 	// Clear legacy orphan bindings before creating the camera, including aliases
 	// that would otherwise become associated with it once its ID is reused.
-	if _, err = tx.ExecContext(ctx, `DELETE FROM stream_bindings WHERE (stream_id = ? OR camera_id = ?)
-		AND NOT EXISTS (SELECT 1 FROM cameras WHERE cameras.id = stream_bindings.camera_id)`, id, id); err != nil {
+	if err := deleteOrphanStreamBindings(ctx, tx, id, id); err != nil {
 		return nil, err
 	}
 	if _, err = tx.ExecContext(ctx, `INSERT INTO cameras (id, name, protocol, encoding, url, enabled, extras_json)

@@ -64,6 +64,63 @@ func TestCreateGB28181CameraReclaimsLegacyOrphanedBinding(t *testing.T) {
 	require.Equal(t, id, binding.CameraID)
 }
 
+func TestSetCameraStreamIfUnboundPreservesReboundStream(t *testing.T) {
+	ctx := context.Background()
+	db := newTestDB(t)
+	const id = "device:channel"
+	const alias = "rebound-stream"
+	const url = "rtsp://127.0.0.1:5544/live/device:channel"
+	require.NoError(t, db.UpsertCamera(ctx, id, "camera", "gb28181", "h264", url, "", "", true, "", "", ""))
+
+	assertBinding := func(streamID string) {
+		t.Helper()
+		binding, err := db.GetStreamBinding(ctx, streamID)
+		require.NoError(t, err)
+		require.NotNil(t, binding)
+		require.Equal(t, id, binding.CameraID)
+		configs, err := db.ListCameraConfigs(ctx)
+		require.NoError(t, err)
+		require.Len(t, configs, 1)
+		require.Equal(t, id, configs[0].ID)
+		require.Equal(t, streamID, configs[0].StreamID)
+	}
+
+	require.NoError(t, db.SetCameraStreamIfUnbound(ctx, id, id))
+	assertBinding(id)
+	require.NoError(t, db.SetCameraStream(ctx, id, alias))
+	require.ErrorIs(t, db.SetCameraStreamIfUnbound(ctx, id, id), ErrCameraStreamBindingChanged)
+	assertBinding(alias)
+	defaultBinding, err := db.GetStreamBinding(ctx, id)
+	require.NoError(t, err)
+	require.Nil(t, defaultBinding)
+}
+
+func TestSetCameraStreamIfUnboundPreservesOtherOwner(t *testing.T) {
+	ctx := context.Background()
+	db := newTestDB(t)
+	const owner = "a-owner"
+	const candidate = "b-candidate"
+	const streamID = "shared-stream"
+	const url = "rtsp://127.0.0.1:5544/live/shared-stream"
+	for _, id := range []string{owner, candidate} {
+		require.NoError(t, db.UpsertCamera(ctx, id, id, "gb28181", "h264", url, "", "", true, "", "", ""))
+	}
+	require.NoError(t, db.SetCameraStream(ctx, owner, streamID))
+
+	require.Error(t, db.SetCameraStreamIfUnbound(ctx, candidate, streamID))
+	binding, err := db.GetStreamBinding(ctx, streamID)
+	require.NoError(t, err)
+	require.NotNil(t, binding)
+	require.Equal(t, owner, binding.CameraID)
+	configs, err := db.ListCameraConfigs(ctx)
+	require.NoError(t, err)
+	require.Len(t, configs, 2)
+	require.Equal(t, owner, configs[0].ID)
+	require.Equal(t, streamID, configs[0].StreamID)
+	require.Equal(t, candidate, configs[1].ID)
+	require.Empty(t, configs[1].StreamID)
+}
+
 func TestDeleteCameraRemovesOnlyOwnStreamBindings(t *testing.T) {
 	ctx := context.Background()
 	db := newTestDB(t)

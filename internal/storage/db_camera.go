@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -271,6 +272,9 @@ func (d *DB) DeleteCamera(ctx context.Context, cameraID string) error {
 	}
 	defer tx.Rollback()
 
+	if err := lockCameraForStreamBinding(ctx, tx, cameraID); err != nil {
+		return err
+	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM stream_bindings WHERE camera_id = ?`, cameraID); err != nil {
 		return err
 	}
@@ -299,17 +303,49 @@ func (d *DB) UpdateCameraMetadata(ctx context.Context, id, description, location
 // The camera's extras carry the authoritative stream_id; stream_bindings is kept
 // in sync as the stream -> camera index (a camera has at most one binding).
 func (d *DB) SetCameraStream(ctx context.Context, cameraID, streamID string) error {
+	return d.setCameraStream(ctx, cameraID, streamID, false)
+}
+
+// ErrCameraStreamBindingChanged means a conditional bind found an existing binding.
+var ErrCameraStreamBindingChanged = errors.New("camera stream binding changed")
+
+// SetCameraStreamIfUnbound binds the camera only if both it and the stream
+// are still unbound. The binding and the camera extras are committed together.
+func (d *DB) SetCameraStreamIfUnbound(ctx context.Context, cameraID, streamID string) error {
+	return d.setCameraStream(ctx, cameraID, streamID, true)
+}
+
+func (d *DB) setCameraStream(ctx context.Context, cameraID, streamID string, onlyIfUnbound bool) error {
 	tx, err := d.beginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
 
-	if _, err := tx.ExecContext(ctx, `DELETE FROM stream_bindings WHERE camera_id = ?;`, cameraID); err != nil {
+	if err := lockCameraForStreamBinding(ctx, tx, cameraID); err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO stream_bindings (stream_id, camera_id) VALUES (?, ?)
-		ON CONFLICT(stream_id) DO UPDATE SET camera_id=excluded.camera_id;`, streamID, cameraID); err != nil {
+	insert := `INSERT INTO stream_bindings (stream_id, camera_id) VALUES (?, ?)`
+	if onlyIfUnbound {
+		if err := deleteOrphanStreamBindings(ctx, tx, streamID, cameraID); err != nil {
+			return err
+		}
+		var bound bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS (
+			SELECT 1 FROM stream_bindings WHERE camera_id = ? OR stream_id = ?
+		)`, cameraID, streamID).Scan(&bound); err != nil {
+			return err
+		}
+		if bound {
+			return ErrCameraStreamBindingChanged
+		}
+	} else {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM stream_bindings WHERE camera_id = ?`, cameraID); err != nil {
+			return err
+		}
+		insert += ` ON CONFLICT(stream_id) DO UPDATE SET camera_id=excluded.camera_id`
+	}
+	if _, err := tx.ExecContext(ctx, insert, streamID, cameraID); err != nil {
 		return err
 	}
 
@@ -332,6 +368,23 @@ func (d *DB) SetCameraStream(ctx context.Context, cameraID, streamID string) err
 		return err
 	}
 	return tx.Commit()
+}
+
+// Lock the camera before touching its bindings, for both replacement and
+// conditional writes. SQLite obtains its transaction write lock on UPDATE.
+func lockCameraForStreamBinding(ctx context.Context, tx *dialectTx, cameraID string) error {
+	if tx.db.driver == DriverSQLite {
+		_, err := tx.ExecContext(ctx, `UPDATE cameras SET extras_json = extras_json WHERE id = ?`, cameraID)
+		return err
+	}
+	var id string
+	return tx.QueryRowContext(ctx, `SELECT id FROM cameras WHERE id = ? FOR UPDATE`, cameraID).Scan(&id)
+}
+
+func deleteOrphanStreamBindings(ctx context.Context, tx *dialectTx, streamID, cameraID string) error {
+	_, err := tx.ExecContext(ctx, `DELETE FROM stream_bindings WHERE (stream_id = ? OR camera_id = ?)
+		AND NOT EXISTS (SELECT 1 FROM cameras WHERE cameras.id = stream_bindings.camera_id)`, streamID, cameraID)
+	return err
 }
 
 // StreamBinding represents a binding between a stream and a camera.
