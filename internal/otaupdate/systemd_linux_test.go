@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"net/http"
 	"os"
@@ -164,6 +165,8 @@ func TestLinuxObservationRechecksAfterRecordingVerification(t *testing.T) {
 		wantError string
 	}{
 		{name: "healthy"},
+		{name: "legacy-without-start-time"},
+		{name: "invalid-recording-start", wantError: "the verified recording has an inconsistent start time"},
 		{name: "storage-lost", wantError: "did not pass readiness, storage and media checks"},
 		{name: "unit-exited", wantError: "exited or restarted"},
 	} {
@@ -172,6 +175,23 @@ func TestLinuxObservationRechecksAfterRecordingVerification(t *testing.T) {
 			const sourceInvocation = "22222222222222222222222222222222"
 			pid := os.Getpid()
 			startedAt := time.Now().UTC().Add(-2 * time.Second)
+			recordingStart := startedAt.Add(250 * time.Millisecond)
+			switch tc.name {
+			case "legacy-without-start-time":
+				recordingStart = time.Time{}
+			case "invalid-recording-start":
+				recordingStart = startedAt.Add(-250 * time.Millisecond)
+			}
+			logFile, err := os.Create(filepath.Join(dir, tc.name+".log"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			previousLogger := slog.Default()
+			slog.SetDefault(slog.New(slog.NewTextHandler(logFile, nil)))
+			t.Cleanup(func() {
+				slog.SetDefault(previousLogger)
+				_ = logFile.Close()
+			})
 			cfg := LinuxConfig{
 				Unit: "nvr.service", AppUser: "nvr", ProbeSocket: filepath.Join(dir, tc.name+".sock"),
 				Config: "/fixture/config.yaml", DataDir: "/fixture/data", appUID: uint32(os.Geteuid()),
@@ -202,7 +222,7 @@ func TestLinuxObservationRechecksAfterRecordingVerification(t *testing.T) {
 				case "/v1/verify-recordings":
 					recordingsVerified.Store(true)
 					_ = json.NewEncoder(w).Encode(otaprobe.VerifyResult{Recordings: []otaprobe.Recording{
-						{StreamID: "camera", RecordingID: "new", EndedAt: startedAt.Add(time.Second)},
+						{StreamID: "camera", RecordingID: "new", StartedAt: recordingStart, EndedAt: startedAt.Add(time.Second)},
 					}})
 				default:
 					http.NotFound(w, r)
@@ -240,6 +260,24 @@ func TestLinuxObservationRechecksAfterRecordingVerification(t *testing.T) {
 				}
 			} else if err == nil || !strings.Contains(err.Error(), tc.wantError) {
 				t.Fatalf("observation should report %q, got %v", tc.wantError, err)
+			}
+			body, err := os.ReadFile(logFile.Name())
+			if err != nil {
+				t.Fatal(err)
+			}
+			switch tc.name {
+			case "healthy":
+				if !strings.Contains(string(body), "recording_gap=1.25s") || !strings.Contains(string(body), "segment_gap=2s") {
+					t.Fatalf("expected distinct gap and finalization timings: %s", body)
+				}
+			case "legacy-without-start-time":
+				if strings.Contains(string(body), "recording_gap=") || !strings.Contains(string(body), "segment_gap=2s") {
+					t.Fatalf("expected only finalization timing from the legacy probe: %s", body)
+				}
+			case "invalid-recording-start":
+				if strings.Contains(string(body), "recording verified after update") {
+					t.Fatalf("incorrectly logged successful verification: %s", body)
+				}
 			}
 		})
 	}

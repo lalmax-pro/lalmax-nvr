@@ -132,7 +132,8 @@ func (a *App) verifyOTARecordings(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		result.Recordings = append(result.Recordings, otaprobe.Recording{
-			StreamID: source.StreamID, RecordingID: recording.ID, EndedAt: recording.EndedAt,
+			StreamID: source.StreamID, RecordingID: recording.ID,
+			StartedAt: recording.StartedAt, EndedAt: recording.EndedAt,
 			SegmentSeconds: int(a.ota.segmentDuration / time.Second),
 		})
 	}
@@ -217,32 +218,64 @@ func (o *otaRuntime) playable(ctx context.Context, recording model.Recording) bo
 	}
 	ctx, cancel := context.WithTimeout(ctx, 6*time.Second)
 	defer cancel()
-	args := []string{"-hide_banner", "-nostdin", "-v", "error", "-xerror", "-progress", "pipe:1",
+	args := []string{"-hide_banner", "-nostdin", "-v", "error", "-xerror",
 		"-protocol_whitelist", "file,pipe", "-threads", "1", "-f", "mov", "-i", file}
-	audio := recording.Format == model.FormatAAC || recording.Format == model.FormatG711 ||
+	audioOnly := recording.Format == model.FormatAAC || recording.Format == model.FormatG711 ||
 		recording.Format == model.FormatOpus
-	if audio {
-		args = append(args, "-map", "0:a:0", "-t", "0.25")
-	} else {
-		args = append(args, "-map", "0:v:0", "-frames:v", "1")
+	if !audioOnly {
+		// framecrc reports decoded packets separately for each selected
+		// stream on older FFmpeg releases as well. Allow a delayed audio
+		// track to produce samples within the bounded decode window.
+		args = append(args, "-map", "0:v:0", "-map", "0:a:0?", "-t", "6",
+			"-c:v", "wrapped_avframe", "-c:a", "pcm_s16le", "-f", "framecrc", "pipe:1")
+		output, err := exec.CommandContext(ctx, o.ffmpeg, args...).Output()
+		return err == nil && hasDecodedAV(output)
 	}
-	args = append(args, "-f", "null", "-")
+
+	args = append(args, "-progress", "pipe:1", "-map", "0:a:0", "-t", "0.25", "-f", "null", "-")
 	output, err := exec.CommandContext(ctx, o.ffmpeg, args...).Output()
 	if err != nil {
 		return false
 	}
-	field := "frame="
-	if audio {
-		field = "out_time_us="
-	}
 	for line := range strings.SplitSeq(string(output), "\n") {
-		if raw, ok := strings.CutPrefix(line, field); ok {
+		if raw, ok := strings.CutPrefix(line, "out_time_us="); ok {
 			if value, err := strconv.ParseInt(strings.TrimSpace(raw), 10, 64); err == nil && value > 0 {
 				return true
 			}
 		}
 	}
 	return false
+}
+
+func hasDecodedAV(output []byte) bool {
+	var videoMapped, audioMapped, videoDecoded, audioDecoded bool
+	for line := range strings.SplitSeq(string(output), "\n") {
+		switch line {
+		case "#media_type 0: video":
+			videoMapped = true
+		case "#media_type 1: audio":
+			audioMapped = true
+		}
+		if !strings.HasPrefix(line, "0,") && !strings.HasPrefix(line, "1,") {
+			continue
+		}
+		fields := strings.SplitN(line, ",", 6)
+		if len(fields) != 6 {
+			continue
+		}
+		// Packet rows contain the output stream index, timestamps,
+		// duration, payload size and CRC.
+		size, err := strconv.Atoi(strings.TrimSpace(fields[4]))
+		if err != nil || size <= 0 {
+			continue
+		}
+		if fields[0] == "0" {
+			videoDecoded = true
+		} else {
+			audioDecoded = true
+		}
+	}
+	return videoMapped && videoDecoded && (!audioMapped || audioDecoded)
 }
 
 func playableJPEGDirectory(path string) bool {

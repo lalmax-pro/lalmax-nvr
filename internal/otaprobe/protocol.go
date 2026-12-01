@@ -35,6 +35,7 @@ type StopRequest struct {
 type Recording struct {
 	StreamID       string    `json:"stream_id"`
 	RecordingID    string    `json:"recording_id"`
+	StartedAt      time.Time `json:"started_at,omitzero"`
 	EndedAt        time.Time `json:"ended_at"`
 	SegmentSeconds int       `json:"segment_seconds"`
 }

@@ -402,21 +402,30 @@ func (a *App) watchOTADependencies(ctx context.Context) {
 func (a *App) checkOTADependencies(parent context.Context) error {
 	ctx, cancel := context.WithTimeout(parent, 50*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, a.ota.ffmpeg, "-hide_banner", "-decoders")
-	output, err := cmd.Output()
-	if err != nil {
-		return err
-	}
-	var h264, hevc bool
-	for line := range strings.SplitSeq(string(output), "\n") {
-		fields := strings.Fields(line)
-		if len(fields) > 1 {
-			h264 = h264 || fields[1] == "h264"
-			hevc = hevc || fields[1] == "hevc"
+	for _, requirement := range []struct {
+		category string
+		names    []string
+	}{
+		{"decoders", []string{"h264", "hevc"}},
+		{"encoders", []string{"wrapped_avframe", "pcm_s16le"}},
+		{"muxers", []string{"framecrc"}},
+	} {
+		output, err := exec.CommandContext(ctx, a.ota.ffmpeg, "-hide_banner", "-"+requirement.category).Output()
+		if err != nil {
+			return fmt.Errorf("could not check FFmpeg %s: %w", requirement.category, err)
 		}
-	}
-	if !h264 || !hevc {
-		return errors.New("OTA recording verification requires H.264 and HEVC decoders")
+		available := make(map[string]bool)
+		for line := range strings.SplitSeq(string(output), "\n") {
+			fields := strings.Fields(line)
+			if len(fields) > 1 {
+				available[fields[1]] = true
+			}
+		}
+		for _, name := range requirement.names {
+			if !available[name] {
+				return fmt.Errorf("OTA recording verification requires %s in FFmpeg %s", name, requirement.category)
+			}
+		}
 	}
 	if !a.ota.transcoding.Enabled {
 		return nil

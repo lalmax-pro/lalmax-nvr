@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/abema/go-mp4"
 	"github.com/lalmax-pro/lalmax-nvr/internal/media"
 	"github.com/lalmax-pro/lalmax-nvr/internal/model"
 	"github.com/lalmax-pro/lalmax-nvr/internal/muxer"
@@ -211,6 +212,40 @@ func TestOTAShutdownReceiptMatchesLiveChallenge(t *testing.T) {
 	require.NoFileExists(t, receiptPath)
 }
 
+func TestOTARecordingProbeChecksFFmpegComponentsBeforeStop(t *testing.T) {
+	if _, err := os.Stat("/bin/sh"); err != nil {
+		t.Skip("POSIX shell required for the FFmpeg fixture")
+	}
+	for _, tc := range []struct {
+		name, encoders, muxers, missing string
+	}{
+		{"full", "V..... wrapped_avframe\\nA..... pcm_s16le\\n", " E framecrc\\n", ""},
+		{"without wrapped frames", "A..... pcm_s16le\\n", " E framecrc\\n", "wrapped_avframe"},
+		{"without PCM", "V..... wrapped_avframe\\n", " E framecrc\\n", "pcm_s16le"},
+		{"without packet checksums", "V..... wrapped_avframe\\nA..... pcm_s16le\\n", " E null\\n", "framecrc"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "ffmpeg")
+			script := fmt.Sprintf(`#!/bin/sh
+case "$2" in
+  -decoders) printf ' V..... h264\n V..... hevc\n' ;;
+  -encoders) printf '%s' ;;
+  -muxers) printf '%s' ;;
+  *) exit 2 ;;
+esac
+`, tc.encoders, tc.muxers)
+			require.NoError(t, os.WriteFile(path, []byte(script), 0700))
+			app := &App{ota: &otaRuntime{ffmpeg: path}}
+			err := app.checkOTADependencies(t.Context())
+			if tc.missing == "" {
+				require.NoError(t, err)
+			} else {
+				require.ErrorContains(t, err, "requires "+tc.missing)
+			}
+		})
+	}
+}
+
 func TestOTARecordingProbeRequiresDecodedFrame(t *testing.T) {
 	o, path := otaTestClip(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
@@ -222,6 +257,56 @@ func TestOTARecordingProbeRequiresDecodedFrame(t *testing.T) {
 	linked := filepath.Join(o.dataDir, "linked.mp4")
 	require.NoError(t, os.Symlink(path, linked))
 	require.False(t, o.playable(ctx, model.Recording{FilePath: linked, Format: model.FormatH264}))
+}
+
+func TestOTARecordingProbeDecodesBothVideoAndAudio(t *testing.T) {
+	ffmpeg, err := exec.LookPath("ffmpeg")
+	if err != nil && os.Getenv("NVR_TRANSCODE_MEDIA_TEST") != "1" {
+		t.Skip("ffmpeg is unavailable")
+	}
+	require.NoError(t, err)
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	path := filepath.Join(root, "recording.mp4")
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, ffmpeg, "-v", "error", "-f", "lavfi", "-i", "color=s=96x64:r=12:d=4",
+		"-itsoffset", "3.25", "-f", "lavfi", "-i", "sine=frequency=523:sample_rate=48000:d=0.5",
+		"-c:v", "mpeg4", "-threads:v", "1", "-c:a", "aac", path)
+	output, err := cmd.CombinedOutput()
+	require.NoError(t, err, "%s", output)
+
+	probe := &otaRuntime{dataDir: root, ffmpeg: ffmpeg}
+	recording := model.Recording{FilePath: path, Format: model.FormatH264}
+	require.True(t, probe.playable(ctx, recording), "valid audio is present after the first video frame")
+
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	info, err := mp4.Probe(bytes.NewReader(data))
+	require.NoError(t, err)
+	audioSamples := 0
+	for _, track := range info.Tracks {
+		if track.Codec != mp4.CodecMP4A {
+			continue
+		}
+		sample := 0
+		for _, chunk := range track.Chunks {
+			offset := int(chunk.DataOffset)
+			for range chunk.SamplesPerChunk {
+				require.Less(t, sample, len(track.Samples))
+				size := int(track.Samples[sample].Size)
+				require.LessOrEqual(t, offset+size, len(data))
+				copy(data[offset:offset+size], bytes.Repeat([]byte{0xff}, size))
+				offset += size
+				sample++
+			}
+		}
+		audioSamples += sample
+	}
+	require.Positive(t, audioSamples)
+	recording.FilePath = filepath.Join(root, "corrupt-audio.mp4")
+	require.NoError(t, os.WriteFile(recording.FilePath, data, 0600))
+	require.False(t, probe.playable(ctx, recording), "decodable video cannot hide corrupt audio")
 }
 
 func TestOTARecordingProbeDecodesAudioOnlyOpus(t *testing.T) {
@@ -398,6 +483,7 @@ func TestOTARecordingWithoutFinalizedBaselineStillRequiresNewClip(t *testing.T) 
 	require.Empty(t, result.Pending)
 	require.Len(t, result.Recordings, 1)
 	require.Equal(t, "new-clip", result.Recordings[0].RecordingID)
+	require.Equal(t, runtime.startedAt.Add(time.Second), result.Recordings[0].StartedAt)
 }
 
 func TestOTARecordingProbeFindsEarliestDecodableClipAcrossPages(t *testing.T) {

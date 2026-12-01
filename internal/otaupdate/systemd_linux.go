@@ -597,17 +597,30 @@ func (s *LinuxService) observeRecordings(ctx context.Context, u unitState, basel
 			!rec.EndedAt.After(old.EndedAt) || !rec.EndedAt.After(after) {
 			return errors.New("the recorded media verification did not prove recovery for every source")
 		}
+		if !rec.StartedAt.IsZero() && (rec.StartedAt.Before(after) || rec.StartedAt.Before(old.EndedAt) ||
+			!rec.EndedAt.After(rec.StartedAt)) {
+			return errors.New("the verified recording has an inconsistent start time")
+		}
 	}
 	for _, old := range baseline.Streams {
-		if rec, ok := byStream[old.StreamID]; ok {
-			if old.RecordingID == "" {
-				slog.Info("first finalized recording verified after update", "stream_id", rec.StreamID,
-					"invocation_id", u.invocation, "trial", trial, "segment_ended_at", rec.EndedAt)
-			} else {
-				slog.Info("recording verified after update", "stream_id", rec.StreamID,
-					"invocation_id", u.invocation, "trial", trial, "segment_gap", rec.EndedAt.Sub(old.EndedAt))
-			}
+		rec, ok := byStream[old.StreamID]
+		if !ok {
+			continue
 		}
+		fields := []any{"stream_id", rec.StreamID, "invocation_id", u.invocation, "trial", trial,
+			"segment_ended_at", rec.EndedAt}
+		if !rec.StartedAt.IsZero() {
+			fields = append(fields, "segment_started_at", rec.StartedAt)
+		}
+		if old.RecordingID == "" {
+			slog.Info("first finalized recording verified after update", fields...)
+			continue
+		}
+		fields = append(fields, "baseline_segment_ended_at", old.EndedAt, "segment_gap", rec.EndedAt.Sub(old.EndedAt))
+		if !rec.StartedAt.IsZero() {
+			fields = append(fields, "recording_gap", rec.StartedAt.Sub(old.EndedAt))
+		}
+		slog.Info("recording verified after update", fields...)
 	}
 	return nil
 }
