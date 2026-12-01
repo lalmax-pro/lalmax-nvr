@@ -82,6 +82,16 @@ These screenshots show the light-theme interface using demo cameras and recordin
       <br><strong>Settings</strong>
     </td>
   </tr>
+  <tr>
+    <td align="center" width="50%">
+      <a href="docs/images/transcoding-capabilities-light.png"><img src="docs/images/transcoding-capabilities-light.png" alt="FFmpeg capability check" width="100%"></a>
+      <br><strong>FFmpeg capability check</strong>
+    </td>
+    <td align="center" width="50%">
+      <a href="docs/images/transcoding-light.jpg"><img src="docs/images/transcoding-light.jpg" alt="Transcoded stream preview" width="100%"></a>
+      <br><strong>Transcoded stream preview</strong>
+    </td>
+  </tr>
 </table>
 
 ## Architecture
