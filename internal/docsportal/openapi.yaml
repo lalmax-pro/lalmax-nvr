@@ -1325,6 +1325,83 @@ paths:
               example: { status: acknowledged }
         "404":
           $ref: "#/components/responses/NotFound"
+  /api/events/{id}/snapshot:
+    get:
+      tags: [Events]
+      summary: 获取报警截图 · Get alarm snapshot
+      operationId: getEventSnapshot
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: integer, format: int64 }
+      responses:
+        "200":
+          description: 事件触发帧 / Event trigger frame
+          content:
+            image/jpeg:
+              schema: { type: string, format: binary }
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /api/ai/alarms:
+    post:
+      tags: [AI]
+      summary: 区域布控报警 · Submit an intrusion alarm
+      operationId: submitAiAlarm
+      security:
+        - aiAlarmBearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [event_id, camera_id, type, occurred_at, rule_id, zone_id, label, box, snapshot_jpeg]
+              properties:
+                event_id: { type: string, pattern: '^[A-Za-z0-9_-]{1,128}$' }
+                camera_id: { type: string }
+                type: { type: string, enum: [ai_intrusion] }
+                occurred_at: { type: string, format: date-time }
+                rule_id: { type: string }
+                zone_id: { type: string }
+                label: { type: string }
+                track_id: { type: integer }
+                box:
+                  type: array
+                  description: 归一化 [x, y, width, height] / Normalized [x, y, width, height]
+                  minItems: 4
+                  maxItems: 4
+                  items: { type: number, minimum: 0, maximum: 1 }
+                snapshot_jpeg:
+                  type: string
+                  contentEncoding: base64
+                  contentMediaType: image/jpeg
+                  description: 最大 2 MiB / Decoded JPEG up to 2 MiB
+      responses:
+        "201":
+          description: 已归档 / Archived
+          content:
+            application/json:
+              schema: &aiAlarmResponse
+                type: object
+                required: [id]
+                properties:
+                  id: { type: integer, format: int64 }
+        "200":
+          description: 已处理过同一事件 / Existing event for this event ID
+          content:
+            application/json:
+              schema: *aiAlarmResponse
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "413": { description: 请求超过 3 MiB / Request exceeds 3 MiB }
+        "503": { description: 报警入口未启用 / Alarm ingress unavailable }
   /api/ai/detections:
     get:
       tags: [AI]
@@ -2098,6 +2175,10 @@ components:
       type: http
       scheme: basic
       description: "请求头 `Authorization: Basic base64(username:password)`。默认用户 `admin`。 / `Authorization: Basic base64(username:password)`. Default user is `admin`."
+    aiAlarmBearer:
+      type: http
+      scheme: bearer
+      description: NVR_AI_ALARM_TOKEN shared by NVR and its alarm worker.
   parameters:
     CameraID:
       in: path
@@ -2697,6 +2778,7 @@ components:
           description: 不透明 JSON 字符串 / Opaque JSON string
         recording_id: { type: string }
         snapshot_path: { type: string }
+        has_snapshot: { type: boolean }
         started_at: { type: string, format: date-time }
         ended_at: { type: string, format: date-time }
         acknowledged_at: { type: string, format: date-time }

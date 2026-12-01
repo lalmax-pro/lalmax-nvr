@@ -505,6 +505,9 @@ func (d *DB) Init(ctx context.Context) error {
 	_, _ = d.execContext(ctx, "CREATE INDEX IF NOT EXISTS idx_events_source_type ON events(source, type)")
 	_, _ = d.execContext(ctx, "CREATE INDEX IF NOT EXISTS idx_events_status ON events(status)")
 	_, _ = d.execContext(ctx, "CREATE INDEX IF NOT EXISTS idx_events_recording ON events(recording_id)")
+	if err := d.initAIAlarmColumns(ctx); err != nil {
+		return err
+	}
 	_, _ = d.execContext(ctx, "UPDATE schema_meta SET value='19' WHERE key='schema_version'")
 
 	// Migration v19 → v20: users table for RBAC

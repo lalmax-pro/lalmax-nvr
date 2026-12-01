@@ -2,4 +2,4 @@ ultralytics>=8.2.0
 opencv-python-headless>=4.9.0
 numpy>=1.26.0
 requests>=2.31.0
-supervision>=0.21.0
+supervision>=0.21.0,<0.31.0

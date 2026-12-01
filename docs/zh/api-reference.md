@@ -185,8 +185,10 @@ curl -u 'admin:replace-with-a-private-password' \
 |------|------|------|
 | GET | `/api/events` | 事件筛选与分页 |
 | GET | `/api/events/stream` | SSE 实时事件 |
+| GET | `/api/events/{id}/snapshot` | 获取事件触发帧 JPEG，需要 NVR 读权限 |
 | GET / POST | `/api/events/rules` | 告警规则列表 / 创建 |
 | POST | `/api/events/{id}/ack` | 确认事件 |
+| POST | `/api/ai/alarms` | 区域入侵报警回传，使用专用 `NVR_AI_ALARM_TOKEN` Bearer 认证 |
 | GET | `/api/service-logs` / `/api/service-logs/stream` | 服务日志快照 / SSE（操作权限） |
 | GET | `/api/observability/traces` | 本地调用链列表 |
 | GET | `/api/observability/traces/{traceID}` | 调用链详情 |

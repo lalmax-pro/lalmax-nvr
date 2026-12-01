@@ -415,6 +415,7 @@ func (h *Handler) Routes() http.Handler {
 		r.Get("/models/{filename}", h.handleServeAIModel)
 	})
 	r.Post("/api/auth/login", h.handleLogin)
+	r.Post("/api/ai/alarms", h.handleAIAlarm)
 	r.Post("/api/setup", h.handleSetup)
 	r.Get("/api/setup/directories", h.handleSetupDirectories)
 	// Authentication for this WebSocket is a short-lived, single-use ticket;
@@ -481,6 +482,7 @@ func (h *Handler) Routes() http.Handler {
 			r.With(middleware.RequireOperatePermission()).Delete("/rules/{ruleID}", h.handleDeleteAlarmRule)
 			r.Route("/{id}", func(r chi.Router) {
 				r.Get("/", h.handleGetEvent)
+				r.Get("/snapshot", h.handleEventSnapshot)
 				r.With(middleware.RequireOperatePermission()).Delete("/", h.handleDeleteEvent)
 				r.With(middleware.RequireOperatePermission()).Post("/ack", h.handleAcknowledgeEvent)
 			})

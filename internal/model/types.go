@@ -109,6 +109,7 @@ type Event struct {
 	Metadata       string     `json:"metadata"`
 	RecordingID    string     `json:"recording_id,omitempty"`
 	SnapshotPath   string     `json:"snapshot_path,omitempty"`
+	HasSnapshot    bool       `json:"has_snapshot,omitempty"`
 	StartedAt      time.Time  `json:"started_at"`
 	EndedAt        *time.Time `json:"ended_at,omitempty"`
 	AcknowledgedAt *time.Time `json:"acknowledged_at,omitempty"`

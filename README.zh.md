@@ -167,11 +167,34 @@ G.711 包括 A-law（PCMA）和 µ-law（PCMU）。表中未列出的音频不�
 - **媒体接入**：统一配置摄像头、直播地址、IPTV、Emby 和编码器推流，并查看来源概况；流管理另提供独立的本地上传视频（`local_video`）路径。Jellyfin、Plex 和通用 NAS 媒体库暂未支持（[总览](docs/zh/media-sources.md) · [IPTV 指南](docs/zh/iptv.md) · [Emby 指南](docs/zh/emby.md)）
 - **DLNA**：可选的 UPnP MediaServer — 在局域网中发现 NVR，并在电视或其他 DLNA 播放器上浏览实时流和录像；在 `lalmax-nvr.yaml` 中配置 `dlna.enabled` 和独立 HTTP 端口（默认 `8200`）
 - **Web 界面**：深色/浅色主题、响应式、中英文切换、Chart.js 图表
+- **AI 区域入侵**由可独立部署的 `ai-detector` 执行。检测器读取 lalmax RTSP，检测人员进入指定区域，并在事件中心归档触发截图。[配置指南](docs/zh/ai-setup-guide.md#独立-ai-区域布控)
 - **Home Assistant**：选择发布已有流，提供摄像头实体、检测事件与自动化、录像回放、云台及可选 WebRTC，支持通过 HACS 安装 HA 集成（[接入指南](docs/zh/home-assistant.md)）
 - **智能家居与文件访问**：MQTT 触发录像、WebDAV 浏览存储文件；[FTP 支持全局账号的 bcrypt 哈希认证](docs/zh/ftp-integration.md)，但明文协议和写权限仅限可信网络
 - **健康监控**：多层摄像头健康检测、自动修复、质量评分
 - **核心服务单文件部署**：内嵌前端、`CGO_ENABLED=0`；可选转码、快照与媒体检测可使用 FFmpeg / GStreamer 工具
 - **小米摄像头**：CS2 P2P 协议、云端认证（社区驱动）
+
+<details>
+  <summary>区域入侵报警与截图</summary>
+
+  ![NVR 事件中心中的区域入侵报警列表](docs/images/ai-events-zh.png)
+
+  ![NVR 事件中心中的区域入侵报警及触发截图](docs/images/ai-intrusion-zh.png)
+
+</details>
+
+<details>
+  <summary>AI 检测历史与检测框</summary>
+
+  ![AI 检测页的最新画面、帧内人数和近期记录](docs/images/ai-detection-history.png)
+
+  ![AI 检测图片中的目标框、置信度和追踪 ID](docs/images/ai-detection-webhook.png)
+
+  <img src="docs/images/ai-detection-mobile.png" alt="移动端 AI 检测画面和帧内人数" width="390">
+
+</details>
+
+以上截图来自固定机位行人视频的端到端回放。素材由 Taurus Media Technik 提供，采用 CC0 1.0。[行人测试视频](https://commons.wikimedia.org/wiki/File:Video_Codec_Test_pedestrian_area_1080p25.y4m.webm)
 
 ## 快速开始
 
