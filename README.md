@@ -29,6 +29,8 @@ H.264/H.265 playback depends on client codec support; HEVC WebRTC requires an NV
 
 ## Screenshots
 
+These screenshots show the light-theme interface using demo cameras and recordings.
+
 ![Login](docs/images/login-light.png)
 ![Monitoring](docs/images/dashboard-light.jpg)
 ![Statistics](docs/images/stats-light.png)
@@ -203,6 +205,7 @@ cmd/lalmax-nvr/        # Entry point
 internal/              # Core packages
   ai/                  # AI inference
   api/                 # REST API handlers + stream proxy
+  auth/                # Shared HTTP and media authentication policies
   autodiscover/        # ONVIF WS-Discovery / Hello
   ban/                 # Stream ban management
   camera/              # Camera lifecycle manager
@@ -211,16 +214,15 @@ internal/              # Core packages
   config/              # YAML config
   dlna/                # UPnP MediaServer (LAN discovery, live streams, recordings)
   docsportal/          # Embedded API docs (`/docs/`)
+  emby/                # Emby library browsing and stream ingestion
   event/               # Event bus
   ftp/                 # FTP server
   gb28181/             # GB28181 SIP server (device mgmt, cascade, playback, intercom)
-  voip/                # SIP VoIP signaling, registration, calls, and WebRTC talk integration
   health/              # Camera health monitoring
   iptv/                # M3U import, HLS proxy, and channel publish
   jt808/               # JT/T 808 signaling (register, live, playback, query, upload, PTZ)
   linkage/             # Alarm-rule actions (record, PTZ preset, webhook)
   media/               # lalmax engine adapter
-  relay/               # Stream relay
   merge/               # Periodic + rolling segment merge
   metrics/             # Prometheus metrics
   middleware/          # HTTP middleware
@@ -231,11 +233,16 @@ internal/              # Core packages
   onvif/               # ONVIF client adapter (NVR-side)
   recorder/            # lalmax group writer; record tasks; MJPEG/HTTP-JPEG collectors
   rediscovery/         # Rediscover ONVIF device IPs by serial
+  relay/               # Stream relay
+  sfubridge/           # Bridges SFU tracks and lal media groups
+  sfumeetui/           # Embedded SFU Meet web assets
   storage/             # SQLite / PostgreSQL / MySQL + file manager
   streamhistory/       # Stream history tracking
+  transcode/           # Transcoding profiles, jobs, and derived streams
   ui/                  # Embedded SPA static files
   upload/              # File upload handling
   vod/                 # Continuous VOD (HLS fMP4)
+  voip/                # SIP VoIP signaling, registration, calls, and WebRTC talk integration
   webdav/              # WebDAV server
   wsstream/            # WebSocket stream manager (WebCodecs)
   xiaomi/              # Xiaomi camera support
@@ -244,10 +251,14 @@ third/
   lal/                 # Vendored lal media library
   lalmax/              # Vendored lalmax (lal + extensions)
     jt1078/            # JT/T 1078 TCP/UDP ingest
+    sfu/               # WebRTC SFU media and signaling
 tools/
   jtsim/               # JT808 terminal simulator that also publishes JT1078
+  sfu-meet/            # Local SFU Meet demo server
 web/                   # Svelte 5 frontend
 site/                  # Product website
+custom_components/
+  lalmax_nvr/          # Home Assistant integration distributed via HACS
 config/                # config.example.yaml (copy to lalmax-nvr.yaml)
 scripts/               # Build and management scripts
 docker/                # Docker build assets
@@ -256,9 +267,10 @@ docs/                  # Technical specs, task guides, and GitHub Wiki sources (
 ```
 
 > Playback (HLS, LL-HLS, HTTP-FLV, WS-FLV, WebRTC, fMP4, RTSP, RTMP) and
-> RTMP/SRT/WHIP ingest are served by the embedded lalmax engine, not by
-> separate `internal/` packages. JT1078 media is `third/lalmax/jt1078`; JT808
-> signaling is `internal/jt808`. WebCodecs lives in `internal/wsstream`.
+> RTMP/SRT/WHIP ingest are served by the embedded lalmax engine. JT1078
+> media ingest is in `third/lalmax/jt1078`, and JT808 signaling is in
+> `internal/jt808`. The browser’s WebCodecs player is in `web/` and receives
+> media over the WebSocket transport in `internal/wsstream`.
 
 ## Contributing
 
