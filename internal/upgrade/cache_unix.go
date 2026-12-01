@@ -6,6 +6,8 @@ import (
 	"errors"
 	"os"
 	"syscall"
+
+	"github.com/lalmax-pro/lalmax-nvr/internal/fsusage"
 )
 
 // LockCache takes the exclusive staging and installation lock on the cache
@@ -31,23 +33,13 @@ func ownsCache(info os.FileInfo) bool {
 }
 
 func measureCacheSpace(dir *os.File, dataDir string) (cacheDiskSpace, error) {
-	var fs syscall.Statfs_t
-	if err := syscall.Fstatfs(int(dir.Fd()), &fs); err != nil {
+	cache, err := fsusage.MeasureFile(dir)
+	if err != nil {
 		return cacheDiskSpace{}, err
 	}
-	if fs.Bsize <= 0 {
-		return cacheDiskSpace{}, errors.New("invalid cache filesystem block size")
-	}
-	var cache, recordings syscall.Stat_t
-	if err := syscall.Fstat(int(dir.Fd()), &cache); err != nil {
+	recordings, err := fsusage.MeasurePath(dataDir)
+	if err != nil {
 		return cacheDiskSpace{}, err
 	}
-	if err := syscall.Stat(dataDir, &recordings); err != nil {
-		return cacheDiskSpace{}, err
-	}
-	blockSize := uint64(fs.Bsize)
-	return cacheDiskSpace{
-		total: uint64(fs.Blocks) * blockSize, available: uint64(fs.Bavail) * blockSize, blockSize: blockSize,
-		sharesRecordingDevice: cache.Dev == recordings.Dev,
-	}, nil
+	return cacheDiskSpace{cache: cache, recordings: recordings}, nil
 }

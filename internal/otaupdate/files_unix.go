@@ -17,27 +17,6 @@ func statMetadata(info os.FileInfo) (ownership, uint64, uint64, error) {
 		uint64(stat.Dev), uint64(stat.Nlink), nil
 }
 
-func filesystemSpace(path string) (device, total, free uint64, err error) {
-	info, err := os.Stat(path)
-	if err != nil {
-		return 0, 0, 0, err
-	}
-	_, device, _, err = statMetadata(info)
-	if err != nil {
-		return 0, 0, 0, err
-	}
-	var fs syscall.Statfs_t
-	if err := syscall.Statfs(path, &fs); err != nil {
-		return 0, 0, 0, err
-	}
-	// ST_RDONLY on Linux and MNT_RDONLY on Darwin share this bit.
-	if fs.Flags&1 != 0 {
-		return 0, 0, 0, errors.New("filesystem is read-only")
-	}
-	blockSize := uint64(fs.Bsize)
-	return device, uint64(fs.Blocks) * blockSize, uint64(fs.Bavail) * blockSize, nil
-}
-
 func openRegular(path string) (*os.File, error) {
 	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {

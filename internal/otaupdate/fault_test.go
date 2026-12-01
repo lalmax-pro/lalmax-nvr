@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/lalmax-pro/lalmax-nvr/internal/fsusage"
 	"github.com/lalmax-pro/lalmax-nvr/internal/upgrade"
 	"github.com/stretchr/testify/require"
 )
@@ -302,47 +303,58 @@ func TestTransactionStartupGateRejectsCorruptionAfterPromotion(t *testing.T) {
 func TestTransactionRejectsDiskFaultsBeforeMaintenance(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
-		probe   func(Paths, string) (uint64, uint64, uint64, error)
+		probe   func(Paths, string) (fsusage.Space, error)
 		message string
 	}{
 		{
 			name: "shared device needs total concurrent reservations",
-			probe: func(Paths, string) (uint64, uint64, uint64, error) {
-				return 1, 1 << 30, 2 * minimumFreeSpace, nil
+			probe: func(Paths, string) (fsusage.Space, error) {
+				return fsusage.Space{Pool: fsusage.PoolID{Device: 1}, Total: 1 << 30, Available: 2 * minimumFreeSpace}, nil
 			},
 			message: "insufficient space on the updater state filesystem",
 		},
 		{
+			name: "shared Btrfs pool uses one budget and checks each path",
+			probe: func(p Paths, path string) (fsusage.Space, error) {
+				free := uint64(1 << 28)
+				if path == filepath.Dir(p.Executable) {
+					free = 2 * minimumFreeSpace
+				}
+				return fsusage.Space{Pool: fsusage.PoolID{BtrfsFSID: [16]byte{1}}, Total: 1 << 30, Available: free}, nil
+			},
+			message: "insufficient space on the executable filesystem",
+		},
+		{
 			name: "raw capacity cannot preserve recording disk headroom",
-			probe: func(Paths, string) (uint64, uint64, uint64, error) {
-				return 1, 1 << 30, 64 << 20, nil
+			probe: func(Paths, string) (fsusage.Space, error) {
+				return fsusage.Space{Pool: fsusage.PoolID{Device: 1}, Total: 1 << 30, Available: 64 << 20}, nil
 			},
 			message: "insufficient free space on the recording filesystem",
 		},
 		{
 			name: "trial marker filesystem read-only",
-			probe: func(p Paths, path string) (uint64, uint64, uint64, error) {
+			probe: func(p Paths, path string) (fsusage.Space, error) {
 				if path == filepath.Dir(p.TrialFile) {
-					return 0, 0, 0, syscall.EROFS
+					return fsusage.Space{ReadOnly: true}, nil
 				}
-				return 1, 1 << 31, 1 << 30, nil
+				return fsusage.Space{Pool: fsusage.PoolID{Device: 1}, Total: 1 << 31, Available: 1 << 30}, nil
 			},
 			message: "inspect trial marker disk",
 		},
 		{
 			name: "separate config volume full",
-			probe: func(p Paths, path string) (uint64, uint64, uint64, error) {
+			probe: func(p Paths, path string) (fsusage.Space, error) {
 				if path == filepath.Dir(p.Config) {
-					return 2, 1 << 31, 0, nil
+					return fsusage.Space{Pool: fsusage.PoolID{Device: 2}, Total: 1 << 31}, nil
 				}
-				return 1, 1 << 31, 1 << 30, nil
+				return fsusage.Space{Pool: fsusage.PoolID{Device: 1}, Total: 1 << 31, Available: 1 << 30}, nil
 			},
 			message: "insufficient space on the config destination filesystem",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := setupFixture(t)
-			f.u.diskSpace = func(path string) (uint64, uint64, uint64, error) {
+			f.u.diskSpace = func(path string) (fsusage.Space, error) {
 				return tc.probe(f.u.paths, path)
 			}
 			_, err := f.u.Preflight(t.Context(), f.tag, f.checksum)
@@ -362,13 +374,13 @@ func TestPreflightAllocatesIndependentFilesystemBudgets(t *testing.T) {
 	f := setupFixture(t)
 	devices := make(map[string]uint64)
 	const available = minimumFreeSpace + 1<<20
-	f.u.diskSpace = func(path string) (uint64, uint64, uint64, error) {
+	f.u.diskSpace = func(path string) (fsusage.Space, error) {
 		device, ok := devices[path]
 		if !ok {
 			device = uint64(len(devices) + 1)
 			devices[path] = device
 		}
-		return device, available + 1<<20, available, nil
+		return fsusage.Space{Pool: fsusage.PoolID{Device: device}, Total: available + 1<<20, Available: available}, nil
 	}
 	report, err := f.u.Preflight(t.Context(), f.tag, f.checksum)
 	require.NoError(t, err)
@@ -389,11 +401,11 @@ func TestPreflightReservesRecordingHeadroomFromEffectiveConfig(t *testing.T) {
 	dataRequired := uint64(minimumFreeSpace) + 2*uint64(database.Size()) + uint64(len(config))
 	reserve := upgrade.RecordingDiskReserve(capacity, threshold)
 	dataFree := dataRequired + reserve - 1
-	f.u.diskSpace = func(path string) (uint64, uint64, uint64, error) {
+	f.u.diskSpace = func(path string) (fsusage.Space, error) {
 		if path == f.u.paths.DataDir {
-			return 1, capacity, dataFree, nil
+			return fsusage.Space{Pool: fsusage.PoolID{Device: 1}, Total: capacity, Available: dataFree}, nil
 		}
-		return 2, capacity, capacity / 2, nil
+		return fsusage.Space{Pool: fsusage.PoolID{Device: 2}, Total: capacity, Available: capacity / 2}, nil
 	}
 	_, err = f.u.Preflight(t.Context(), f.tag, f.checksum)
 	require.NoError(t, err, "the same space can satisfy the default readiness limit")
@@ -419,8 +431,8 @@ func TestStoragePreflightRechecksAfterStoppingSource(t *testing.T) {
 			f := setupFixture(t)
 			const capacity = 1 << 30
 			free := uint64(capacity / 2)
-			f.u.diskSpace = func(string) (uint64, uint64, uint64, error) {
-				return 1, capacity, free, nil
+			f.u.diskSpace = func(string) (fsusage.Space, error) {
+				return fsusage.Space{Pool: fsusage.PoolID{Device: 1}, Total: capacity, Available: free}, nil
 			}
 			report, err := f.u.Preflight(t.Context(), f.tag, f.checksum)
 			require.NoError(t, err)

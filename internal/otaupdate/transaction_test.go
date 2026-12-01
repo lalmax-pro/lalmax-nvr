@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/lalmax-pro/lalmax-nvr/internal/fsusage"
 	"github.com/lalmax-pro/lalmax-nvr/internal/upgrade"
 	"github.com/stretchr/testify/require"
 )
@@ -204,9 +205,10 @@ func setupFixture(t *testing.T) fixture {
 	return f
 }
 
-func healthyTestDiskSpace(path string) (uint64, uint64, uint64, error) {
-	device, _, _, err := filesystemSpace(path)
-	return device, 1 << 30, 1 << 29, err
+func healthyTestDiskSpace(path string) (fsusage.Space, error) {
+	space, err := fsusage.MeasurePath(path)
+	space.Total, space.Available = 1<<30, 1<<29
+	return space, err
 }
 
 func hash(data []byte) string {

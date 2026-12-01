@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/lalmax-pro/lalmax-nvr/internal/fsusage"
 	"golang.org/x/mod/semver"
 )
 
@@ -361,8 +362,7 @@ func (m *Manager) prepare(ctx context.Context, body io.Reader, expected []byte) 
 }
 
 type cacheDiskSpace struct {
-	total, available, blockSize uint64
-	sharesRecordingDevice       bool
+	cache, recordings fsusage.Space
 }
 
 func (m *Manager) checkCacheSpace(dir *os.File, required uint64) error {
@@ -374,14 +374,17 @@ func (m *Manager) checkCacheSpace(dir *os.File, required uint64) error {
 	if err != nil {
 		return errors.New("could not measure update cache and recording disk space")
 	}
-	if extra := required % space.blockSize; extra != 0 {
-		required += space.blockSize - extra
+	if extra := required % space.cache.BlockSize; extra != 0 {
+		required += space.cache.BlockSize - extra
 	}
-	if space.available < required {
+	if space.cache.Available < required {
 		return errors.New("insufficient free space in the update cache")
 	}
-	if space.sharesRecordingDevice && space.available-required < RecordingDiskReserve(space.total, m.cleanupThreshold) {
-		return errors.New("insufficient free space to protect recordings on the shared update cache disk")
+	if space.cache.Pool == space.recordings.Pool {
+		reserve := RecordingDiskReserve(space.recordings.Total, m.cleanupThreshold)
+		if space.recordings.Available < required || space.recordings.Available-required < reserve {
+			return errors.New("insufficient free space to protect recordings on the shared update cache disk")
+		}
 	}
 	return nil
 }

@@ -17,6 +17,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/lalmax-pro/lalmax-nvr/internal/fsusage"
 	"github.com/lalmax-pro/lalmax-nvr/internal/upgrade"
 )
 
@@ -55,7 +56,7 @@ type Updater struct {
 	service   Service
 	arch      string
 	keys      []ed25519.PublicKey
-	diskSpace func(string) (device, total, free uint64, err error)
+	diskSpace func(string) (fsusage.Space, error)
 
 	preflightMu     sync.Mutex
 	preflightID     string
@@ -130,7 +131,7 @@ func New(paths Paths, service Service, arch string, keys []ed25519.PublicKey) (*
 			return nil, err
 		}
 	}
-	return &Updater{paths: paths, service: service, arch: arch, keys: keys, diskSpace: filesystemSpace}, nil
+	return &Updater{paths: paths, service: service, arch: arch, keys: keys, diskSpace: fsusage.MeasurePath}, nil
 }
 
 func checkProtectedDirectory(path string) error {
@@ -356,9 +357,7 @@ func (u *Updater) storagePreflight(files []backupFile, target uint64, cleanupThr
 		path     string
 		label    string
 		required uint64
-		free     uint64
-		total    uint64
-		device   uint64
+		space    fsusage.Space
 	}
 	// Reserve space for copying and verifying both binaries, building the
 	// SQLite snapshots, replacing files during rollback, and creating the
@@ -397,30 +396,33 @@ func (u *Updater) storagePreflight(files []backupFile, target uint64, cleanupThr
 			diskNeeds = append(diskNeeds, &diskNeed{path: filepath.Dir(file.Path), label: file.Name + " destination", required: size})
 		}
 	}
-	required := make(map[uint64]uint64)
+	required := make(map[fsusage.PoolID]uint64)
 	var total uint64
 	for _, need := range diskNeeds {
-		device, capacity, free, err := u.diskSpace(need.path)
+		space, err := u.diskSpace(need.path)
 		if err != nil {
 			return Preflight{}, fmt.Errorf("inspect %s disk: %w", need.label, err)
 		}
-		need.device, need.total, need.free = device, capacity, free
-		required[device] += need.required
+		if space.ReadOnly {
+			return Preflight{}, fmt.Errorf("inspect %s disk: filesystem is read-only", need.label)
+		}
+		need.space = space
+		required[space.Pool] += need.required
 		total += need.required
 	}
 	for _, need := range diskNeeds {
-		if need.free < required[need.device] {
+		if need.space.Available < required[need.space.Pool] {
 			return Preflight{}, fmt.Errorf("insufficient space on the %s filesystem", need.label)
 		}
 	}
-	reserve := upgrade.RecordingDiskReserve(dataDisk.total, cleanupThreshold)
-	remaining := dataDisk.free - required[dataDisk.device]
+	reserve := upgrade.RecordingDiskReserve(dataDisk.space.Total, cleanupThreshold)
+	remaining := dataDisk.space.Available - required[dataDisk.space.Pool]
 	if remaining < reserve {
 		return Preflight{}, fmt.Errorf("insufficient free space on the recording filesystem to stay below the disk usage limit during update (need %d more bytes)", reserve-remaining)
 	}
 	return Preflight{
-		RequiredBytes: total, StateFreeBytes: stateDisk.free,
-		BinaryFreeBytes: binaryDisk.free, DataFreeBytes: dataDisk.free,
+		RequiredBytes: total, StateFreeBytes: stateDisk.space.Available,
+		BinaryFreeBytes: binaryDisk.space.Available, DataFreeBytes: dataDisk.space.Available,
 	}, nil
 }
 

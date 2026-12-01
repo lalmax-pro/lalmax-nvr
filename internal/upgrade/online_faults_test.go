@@ -20,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/lalmax-pro/lalmax-nvr/internal/fsusage"
 	"github.com/stretchr/testify/require"
 )
 
@@ -520,18 +521,21 @@ func TestOnlineDownloadReservesRecordingDiskSpace(t *testing.T) {
 			return nil, errors.New("unexpected release request")
 		}
 	})}
+	sharedPool := fsusage.PoolID{BtrfsFSID: [16]byte{1}}
+	otherPool := fsusage.PoolID{BtrfsFSID: [16]byte{2}}
 	for _, tc := range []struct {
-		name      string
-		shared    bool
-		blockSize uint64
-		available uint64
-		wantError string
+		name                     string
+		cachePool                fsusage.PoolID
+		blockSize                uint64
+		cacheFree, recordingFree uint64
+		wantError                string
 	}{
-		{"shared volume below recording reserve", true, 1, required + reserve - 1, "protect recordings"},
-		{"shared volume at recording reserve", true, 1, required + reserve, ""},
-		{"shared volume must cover filesystem allocation", true, blockSize, allocatedReserve, "protect recordings"},
-		{"separate volume can use its full free space", false, 1, required, ""},
-		{"separate volume still needs room for the whole bundle", false, 1, required - 1, "insufficient free space"},
+		{"shared Btrfs pool below recording reserve", sharedPool, 1, required + reserve, required + reserve - 1, "protect recordings"},
+		{"shared Btrfs pool at recording reserve", sharedPool, 1, required, required + reserve, ""},
+		{"shared Btrfs pool has less than the required bytes on the recording path", sharedPool, 1, required + reserve, required - 1, "protect recordings"},
+		{"shared Btrfs pool must cover filesystem allocation", sharedPool, blockSize, allocatedReserve, allocatedReserve, "protect recordings"},
+		{"separate Btrfs pool can use its full free space", otherPool, 1, required, 0, ""},
+		{"separate Btrfs pool still needs room for the whole bundle", otherPool, 1, required - 1, 0, "insufficient free space"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			m := &Manager{
@@ -544,7 +548,8 @@ func TestOnlineDownloadReservesRecordingDiskSpace(t *testing.T) {
 				cleanupThreshold: 80,
 				cacheSpace: func(*os.File, string) (cacheDiskSpace, error) {
 					return cacheDiskSpace{
-						total: total, available: tc.available, blockSize: tc.blockSize, sharesRecordingDevice: tc.shared,
+						cache:      fsusage.Space{Pool: tc.cachePool, Available: tc.cacheFree, BlockSize: tc.blockSize},
+						recordings: fsusage.Space{Pool: sharedPool, Total: total, Available: tc.recordingFree},
 					}, nil
 				},
 			}
