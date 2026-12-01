@@ -234,7 +234,7 @@ export type {
 } from './recordings';
 
 // Events — unified event center
-export { listEvents, getEvent, acknowledgeEvent, deleteEvent, eventsStreamUrl, subscribeNvrEvents } from './events';
+export { listEvents, getEvent, getEventSnapshot, acknowledgeEvent, deleteEvent, eventsStreamUrl, subscribeNvrEvents } from './events';
 export { listAlarmRules, createAlarmRule, deleteAlarmRule } from './alarm-rules';
 export type { AlarmRule } from './alarm-rules';
 

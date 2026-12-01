@@ -167,11 +167,34 @@ G.711 covers both A-law (PCMA) and µ-law (PCMU). Audio codecs not listed for a 
 - **Media Inputs**: Configure cameras, live URLs, IPTV, Emby, and encoder push from one place, with a source overview. Stream management also provides a separate uploaded-video (`local_video`) path; Jellyfin, Plex, and general NAS media libraries are not supported yet ([overview](docs/en/media-sources.md) · [IPTV guide](docs/en/iptv.md) · [Emby guide](docs/en/emby.md))
 - **DLNA**: Optional UPnP MediaServer — discover the NVR on the LAN and browse live streams and recordings on TVs or other DLNA players; configure `dlna.enabled` and the dedicated HTTP port (default `8200`) in `lalmax-nvr.yaml`
 - **Web UI**: Dark/light theme, responsive, i18n (EN/ZH), Chart.js dashboards
+- **AI zone intrusion** uses the optional `ai-detector` service to read lalmax RTSP, detect people entering configured zones, and archive the trigger frame in the event center. See the [setup guide](docs/zh/ai-setup-guide.md#独立-ai-区域布控).
 - **Home Assistant**: Camera entities for selected streams, detection events and automations, recording playback, PTZ and optional WebRTC; install the HA integration through HACS ([guide](docs/en/home-assistant.md))
 - **Smart home and file access**: MQTT recording triggers, WebDAV storage browsing, and [FTP with global-account bcrypt authentication](docs/en/ftp-integration.md)
 - **Health Monitoring**: Multi-layer camera health detection, auto-remediation, connection quality metrics (uptime, MTBF)
 - **Single-Binary Core**: Embedded SPA and `CGO_ENABLED=0`; optional transcoding, snapshots, and media inspection can use FFmpeg / GStreamer tools
 - **Xiaomi Support**: CS2 P2P protocol, cloud auth (community-driven)
+
+<details>
+  <summary>Zone intrusion alarm and snapshot</summary>
+
+  ![Zone intrusion alarms in the NVR event list](docs/images/ai-events.png)
+
+  ![Zone intrusion event and its snapshot in the NVR event center](docs/images/ai-intrusion.png)
+
+</details>
+
+<details>
+  <summary>AI detection history and bounding boxes</summary>
+
+  ![Latest AI detection frame, per-frame counts and recent history](docs/images/ai-detection-history.png)
+
+  ![Detection preview with bounding boxes, confidence scores and tracking IDs](docs/images/ai-detection-webhook.png)
+
+  <img src="docs/images/ai-detection-mobile.png" alt="AI detection preview and per-frame counts on mobile" width="390">
+
+</details>
+
+These screenshots show an end-to-end replay of fixed-camera pedestrian footage by Taurus Media Technik, released under CC0 1.0. [Test footage](https://commons.wikimedia.org/wiki/File:Video_Codec_Test_pedestrian_area_1080p25.y4m.webm)
 
 ## Quick Start
 

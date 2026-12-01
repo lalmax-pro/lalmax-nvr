@@ -398,7 +398,9 @@ func copyTable(ctx context.Context, source *DB, destinationDriver DatabaseDriver
 	for i := range values {
 		scanTargets[i] = &values[i]
 	}
+	const maxBatchBinaryBytes = 16 << 20
 	batch := make([][]any, 0, 50)
+	batchBinaryBytes := 0
 	flush := func() error {
 		if len(batch) == 0 {
 			return nil
@@ -415,6 +417,7 @@ func copyTable(ctx context.Context, source *DB, destinationDriver DatabaseDriver
 		}
 		count += int64(len(batch))
 		batch = batch[:0]
+		batchBinaryBytes = 0
 		return nil
 	}
 	for rows.Next() {
@@ -422,12 +425,24 @@ func copyTable(ctx context.Context, source *DB, destinationDriver DatabaseDriver
 			return count, err
 		}
 		args := append([]any(nil), values...)
+		rowBinaryBytes := 0
 		for i, value := range args {
+			if data, ok := value.([]byte); ok {
+				rowBinaryBytes += len(data)
+			}
 			if strings.Contains(columnTypes[columns[i]], "BOOL") {
 				args[i] = sqliteBool(value)
 			}
 		}
+		// Alarm evidence can be much larger than an ordinary event row.
+		// Bound the binary payload so one insert does not exceed DB packet limits.
+		if batchBinaryBytes+rowBinaryBytes > maxBatchBinaryBytes {
+			if err := flush(); err != nil {
+				return count, err
+			}
+		}
 		batch = append(batch, args)
+		batchBinaryBytes += rowBinaryBytes
 		if len(batch) == cap(batch) {
 			if err := flush(); err != nil {
 				return count, err

@@ -22,6 +22,10 @@ type EventsFilter struct {
 	Offset   int
 }
 
+const eventSelectCols = `id, camera_id, source, type, severity, status, message,
+	COALESCE(alarm_metadata, metadata), recording_id, snapshot_path, started_at, ended_at, acknowledged_at, created_at,
+	alarm_snapshot_jpeg IS NOT NULL`
+
 // InsertEvent inserts a product-level event and returns its ID.
 func (d *DB) InsertEvent(ctx context.Context, event model.Event) (int64, error) {
 	if event.StartedAt.IsZero() {
@@ -88,7 +92,7 @@ func (d *DB) ListEvents(ctx context.Context, filter EventsFilter) ([]model.Event
 		return nil, 0, err
 	}
 
-	dataSQL := `SELECT id, camera_id, source, type, severity, status, message, metadata, recording_id, snapshot_path, started_at, ended_at, acknowledged_at, created_at FROM events` + whereClause
+	dataSQL := `SELECT ` + eventSelectCols + ` FROM events` + whereClause
 	dataSQL += " ORDER BY started_at DESC, id DESC"
 	if filter.Limit > 0 {
 		dataSQL += fmt.Sprintf(" LIMIT %d", filter.Limit)
@@ -117,7 +121,7 @@ func (d *DB) ListEvents(ctx context.Context, filter EventsFilter) ([]model.Event
 
 // GetEvent returns a single event by ID.
 func (d *DB) GetEvent(ctx context.Context, id int64) (*model.Event, error) {
-	q := `SELECT id, camera_id, source, type, severity, status, message, metadata, recording_id, snapshot_path, started_at, ended_at, acknowledged_at, created_at FROM events WHERE id=?;`
+	q := `SELECT ` + eventSelectCols + ` FROM events WHERE id=?;`
 	event, err := scanEvent(d.queryRowContext(ctx, q, id))
 	if err != nil {
 		if err == sql.ErrNoRows {
@@ -220,6 +224,7 @@ func scanEvent(row eventScanner) (model.Event, error) {
 		&endedAt,
 		&acknowledgedAt,
 		&createdAt,
+		&event.HasSnapshot,
 	)
 	if err != nil {
 		return model.Event{}, err

@@ -5,6 +5,7 @@ import base64
 import logging
 import threading
 from typing import Dict
+from urllib.parse import quote
 
 import requests
 import cv2
@@ -15,6 +16,7 @@ import supervision as sv
 from motion import MotionDetector
 from regions import compute_regions, reduce_detections
 from stationary import StationarySuppressor
+from intrusion import IntrusionMonitor, deliver_alarm, load_playback_tokens, load_rules, parse_rtsp_host, select_rtsp_url
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("gocv-yolo")
@@ -28,6 +30,10 @@ NMS_THRESHOLD = float(os.getenv("NMS_THRESHOLD", "0.4"))
 FRAME_SKIP = int(os.getenv("FRAME_SKIP", "5"))
 SYNC_INTERVAL = int(os.getenv("SYNC_INTERVAL", "30"))
 RTSP_PORT = int(os.getenv("RTSP_PORT", "15544"))
+RTSP_HOST = os.getenv("NVR_RTSP_HOST", "")
+RTSP_USER = os.getenv("RTSP_USER", "")
+RTSP_PASSWORD = os.getenv("RTSP_PASSWORD", "")
+ALARM_TOKEN = os.getenv("NVR_AI_ALARM_TOKEN", "")
 
 # Motion gating (frigate-style background-averaging detector)
 MOTION_ONLY = os.getenv("MOTION_ONLY", "true").lower() == "true"
@@ -49,6 +55,9 @@ STATIONARY_THRESHOLD = int(os.getenv("STATIONARY_THRESHOLD", "50"))
 # Global state
 model = None
 active_cameras = {}
+armed_rules = {}
+playback_tokens = {}
+alarm_camera_detection_webhook = True
 # Per-camera trackers for object tracking
 trackers: Dict[str, sv.ByteTrack] = {}
 ENABLE_TRACKING = os.getenv("ENABLE_TRACKING", "true").lower() == "true"
@@ -97,10 +106,33 @@ def fetch_cameras():
             return resp.json()
         else:
             logger.error(f"Failed to fetch cameras: HTTP {resp.status_code}")
-            return []
     except Exception as e:
         logger.error(f"Failed to fetch cameras: {e}")
-        return []
+
+
+def fetch_alarm_rtsp_url(camera_id):
+    path = f"/api/cameras/{quote(camera_id, safe='')}/protocols"
+    try:
+        response = requests.get(f"{NVR_URL.rstrip('/')}{path}", headers=get_auth_headers(), timeout=10)
+        response.raise_for_status()
+        protocols = response.json().get("protocols") or []
+        return select_rtsp_url(protocols, RTSP_USER, RTSP_PASSWORD, RTSP_HOST, playback_tokens)
+    except (requests.exceptions.RequestException, ValueError):
+        logger.warning("[%s] Could not get NVR playback protocols", camera_id)
+        return ""
+
+
+def refresh_alarm_camera_detection_webhook():
+    global alarm_camera_detection_webhook
+    try:
+        response = requests.get(f"{NVR_URL.rstrip('/')}/api/ai/status", headers=get_auth_headers(), timeout=5)
+        response.raise_for_status()
+        status = response.json()
+    except (requests.exceptions.RequestException, ValueError):
+        return
+    if isinstance(status, dict):
+        alarm_camera_detection_webhook = status.get("available") is True and status.get("backend") == "webhook"
+
 
 def get_stream_url(camera):
     """Get stream URL for a camera (prefer HTTP-FLV over RTSP)"""
@@ -116,37 +148,55 @@ def get_stream_url(camera):
     return f"http://{nvr_host}:18080/live/{camera_id}.flv"
 
 def draw_detections(frame, detections):
-    """Draw bounding boxes and labels on frame."""
+    """Annotate a detection frame while keeping neighboring labels legible."""
     h, w = frame.shape[:2]
+    font = cv2.FONT_HERSHEY_SIMPLEX
+    font_scale = min(0.75, max(0.38, w / 1750))
+    labels = []
     for det in detections:
         label = det.get("label", "")
         confidence = det.get("confidence", 0)
         box = det.get("box", [])
         track_id = det.get("track_id")
-
         if len(box) != 4:
             continue
 
-        # Convert normalized coordinates to pixel coordinates
         x, y, bw, bh = box
-        x1 = int(x * w)
-        y1 = int(y * h)
-        x2 = int((x + bw) * w)
-        y2 = int((y + bh) * h)
+        x1, y1 = max(0, int(x * w)), max(0, int(y * h))
+        x2, y2 = min(w - 1, int((x + bw) * w)), min(h - 1, int((y + bh) * h))
+        if x2 <= x1 or y2 <= y1:
+            continue
 
-        # Draw box
-        color = (0, 255, 0)  # Green
-        cv2.rectangle(frame, (x1, y1), (x2, y2), color, 2)
-
-        # Draw label
+        person = label.casefold() == "person"
+        color = (218, 194, 83) if person else (120, 186, 246)
+        cv2.rectangle(frame, (x1, y1), (x2, y2), color, 2, cv2.LINE_AA)
         text = f"{label} {confidence:.0%}"
         if track_id is not None:
             text += f" #{track_id}"
+        labels.append((person, confidence, text, color, x1, y1, y2))
 
-        # Background for text
-        (text_w, text_h), _ = cv2.getTextSize(text, cv2.FONT_HERSHEY_SIMPLEX, 0.6, 1)
-        cv2.rectangle(frame, (x1, y1 - text_h - 10), (x1 + text_w, y1), color, -1)
-        cv2.putText(frame, text, (x1, y1 - 5), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 0, 0), 1)
+    occupied = []
+    for _, _, text, color, x1, y1, y2 in sorted(labels, key=lambda item: item[:2], reverse=True):
+        (text_w, text_h), baseline = cv2.getTextSize(text, font, font_scale, 1)
+        tag_w, tag_h = text_w + 14, text_h + baseline + 6
+        if tag_w >= w or tag_h >= h:
+            continue
+        left = min(x1, w - tag_w - 1)
+        right = left + tag_w
+        # Prefer the upper edge, then use space near the lower edge for overlaps.
+        for top in (y1 - tag_h, y1 + 2, y2 + 2, y2 - tag_h):
+            bottom = top + tag_h
+            if top < 0 or bottom >= h or any(
+                left <= placed_right and right >= placed_left and top <= placed_bottom and bottom >= placed_top
+                for placed_left, placed_top, placed_right, placed_bottom in occupied
+            ):
+                continue
+            occupied.append((left, top, right, bottom))
+            cv2.rectangle(frame, (left, top), (right, bottom), (28, 25, 20), -1)
+            cv2.rectangle(frame, (left, top), (left + 2, bottom), color, -1)
+            cv2.putText(frame, text, (left + 8, top + text_h + 2), font, font_scale,
+                        (245, 246, 248), 1, cv2.LINE_AA)
+            break
 
     return frame
 
@@ -161,19 +211,52 @@ def encode_frame_base64(frame, quality=80):
         logger.warning(f"Failed to encode frame: {e}")
         return ""
 
-def send_webhook(camera_id, detections, frame_num, image_url=""):
+
+def encode_alarm_snapshot(frame):
+    height, width = frame.shape[:2]
+    scale = min(1.0, 1280 / max(height, width))
+    if scale < 1:
+        frame = cv2.resize(frame, (max(1, round(width * scale)), max(1, round(height * scale))),
+                           interpolation=cv2.INTER_AREA)
+    for quality in (80, 60):
+        ok, jpeg = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, quality])
+        if ok and 0 < jpeg.nbytes <= 2 * 1024 * 1024:
+            return base64.b64encode(jpeg).decode("ascii")
+    return ""
+
+
+def send_intrusions(camera_id, events, frame):
+    if not events:
+        return
+    try:
+        snapshot = encode_alarm_snapshot(frame)
+    except cv2.error:
+        snapshot = ""
+    if not snapshot:
+        logger.warning("[%s] Could not encode the intrusion snapshot", camera_id)
+        return
+    url = f"{NVR_URL.rstrip('/')}/api/ai/alarms"
+    for event in events:
+        event["snapshot_jpeg"] = snapshot
+        status = deliver_alarm(requests.post, url, ALARM_TOKEN, event)
+        if status not in (200, 201):
+            logger.warning("[%s] Could not deliver intrusion %s (status %s)",
+                           camera_id, event["event_id"], status)
+
+def send_webhook(camera_id, detections, frame_num, frame_read_ms, image_url=""):
     """Send detection results to lalmax-nvr webhook.
 
     Args:
         camera_id: Camera identifier
         detections: List of detection results
         frame_num: Frame number (PTS)
+        frame_read_ms: Unix time in milliseconds when the detector read the frame
         image_url: Optional base64 encoded image for multimodal analysis
     """
     payload = {
         "camera_id": camera_id,
         "pts": frame_num,
-        "timestamp": int(time.time() * 1000),
+        "timestamp": frame_read_ms,
         "detections": detections
     }
 
@@ -224,57 +307,90 @@ def detect_in_regions(frame, detection_regions):
     return detections
 
 
-def track_and_filter(camera_id, merged, suppressor):
-    """Run ByteTrack over merged detections and suppress stationary objects.
-
-    Returns (payload_detections, active_boxes) where active_boxes feed the
-    next frame's region computation.
-    """
+def track_detections(camera_id, merged):
     tracker = get_tracker(camera_id)
     sv_detections = sv.Detections(
-        xyxy=np.array([d["box_xyxy"] for d in merged], dtype=np.float32),
+        xyxy=np.array([d["box_xyxy"] for d in merged], dtype=np.float32).reshape(-1, 4),
         confidence=np.array([d["confidence"] for d in merged], dtype=np.float32),
         class_id=np.array([d["class_id"] for d in merged], dtype=int),
     )
     sv_detections = tracker.update_with_detections(sv_detections)
 
     payload = []
-    active_boxes = []
     for i in range(len(sv_detections)):
         x1, y1, x2, y2 = sv_detections.xyxy[i]
         class_id = int(sv_detections.class_id[i]) if sv_detections.class_id is not None else 0
         confidence = float(sv_detections.confidence[i]) if sv_detections.confidence is not None else 0.0
         track_id = sv_detections.tracker_id[i] if sv_detections.tracker_id is not None else None
 
-        box_xyxy = (int(x1), int(y1), int(x2), int(y2))
+        payload.append({
+            "class_id": class_id,
+            "confidence": confidence,
+            "box_xyxy": (int(x1), int(y1), int(x2), int(y2)),
+            "track_id": int(track_id) if track_id is not None else None,
+        })
+    return payload
+
+
+def filter_stationary(tracks, suppressor):
+    payload = []
+    active_boxes = []
+    for detection in tracks:
+        track_id = detection["track_id"]
+        box_xyxy = detection["box_xyxy"]
         state = "active"
         if track_id is not None:
-            state = suppressor.update(int(track_id), box_xyxy)
+            state = suppressor.update(track_id, box_xyxy)
         if state == "stationary":
             bump_stat("detections_suppressed")
             continue
         if state == "active":
             active_boxes.append(box_xyxy)
 
-        payload.append({
-            "class_id": class_id,
-            "confidence": confidence,
-            "box_xyxy": box_xyxy,
-            "track_id": int(track_id) if track_id is not None else None,
-        })
+        payload.append(detection)
     return payload, active_boxes
 
 
-def process_stream(camera_id, camera_name, stream_url):
-    """Process a single camera stream"""
-    logger.info(f"[{camera_id}] Starting AI detection for: {camera_name} ({stream_url})")
+def alarm_detections(tracks, width, height):
+    for track in tracks:
+        if model.names[track["class_id"]] != "person" or track["track_id"] is None:
+            continue
+        x1, y1, x2, y2 = track["box_xyxy"]
+        left, top = max(0, x1), max(0, y1)
+        right, bottom = min(width, x2), min(height, y2)
+        if right <= left or bottom <= top:
+            continue
+        yield {
+            "label": "person",
+            "track_id": track["track_id"],
+            "box": [left / width, top / height, (right - left) / width, (bottom - top) / height],
+        }
 
-    while True:
+
+def process_stream(camera_id, camera_name, stream_url, rules, stop_event):
+    """Process both detections and optional intrusion rules from one stream."""
+    logger.info("[%s] Starting AI detection for %s", camera_id, camera_name)
+    intrusion_monitor = IntrusionMonitor(rules) if rules else None
+
+    while not stop_event.is_set():
+        cap = None
+        reconnect_delay = 2
         try:
-            cap = cv2.VideoCapture(stream_url)
+            if intrusion_monitor:
+                stream_url = fetch_alarm_rtsp_url(camera_id)
+                if not stream_url:
+                    logger.warning("[%s] NVR RTSP playback is unavailable; retrying", camera_id)
+                    stop_event.wait(5)
+                    continue
+                cap = cv2.VideoCapture(stream_url, cv2.CAP_FFMPEG, [
+                    cv2.CAP_PROP_OPEN_TIMEOUT_MSEC, 5000,
+                    cv2.CAP_PROP_READ_TIMEOUT_MSEC, 5000,
+                ])
+            else:
+                cap = cv2.VideoCapture(stream_url)
             if not cap.isOpened():
                 logger.error(f"[{camera_id}] Failed to open stream, retrying in 5s...")
-                time.sleep(5)
+                stop_event.wait(5)
                 continue
 
             logger.info(f"[{camera_id}] Connected to stream")
@@ -285,7 +401,7 @@ def process_stream(camera_id, camera_name, stream_url):
             # processed frame; they get regions even without motion
             object_boxes = []
 
-            while True:
+            while not stop_event.is_set():
                 ret, frame = cap.read()
                 if not ret:
                     logger.warning(f"[{camera_id}] Stream ended, reconnecting...")
@@ -295,12 +411,13 @@ def process_stream(camera_id, camera_name, stream_url):
                 if frame_count % FRAME_SKIP != 0:
                     continue
 
+                frame_read_ms = time.time_ns() // 1_000_000
                 bump_stat("frames_processed")
                 h, w = frame.shape[:2]
 
                 # motion gating: cluster motion + tracked object boxes into
                 # square regions; only those crops go through the model
-                if MOTION_ONLY:
+                if MOTION_ONLY and intrusion_monitor is None:
                     if motion_detector is None:
                         motion_detector = MotionDetector(
                             (h, w),
@@ -327,9 +444,16 @@ def process_stream(camera_id, camera_name, stream_url):
                 raw_detections = detect_in_regions(frame, detection_regions)
                 merged = reduce_detections(raw_detections)
 
+                tracks = []
+                if intrusion_monitor or (merged and ENABLE_TRACKING):
+                    tracks = track_detections(camera_id, merged)
+                if intrusion_monitor:
+                    events = intrusion_monitor.observe(alarm_detections(tracks, w, h))
+                    send_intrusions(camera_id, events, frame)
+
                 detections = []
                 if merged and ENABLE_TRACKING:
-                    payload, object_boxes = track_and_filter(camera_id, merged, suppressor)
+                    payload, object_boxes = filter_stationary(tracks, suppressor)
                     for p in payload:
                         x1, y1, x2, y2 = p["box_xyxy"]
                         detections.append({
@@ -352,27 +476,43 @@ def process_stream(camera_id, camera_name, stream_url):
 
                 suppressor.prune()
 
-                if detections:
+                if detections and (intrusion_monitor is None or alarm_camera_detection_webhook):
                     logger.info(f"[{camera_id}] Detected {len(detections)} objects in {len(detection_regions)} region(s)")
                     # Draw detections on frame and encode
                     annotated_frame = draw_detections(frame.copy(), detections)
                     image_url = encode_frame_base64(annotated_frame)
-                    send_webhook(camera_id, detections, frame_count, image_url)
-                else:
+                    send_webhook(camera_id, detections, frame_count, frame_read_ms, image_url)
+                elif not detections:
                     logger.debug(f"[{camera_id}] Frame {frame_count}: No objects detected")
 
-            cap.release()
-            time.sleep(2)
-
         except Exception as e:
-            logger.error(f"[{camera_id}] Error: {e}")
-            time.sleep(5)
+            # Capture errors can contain the authenticated playback URL.
+            logger.error("[%s] Detector error: %s", camera_id, type(e).__name__ if intrusion_monitor else e)
+            reconnect_delay = 5
+        finally:
+            if cap is not None:
+                cap.release()
+        stop_event.wait(reconnect_delay)
 
 def sync_cameras():
-    """Sync camera list from NVR and start processing for new cameras"""
-    global active_cameras
-
+    """Start new camera workers and stop armed workers for disabled devices."""
     cameras = fetch_cameras()
+    if not isinstance(cameras, list):
+        return
+    if armed_rules:
+        refresh_alarm_camera_detection_webhook()
+
+    enabled_ids = {camera.get("id") for camera in cameras if camera.get("enabled")}
+    for camera_id in armed_rules:
+        task = active_cameras.get(camera_id)
+        if task is None:
+            continue
+        thread, stop_event = task
+        if camera_id not in enabled_ids:
+            stop_event.set()
+        if not thread.is_alive():
+            active_cameras.pop(camera_id, None)
+            trackers.pop(camera_id, None)
 
     for cam in cameras:
         cam_id = cam.get("id", "")
@@ -382,26 +522,24 @@ def sync_cameras():
         if not cam.get("enabled", False):
             continue
 
+        rules = armed_rules.get(cam_id, ())
         protocol = cam.get("protocol", "")
-        if protocol not in ("onvif", "rtsp"):
+        if not rules and protocol not in ("onvif", "rtsp"):
             continue
 
         if cam_id in active_cameras:
             continue
 
-        stream_url = get_stream_url(cam)
-        if not stream_url:
-            logger.warning(f"No stream URL for camera {cam_id}, skipping")
-            continue
-
-        active_cameras[cam_id] = True
+        stream_url = "" if rules else get_stream_url(cam)
+        stop_event = threading.Event()
 
         # Start processing in a separate thread
         thread = threading.Thread(
             target=process_stream,
-            args=(cam_id, cam.get("name", "Unknown"), stream_url),
+            args=(cam_id, cam.get("name", "Unknown"), stream_url, rules, stop_event),
             daemon=True
         )
+        active_cameras[cam_id] = (thread, stop_event)
         thread.start()
         logger.info(f"Started processing for camera: {cam_id}")
 
@@ -446,13 +584,31 @@ def health_check():
     server.serve_forever()
 
 def main():
-    global model
+    global model, armed_rules, playback_tokens, RTSP_HOST
+
+    try:
+        if FRAME_SKIP < 1:
+            raise ValueError("FRAME_SKIP must be a positive integer")
+        if not 0 <= CONFIDENCE <= 1 or not 0 <= NMS_THRESHOLD <= 1:
+            raise ValueError("CONFIDENCE and NMS_THRESHOLD must be between 0 and 1")
+        armed_rules = load_rules(os.getenv("NVR_AI_RULES_FILE", ""))
+        if armed_rules:
+            if not ALARM_TOKEN or ALARM_TOKEN != ALARM_TOKEN.strip():
+                raise ValueError("NVR_AI_ALARM_TOKEN is required for intrusion rules")
+            if RTSP_PASSWORD and not RTSP_USER:
+                raise ValueError("RTSP_USER is required when RTSP_PASSWORD is set")
+            RTSP_HOST = parse_rtsp_host(RTSP_HOST)
+            playback_tokens = load_playback_tokens(os.getenv("NVR_RTSP_PLAYBACK_TOKENS", ""))
+    except (OSError, ValueError) as error:
+        raise SystemExit(f"Invalid AI detector configuration: {error}") from None
 
     logger.info(f"NVR URL: {NVR_URL}")
     logger.info(f"YOLO Model: {YOLO_MODEL}")
     logger.info(f"Confidence: {CONFIDENCE}")
     logger.info(f"Frame Skip: {FRAME_SKIP}")
     logger.info(f"Motion gating: {MOTION_ONLY} (threshold={MOTION_THRESHOLD}, region_min={REGION_MIN_SIZE}, stationary_threshold={STATIONARY_THRESHOLD})")
+    if armed_rules:
+        logger.info("Intrusion rules enabled for %d cameras", len(armed_rules))
 
     # Load YOLO model
     logger.info(f"Loading YOLO model: {YOLO_MODEL}")
@@ -466,9 +622,6 @@ def main():
     # Start camera sync loop
     sync_thread = threading.Thread(target=camera_sync_loop, daemon=True)
     sync_thread.start()
-
-    # Initial sync
-    sync_cameras()
 
     # Keep running
     logger.info("Service started, waiting for cameras...")

@@ -1,7 +1,7 @@
 import { render, fireEvent, cleanup, waitFor } from '@testing-library/svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import Events from '../routes/Events.svelte';
-import { acknowledgeEvent, createAlarmRule, listAlarmRules, listCameras, listEvents } from '$lib/api';
+import { acknowledgeEvent, createAlarmRule, getEventSnapshot, listAlarmRules, listCameras, listEvents } from '$lib/api';
 import type { EventsResponse } from '$lib/api';
 import { i18nState } from '$lib/i18n';
 
@@ -10,6 +10,7 @@ vi.mock('$lib/api', async (importOriginal) => {
   return {
     ...actual,
     listEvents: vi.fn(),
+    getEventSnapshot: vi.fn(),
     acknowledgeEvent: vi.fn(),
     listCameras: vi.fn(),
     listAlarmRules: vi.fn(),
@@ -30,6 +31,16 @@ const event = {
   metadata: '{}',
   started_at: '2026-01-01T00:00:00Z',
   created_at: '2026-01-01T00:00:00Z',
+};
+
+const intrusion = {
+  ...event,
+  id: 2,
+  source: 'ai',
+  type: 'ai_intrusion',
+  message: 'Person entered the entrance zone',
+  metadata: '{"zone_id":"entrance"}',
+  has_snapshot: true,
 };
 
 beforeEach(() => {
@@ -103,5 +114,69 @@ describe('Event Center', () => {
 
     await waitFor(() => expect(view.queryByText('Stale previous filter result')).toBeNull());
     expect(view.getByText('Camera disconnected')).toBeTruthy();
+  });
+});
+
+describe('Alarm snapshot', () => {
+  const createObjectURL = vi.fn(() => 'blob:alarm-snapshot');
+  const revokeObjectURL = vi.fn();
+  const dialog = HTMLDialogElement.prototype;
+  const originalShowModal = Object.getOwnPropertyDescriptor(dialog, 'showModal');
+  const originalClose = Object.getOwnPropertyDescriptor(dialog, 'close');
+
+  beforeEach(() => {
+    Object.defineProperty(dialog, 'showModal', {
+      configurable: true,
+      value(this: HTMLDialogElement) { this.setAttribute('open', ''); },
+    });
+    Object.defineProperty(dialog, 'close', {
+      configurable: true,
+      value(this: HTMLDialogElement) {
+        this.removeAttribute('open');
+        this.dispatchEvent(new Event('close'));
+      },
+    });
+    vi.stubGlobal('URL', Object.assign(class extends URL {}, { createObjectURL, revokeObjectURL }));
+    vi.mocked(getEventSnapshot).mockReset();
+    vi.mocked(listEvents).mockResolvedValue({ events: [intrusion, event], total: 2, limit: 20, offset: 0 });
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.unstubAllGlobals();
+    if (originalShowModal) Object.defineProperty(dialog, 'showModal', originalShowModal);
+    else Reflect.deleteProperty(dialog, 'showModal');
+    if (originalClose) Object.defineProperty(dialog, 'close', originalClose);
+    else Reflect.deleteProperty(dialog, 'close');
+  });
+
+  it('shows authenticated snapshot evidence for an intrusion and releases it on close', async () => {
+    vi.mocked(getEventSnapshot).mockResolvedValue(new Blob(['jpeg'], { type: 'image/jpeg' }));
+    const view = render(Events);
+    await view.findByText('Zone intrusion');
+    expect(view.getAllByRole('button', { name: 'View alarm snapshot' })).toHaveLength(1);
+    await fireEvent.click(view.getByRole('button', { name: 'View alarm snapshot' }));
+
+    expect(getEventSnapshot).toHaveBeenCalledWith(intrusion.id, expect.any(AbortSignal));
+    expect(view.getByRole('dialog', { name: 'Alarm snapshot' })).toBeTruthy();
+    expect(view.getByText(/Zone entrance/)).toBeTruthy();
+    expect((await view.findByRole('img', { name: 'Alarm snapshot' })).getAttribute('src')).toBe('blob:alarm-snapshot');
+
+    await fireEvent.click(view.getByRole('button', { name: 'Close alarm snapshot' }));
+    expect(view.queryByRole('dialog')).toBeNull();
+    expect(revokeObjectURL).toHaveBeenCalledWith('blob:alarm-snapshot');
+  });
+
+  it('offers a retry when loading the snapshot fails', async () => {
+    vi.mocked(getEventSnapshot)
+      .mockRejectedValueOnce(new Error('HTTP 503'))
+      .mockResolvedValueOnce(new Blob(['jpeg'], { type: 'image/jpeg' }));
+    const view = render(Events);
+    await fireEvent.click(await view.findByRole('button', { name: 'View alarm snapshot' }));
+
+    expect((await view.findByRole('alert')).textContent).toContain('The alarm snapshot could not be loaded.');
+    await fireEvent.click(view.getByRole('button', { name: 'Retry' }));
+    expect(await view.findByRole('img', { name: 'Alarm snapshot' })).toBeTruthy();
+    expect(getEventSnapshot).toHaveBeenCalledTimes(2);
   });
 });
