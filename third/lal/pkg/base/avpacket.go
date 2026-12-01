@@ -54,6 +54,7 @@ type AvPacket struct {
 	Timestamp   int64 // 如无特殊说明，此字段是Dts
 	Pts         int64
 	Payload     []byte
+	VideoAccessUnitContinues bool // local H.264 fragment; more RTP-visible NAL units follow
 }
 
 func (packet *AvPacket) IsAudio() bool {
