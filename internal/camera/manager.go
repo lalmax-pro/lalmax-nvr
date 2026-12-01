@@ -1830,6 +1830,23 @@ func (cm *CameraManager) ArchiveCamera(ctx context.Context, cameraID string) err
 	return nil
 }
 
+// CreateGB28181Camera synchronizes runtime only after the camera and stream
+// binding commit. Stop may cancel the write but never takes the camera lock.
+func (cm *CameraManager) CreateGB28181Camera(ctx context.Context, id, name, url string) error {
+	unlock := cm.lockCamera(id)
+	defer unlock()
+	if cm.db == nil {
+		return fmt.Errorf("camera repository unavailable")
+	}
+	cam, err := cm.db.CreateGB28181Camera(ctx, id, name, url)
+	if err != nil {
+		return err
+	}
+	// A Stop after commit must not leave durable settings without runtime
+	// configuration. Reconciliation does not start the stream or recorder.
+	return cm.syncGB28181Runtime(context.WithoutCancel(ctx), *cam, false, "")
+}
+
 // SyncGB28181Camera reconciles persisted settings without starting or replacing
 // a recorder. The database owns persisted fields; the stream binding is stable.
 func (cm *CameraManager) SyncGB28181Camera(ctx context.Context, id string, archived bool) error {
@@ -1870,29 +1887,37 @@ func (cm *CameraManager) SyncGB28181Camera(ctx context.Context, id string, archi
 			continue
 		}
 		cam.StreamID = id
-		cm.mu.Lock()
-		// If the archive transaction has committed, reconcile runtime to that
-		// durable state even if Stop arrived after commit admission.
-		if err := ctx.Err(); err != nil && !row.Archived {
-			cm.mu.Unlock()
-			return err
+		if row.Archived {
+			// Archive restoration has committed. Reconcile runtime even
+			// when Stop arrived after commit admission.
+			ctx = context.WithoutCancel(ctx)
 		}
-		for i := range cm.cfg.Cameras {
-			if cm.cfg.Cameras[i].ID == id {
-				cm.cfg.Cameras[i] = cam
-				cm.mu.Unlock()
-				logger.Info("[GB28181][CAMERA_SYNC]", "camera_id", id, "stream_id", id,
-					"enabled", cam.Enabled, "archived", archived, "db_exists", true, "runtime_exists", true, "recorder_status", row.Status, "action", "update_runtime", "result", "ok")
-				return nil
-			}
-		}
-		cm.cfg.Cameras = append(cm.cfg.Cameras, cam)
-		cm.mu.Unlock()
-		logger.Info("[GB28181][CAMERA_SYNC]", "camera_id", id, "stream_id", id,
-			"enabled", cam.Enabled, "archived", archived, "db_exists", true, "runtime_exists", false, "recorder_status", row.Status, "action", "insert_runtime", "result", "ok")
-		return nil
+		return cm.syncGB28181Runtime(ctx, cam, archived, row.Status)
 	}
 	return &model.CameraNotFoundError{CameraID: id}
+}
+
+// syncGB28181Runtime requires the caller to hold the per-camera lock.
+func (cm *CameraManager) syncGB28181Runtime(ctx context.Context, cam config.CameraConfig, archived bool, status model.RecorderStatus) error {
+	cm.mu.Lock()
+	if err := ctx.Err(); err != nil {
+		cm.mu.Unlock()
+		return err
+	}
+	for i := range cm.cfg.Cameras {
+		if cm.cfg.Cameras[i].ID == cam.ID {
+			cm.cfg.Cameras[i] = cam
+			cm.mu.Unlock()
+			logger.Info("[GB28181][CAMERA_SYNC]", "camera_id", cam.ID, "stream_id", cam.StreamID,
+				"enabled", cam.Enabled, "archived", archived, "db_exists", true, "runtime_exists", true, "recorder_status", status, "action", "update_runtime", "result", "ok")
+			return nil
+		}
+	}
+	cm.cfg.Cameras = append(cm.cfg.Cameras, cam)
+	cm.mu.Unlock()
+	logger.Info("[GB28181][CAMERA_SYNC]", "camera_id", cam.ID, "stream_id", cam.StreamID,
+		"enabled", cam.Enabled, "archived", archived, "db_exists", true, "runtime_exists", false, "recorder_status", status, "action", "insert_runtime", "result", "ok")
+	return nil
 }
 
 // RestoreArchivedCamera restores an archived camera back into the active config.

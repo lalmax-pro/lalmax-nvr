@@ -249,11 +249,7 @@ func (h *Handler) ensureGB28181Camera(ctx context.Context, deviceID, channelID, 
 		cameraURL = fmt.Sprintf("rtsp://127.0.0.1:5544/live/%s", streamID)
 	}
 
-	if err := h.db.UpsertCamera(ctx, streamID, cameraName, "gb28181", "h264",
-		cameraURL, "", "", true, "", "", ""); err != nil {
-		return err
-	}
-	return h.syncGB28181Camera(ctx, streamID, false)
+	return h.camMgr.CreateGB28181Camera(ctx, streamID, cameraName, cameraURL)
 }
 
 func (h *Handler) syncGB28181Camera(ctx context.Context, streamID string, archived bool) error {

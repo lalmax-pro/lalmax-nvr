@@ -3,6 +3,7 @@ package storage
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"strings"
 
@@ -21,7 +22,42 @@ func (d *DB) SaveCameraExtras(ctx context.Context, cam config.CameraConfig) erro
 
 // ListCameraConfigs returns runtime camera configs from the database (including passwords).
 func (d *DB) ListCameraConfigs(ctx context.Context) ([]config.CameraConfig, error) {
-	return listCameraConfigs(ctx, d.queryContext, "")
+	return listCameraConfigs(ctx, d.queryContext, "", "")
+}
+
+// CreateGB28181Camera commits the camera and both representations of the stream
+// binding together. An existing camera or binding is not overwritten.
+func (d *DB) CreateGB28181Camera(ctx context.Context, id, name, url string) (*config.CameraConfig, error) {
+	raw, err := json.Marshal(cameraExtras{StreamID: id})
+	if err != nil {
+		return nil, err
+	}
+	tx, err := d.beginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+
+	if _, err = tx.ExecContext(ctx, `INSERT INTO cameras (id, name, protocol, encoding, url, enabled, extras_json)
+		VALUES (?, ?, 'gb28181', 'h264', ?, 1, ?)`, id, name, url, string(raw)); err != nil {
+		return nil, err
+	}
+	if _, err = tx.ExecContext(ctx, `INSERT INTO stream_bindings (stream_id, camera_id) VALUES (?, ?)`, id, id); err != nil {
+		return nil, err
+	}
+	configs, err := listCameraConfigs(ctx, tx.QueryContext, "", id)
+	if err != nil {
+		return nil, err
+	}
+	if len(configs) != 1 || configs[0].ID != id {
+		return nil, sql.ErrNoRows
+	}
+	// The transaction uses the play context so Stop or peer BYE can cancel
+	// it before commit, without waiting for the database or runtime locks.
+	if err = tx.Commit(); err != nil {
+		return nil, err
+	}
+	return &configs[0], nil
 }
 
 // RestoreCameraRuntime validates runtime config before changing archive state.
@@ -32,7 +68,7 @@ func (d *DB) RestoreCameraRuntime(ctx context.Context, id string) (*config.Camer
 		return nil, err
 	}
 	defer tx.Rollback()
-	configs, err := listCameraConfigs(ctx, tx.QueryContext, id)
+	configs, err := listCameraConfigs(ctx, tx.QueryContext, id, "")
 	if err != nil {
 		return nil, err
 	}
@@ -69,12 +105,18 @@ func (d *DB) RestoreCameraRuntime(ctx context.Context, id string) (*config.Camer
 	return target, nil
 }
 
-func listCameraConfigs(ctx context.Context, query func(context.Context, string, ...any) (*sql.Rows, error), archivedID string) ([]config.CameraConfig, error) {
+func listCameraConfigs(ctx context.Context, query func(context.Context, string, ...any) (*sql.Rows, error), archivedID, onlyID string) ([]config.CameraConfig, error) {
+	filter := `WHERE archived=0 OR (id=? AND ?<>'')`
+	args := []any{archivedID, archivedID}
+	if onlyID != "" {
+		filter = `WHERE archived=0 AND id=?`
+		args = []any{onlyID}
+	}
 	rows, err := query(ctx, `SELECT id, name, protocol, encoding, rtsp_transport, url, username, password, enabled,
 		onvif_endpoint, profile_token, stream_encoding, extras_json,
 		merge_enabled, merge_check_interval, merge_window_size, merge_batch_limit, merge_min_segment_age, merge_min_segments_to_merge, merge_rolling_enabled, merge_rolling_debounce,
 		COALESCE(activation_state,'active'), COALESCE(stable_id,'')
-		FROM cameras WHERE archived=0 OR (id=? AND ?<>'') ORDER BY id`, archivedID, archivedID)
+		FROM cameras `+filter+` ORDER BY id`, args...)
 	if err != nil {
 		return nil, err
 	}

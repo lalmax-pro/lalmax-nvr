@@ -2460,23 +2460,29 @@ func TestIssue74GB28181ConfigFailurePreservesArchiveAndStopsOwnedEnsure(t *testi
 
 // Delays only the first request's camera write, without blocking the database.
 type gb74PlayWriteGate struct {
-	storage.APIRepository
-	entered chan struct{}
-	release chan struct{}
-	err     error
+	storage.CameraManagerRepository
+	entered     chan context.Context
+	release     chan struct{}
+	err         error
+	afterCommit bool
 }
 
-func (g *gb74PlayWriteGate) SetCameraStream(ctx context.Context, streamID, cameraID string) error {
-	close(g.entered)
-	select {
-	case <-g.release:
-	case <-ctx.Done():
-		return ctx.Err()
+func (g *gb74PlayWriteGate) CreateGB28181Camera(ctx context.Context, id, name, url string) (*config.CameraConfig, error) {
+	if g.afterCommit {
+		cam, err := g.CameraManagerRepository.CreateGB28181Camera(ctx, id, name, url)
+		if err != nil {
+			return nil, err
+		}
+		g.entered <- ctx
+		<-g.release
+		return cam, nil
 	}
+	g.entered <- ctx
+	<-g.release
 	if g.err != nil {
-		return g.err
+		return nil, g.err
 	}
-	return g.APIRepository.SetCameraStream(ctx, streamID, cameraID)
+	return g.CameraManagerRepository.CreateGB28181Camera(ctx, id, name, url)
 }
 
 func TestIssue74GB28181EnsureDoesNotReuseProvisionalSession(t *testing.T) {
@@ -2487,8 +2493,8 @@ func TestIssue74GB28181EnsureDoesNotReuseProvisionalSession(t *testing.T) {
 	for _, h := range []*Handler{a, b} {
 		h.camMgr = camera.NewCameraManager(&config.Config{Storage: config.StorageConfig{SegmentDuration: "1m"}}, nil, f.db, "")
 	}
-	gate := &gb74PlayWriteGate{APIRepository: f.db, entered: make(chan struct{}), release: make(chan struct{}), err: errors.New("test provisioning failure")}
-	a.db = gate
+	gate := &gb74PlayWriteGate{CameraManagerRepository: f.db, entered: make(chan context.Context, 1), release: make(chan struct{}), err: errors.New("test provisioning failure")}
+	a.camMgr = camera.NewCameraManager(&config.Config{}, nil, gate, "")
 	release := sync.OnceFunc(func() { close(gate.release) })
 	defer release()
 	body := fmt.Sprintf(`{"device_id":%q,"channel_id":%q,"ensure":true}`, device, device)
@@ -2664,4 +2670,90 @@ func TestIssue74GB28181StopDoesNotWaitForArchiveRestore(t *testing.T) {
 		t.Fatal("committed Play did not reconcile")
 	}
 	assertArchiveState(false)
+}
+
+func TestIssue74GB28181StopDuringFirstCameraCreation(t *testing.T) {
+	for _, afterCommit := range []bool{false, true} {
+		t.Run(fmt.Sprintf("afterCommit=%t", afterCommit), func(t *testing.T) {
+			engine := gb74NewMediaEngine()
+			f := gb74NewFixture(t, engine)
+			const device = "32010000001327000022"
+			const name = "new camera"
+			f.seed(device, gb74Channel(device, name))
+			id := gb28181.StreamID(device, device)
+			body := fmt.Sprintf(`{"device_id":%q,"channel_id":%q}`, device, device)
+
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			h := f.handler()
+			gate := &gb74PlayWriteGate{CameraManagerRepository: f.db, entered: make(chan context.Context, 1), release: make(chan struct{}), afterCommit: afterCommit}
+			release := sync.OnceFunc(func() { close(gate.release) })
+			defer release()
+			h.camMgr = camera.NewCameraManager(&config.Config{}, nil, gate, "")
+
+			playDone := make(chan *httptest.ResponseRecorder, 1)
+			go func() { playDone <- gb74Call(h.handleGB28181Play, "POST", "/play", body, nil) }()
+			var playCtx context.Context
+			select {
+			case playCtx = <-gate.entered:
+			case <-ctx.Done():
+				t.Fatal("Play never reached camera creation")
+			}
+			if h.camMgr.GetCameraConfig(id) != nil {
+				t.Fatal("camera reached runtime before reconciliation")
+			}
+
+			stopDone := make(chan *httptest.ResponseRecorder, 1)
+			go func() { stopDone <- gb74Call(h.handleGB28181StopPlay, "POST", "/stop", body, nil) }()
+			select {
+			case res := <-stopDone:
+				gb74Status(t, res, http.StatusOK)
+			case <-ctx.Done():
+				t.Fatal("Stop waited for camera creation")
+			}
+			if !errors.Is(context.Cause(playCtx), gb28181.ErrPlaySessionEnded) {
+				t.Fatalf("camera transaction context was not canceled: %v", context.Cause(playCtx))
+			}
+			engine.mu.Lock()
+			stops := engine.rtpStopCalls
+			engine.mu.Unlock()
+			if stops != 1 {
+				t.Fatalf("Stop did not close RTP before releasing the camera gate: %d closes", stops)
+			}
+			release()
+			wantStatus := http.StatusConflict
+			if afterCommit {
+				wantStatus = http.StatusOK
+			}
+			select {
+			case res := <-playDone:
+				gb74Status(t, res, wantStatus)
+			case <-ctx.Done():
+				t.Fatal("Play did not finish after releasing the camera gate")
+			}
+
+			row, err := f.db.GetCamera(ctx, id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			binding, err := f.db.GetStreamBinding(ctx, id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			runtime := h.camMgr.GetCameraConfig(id)
+			if afterCommit {
+				if row == nil || binding == nil || binding.CameraID != id ||
+					runtime == nil || runtime.StreamID != id || runtime.Name != name {
+					t.Fatalf("committed camera not fully reconciled: camera=%v binding=%v runtime=%v", row, binding, runtime)
+				}
+			} else {
+				if row != nil || binding != nil || runtime != nil {
+					t.Fatalf("canceled Play left partial camera settings: camera=%v binding=%v runtime=%v", row, binding, runtime)
+				}
+				// A canceled first Play leaves the channel usable.
+				h.camMgr = camera.NewCameraManager(&config.Config{}, nil, f.db, "")
+				gb74Status(t, gb74Call(h.handleGB28181Play, "POST", "/play", body, nil), http.StatusOK)
+			}
+		})
+	}
 }
