@@ -484,7 +484,7 @@ voip:
 #   multimodal:
 #     enabled: false
 #     provider: "deepseek"              # Select one entry in providers
-#     analysis_prompt: ""
+#     analysis_prompt: ""             # Empty uses a short, image-only description prompt
 #     analysis_interval: "5m"
 #     save_results: false
 #     max_results: 1000

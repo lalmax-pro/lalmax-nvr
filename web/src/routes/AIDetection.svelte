@@ -45,7 +45,9 @@
   let normalizedAnalysisLabel = $derived(normalizeLabel(analysisLabel));
   let analyses = $derived(multimodalEvents.filter((event) =>
     (!selectedCamera || event.camera_id === selectedCamera) &&
-    (!normalizedAnalysisLabel || event.labels?.some((label) => normalizeLabel(label).includes(normalizedAnalysisLabel))),
+    (!normalizedAnalysisLabel ||
+      event.labels?.some((label) => normalizeLabel(label).includes(normalizedAnalysisLabel)) ||
+      event.trigger_detections?.some(({ label }) => normalizeLabel(label).includes(normalizedAnalysisLabel))),
   ));
   let detailDialog: HTMLDialogElement;
   let detailEvent = $state.raw<AiDetectionEvent | null>(null);
@@ -208,24 +210,14 @@
     detailDialog.showModal();
   }
 
-  // Get safety level color
-  function getSafetyLevelColor(analysis: string): string {
-    if (analysis.includes('危险') || analysis.includes('警告')) {
-      return 'bg-red-100 text-red-800 dark:bg-red-900 dark:text-red-200';
+  function analysisVerdict(level: MultimodalAnalysisEvent['risk_level']) {
+    switch (level) {
+      case 'normal': return { label: '正常', tone: 'bg-green-100 text-green-800 dark:bg-green-900 dark:text-green-200' };
+      case 'caution': return { label: '注意', tone: 'bg-yellow-100 text-yellow-800 dark:bg-yellow-900 dark:text-yellow-200' };
+      case 'warning': return { label: '警告', tone: 'bg-amber-100 text-amber-900 dark:bg-amber-900 dark:text-amber-100' };
+      case 'danger': return { label: '危险', tone: 'bg-red-100 text-red-800 dark:bg-red-900 dark:text-red-200' };
+      default: return { label: '未判定', tone: 'th-bg-tertiary th-text-secondary' };
     }
-    if (analysis.includes('注意')) {
-      return 'bg-yellow-100 text-yellow-800 dark:bg-yellow-900 dark:text-yellow-200';
-    }
-    return 'bg-green-100 text-green-800 dark:bg-green-900 dark:text-green-200';
-  }
-
-  // Extract safety level from analysis
-  function extractSafetyLevel(analysis: string): string {
-    const levels = ['危险', '警告', '注意', '正常'];
-    for (const level of levels) {
-      if (analysis.includes(level)) return level;
-    }
-    return '正常';
   }
 
   onMount(() => {
@@ -459,7 +451,9 @@
       {:else}
         <div class="space-y-4 max-h-[600px] overflow-y-auto">
           {#each analyses as event}
-            <div class="border rounded-lg th-border overflow-hidden">
+            {@const evidence = Array.isArray(event.evidence) ? event.evidence.filter((item) => typeof item === 'string' && item.trim()) : []}
+            {@const verdict = analysisVerdict(evidence.length ? event.risk_level : undefined)}
+            <article aria-label="分析记录" class="border rounded-lg th-border overflow-hidden">
               <!-- Header -->
               <div class="p-4 bg-gray-50 dark:bg-gray-800 border-b th-border">
                 <div class="flex items-center justify-between">
@@ -476,9 +470,8 @@
                     </div>
                   </div>
 
-                  <!-- Safety Level Badge -->
-                  <span class="px-3 py-1 text-sm font-medium rounded-full {getSafetyLevelColor(event.analysis)}">
-                    {extractSafetyLevel(event.analysis)}
+                  <span class="px-3 py-1 text-sm font-medium rounded-full {verdict.tone}">
+                    {verdict.label}
                   </span>
                 </div>
               </div>
@@ -486,7 +479,7 @@
               <!-- Analysis Content -->
               <div class="p-4">
                 {#if event.image_url}
-                  <img src={event.image_url} alt="" class="mb-4 max-h-72 w-full object-contain rounded border th-border bg-black" />
+                  <img src={event.image_url} alt="分析取样画面" class="mb-4 max-h-72 w-full object-contain rounded border th-border bg-black" />
                 {/if}
                 <!-- Labels -->
                 {#if event.labels && event.labels.length > 0}
@@ -504,37 +497,45 @@
                   <p class="th-text-primary whitespace-pre-wrap">{event.analysis}</p>
                 </div>
 
+                {#if evidence.length}
+                  <section aria-label="判断依据" class="mt-3 rounded-lg border th-border th-bg-secondary px-4 py-3">
+                    <h3 class="text-sm font-semibold th-text-primary">判断依据</h3>
+                    <ul class="mt-1 list-disc space-y-1 pl-5 text-sm th-text-secondary">
+                      {#each evidence as item}
+                        <li class="break-words">{item}</li>
+                      {/each}
+                    </ul>
+                  </section>
+                {/if}
+
                 {#if event.trigger_detections && event.trigger_detections.length > 0}
                   <div class="mt-3 flex flex-wrap gap-2">
                     {#each event.trigger_detections as det}
                       <span class="px-2 py-1 text-xs rounded-full bg-blue-100 text-blue-800 dark:bg-blue-900 dark:text-blue-200">
-                        {det.label} ({formatConfidence(det.confidence)}){#if det.track_id != null} #{det.track_id}{/if}
+                        {det.label} ({formatConfidence(det.confidence)}){#if det.track_id != null}{' #' + det.track_id}{/if}
                       </span>
                     {/each}
                   </div>
                 {/if}
 
                 <!-- Metadata -->
-                {#if event.metadata}
+                {#if event.metadata?.provider || event.metadata?.model || event.metadata?.latency}
                   <div class="mt-3 pt-3 border-t th-border">
                     <div class="flex flex-wrap gap-4 text-xs th-text-tertiary">
-                      {#if event.metadata.provider}
+                      {#if event.metadata?.provider}
                         <span>提供商: {event.metadata.provider}</span>
                       {/if}
-                      {#if event.metadata.model}
+                      {#if event.metadata?.model}
                         <span>模型: {event.metadata.model}</span>
                       {/if}
-                      {#if event.metadata.latency}
+                      {#if event.metadata?.latency}
                         <span>耗时: {event.metadata.latency}</span>
-                      {/if}
-                      {#if event.confidence}
-                        <span>置信度: {formatConfidence(event.confidence)}</span>
                       {/if}
                     </div>
                   </div>
                 {/if}
               </div>
-            </div>
+            </article>
           {/each}
         </div>
       {/if}

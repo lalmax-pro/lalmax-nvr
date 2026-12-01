@@ -210,8 +210,7 @@ func (m *Manager) triggerMultimodalAnalysis(result webhook.DetectionResult) {
 		ctx, cancel := context.WithTimeout(m.ctx, time.Duration(timeout)*time.Millisecond)
 		defer cancel()
 
-		prompt := m.buildAnalysisPrompt(result.Detections)
-		analysisResult, err := m.multimodalManager.Analyze(ctx, imageData, prompt)
+		analysisResult, err := m.multimodalManager.Analyze(ctx, imageData, m.analysisPrompt())
 		if err != nil {
 			logger.Debug("Multimodal analysis failed", "camera_id", result.CameraID, "error", err)
 			return
@@ -299,12 +298,11 @@ func (m *Manager) analysisCoolingDown(camID string) bool {
 	return false
 }
 
-func (m *Manager) buildAnalysisPrompt(detections []webhook.Detection) string {
-	base := multimodal.DefaultPrompt
-	if m.cfg.Multimodal != nil && m.cfg.Multimodal.AnalysisPrompt != "" {
-		base = m.cfg.Multimodal.AnalysisPrompt
+func (m *Manager) analysisPrompt() string {
+	if cfg := m.cfg.Multimodal; cfg != nil && strings.TrimSpace(cfg.AnalysisPrompt) != "" {
+		return cfg.AnalysisPrompt
 	}
-	return fmt.Sprintf("%s\n\nYOLO 已检测到以下目标：%s。请结合目标检测结果分析这些目标之间的行为语义、风险等级和建议处置。", base, detectionSummary(detections))
+	return multimodal.DefaultPrompt
 }
 
 func (m *Manager) dispatchDetection(result webhook.DetectionResult) {

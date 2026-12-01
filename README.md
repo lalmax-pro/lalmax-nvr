@@ -44,6 +44,16 @@ These screenshots show the light-theme interface using demo cameras and recordin
   </tr>
   <tr>
     <td align="center" width="50%">
+      <a href="docs/images/ai-detection-live.png"><img src="docs/images/ai-detection-live.png" alt="Live AI detection with bounding boxes, people count and object categories" width="100%"></a>
+      <br><strong>Live AI detection</strong>
+    </td>
+    <td align="center" width="50%">
+      <a href="docs/images/ai-multimodal-analysis.png"><img src="docs/images/ai-multimodal-analysis.png" alt="Multimodal analysis of a pedestrian frame with the risk level undetermined" width="100%"></a>
+      <br><strong>Multimodal analysis</strong>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
       <a href="docs/images/stats-light.png"><img src="docs/images/stats-light.png" alt="Statistics" width="100%"></a>
       <br><strong>Statistics</strong>
     </td>
@@ -184,7 +194,7 @@ G.711 covers both A-law (PCMA) and µ-law (PCMU). Audio codecs not listed for a 
 </details>
 
 <details>
-  <summary>AI detection history and bounding boxes</summary>
+  <summary>AI detection history, bounding boxes and mobile layout</summary>
 
   ![Latest AI detection frame, per-frame counts and recent history](docs/images/ai-detection-history.png)
 
@@ -194,7 +204,7 @@ G.711 covers both A-law (PCMA) and µ-law (PCMU). Audio codecs not listed for a 
 
 </details>
 
-These screenshots show an end-to-end replay of fixed-camera pedestrian footage by Taurus Media Technik, released under CC0 1.0. [Test footage](https://commons.wikimedia.org/wiki/File:Video_Codec_Test_pedestrian_area_1080p25.y4m.webm)
+The AI screenshots use fixed-camera pedestrian footage by Taurus Media Technik, released under CC0 1.0. [Test footage](https://commons.wikimedia.org/wiki/File:Video_Codec_Test_pedestrian_area_1080p25.y4m.webm)
 
 ## Quick Start
 

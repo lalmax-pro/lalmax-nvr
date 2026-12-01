@@ -44,6 +44,16 @@ H.264/H.265 播放取决于终端编码支持；H.265 WebRTC 需要 V1.0.2 之�
   </tr>
   <tr>
     <td align="center" width="50%">
+      <a href="docs/images/ai-detection-live.png"><img src="docs/images/ai-detection-live.png" alt="实时 AI 检测中的目标框、帧内人数与类别统计" width="100%"></a>
+      <br><strong>实时 AI 检测</strong>
+    </td>
+    <td align="center" width="50%">
+      <a href="docs/images/ai-multimodal-analysis.png"><img src="docs/images/ai-multimodal-analysis.png" alt="行人画面的大模型分析结果与未判定的风险等级" width="100%"></a>
+      <br><strong>大模型分析</strong>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
       <a href="docs/images/stats-light-zh.png"><img src="docs/images/stats-light-zh.png" alt="仪表盘" width="100%"></a>
       <br><strong>仪表盘</strong>
     </td>
@@ -184,7 +194,7 @@ G.711 包括 A-law（PCMA）和 µ-law（PCMU）。表中未列出的音频不�
 </details>
 
 <details>
-  <summary>AI 检测历史与检测框</summary>
+  <summary>AI 检测历史、目标框与移动端展示</summary>
 
   ![AI 检测页的最新画面、帧内人数和近期记录](docs/images/ai-detection-history.png)
 
@@ -194,7 +204,7 @@ G.711 包括 A-law（PCMA）和 µ-law（PCMU）。表中未列出的音频不�
 
 </details>
 
-以上截图来自固定机位行人视频的端到端回放。素材由 Taurus Media Technik 提供，采用 CC0 1.0。[行人测试视频](https://commons.wikimedia.org/wiki/File:Video_Codec_Test_pedestrian_area_1080p25.y4m.webm)
+AI 截图使用 Taurus Media Technik 提供的固定机位行人视频，素材采用 CC0 1.0。[行人测试视频](https://commons.wikimedia.org/wiki/File:Video_Codec_Test_pedestrian_area_1080p25.y4m.webm)
 
 ## 快速开始
 

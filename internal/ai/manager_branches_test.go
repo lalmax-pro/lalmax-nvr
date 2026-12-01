@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/lalmax-pro/lalmax-nvr/internal/ai/multimodal"
 	"github.com/lalmax-pro/lalmax-nvr/internal/ai/webhook"
 	"github.com/lalmax-pro/lalmax-nvr/internal/config"
 	"github.com/stretchr/testify/require"
@@ -28,6 +29,16 @@ func TestAnalysisCooldownExpiresAndInvalidIntervalsUseDefault(t *testing.T) {
 func TestDetectionSummaryCountsLabelsWithoutMapOrderAssumptions(t *testing.T) {
 	summary := detectionSummary([]webhook.Detection{{Label: "person"}, {Label: "car"}, {Label: "person"}})
 	require.ElementsMatch(t, []string{"person x2", "car x1"}, strings.Split(summary, "，"))
+}
+
+func TestAnalysisPromptLeavesConfiguredInstructionsIntact(t *testing.T) {
+	manager := &Manager{}
+	require.Equal(t, multimodal.DefaultPrompt, manager.analysisPrompt())
+	manager.cfg.Multimodal = &config.AIMultimodalConfig{AnalysisPrompt: " \n "}
+	require.Equal(t, multimodal.DefaultPrompt, manager.analysisPrompt())
+	prompt := "Describe only visible activity. Return a JSON object."
+	manager.cfg.Multimodal.AnalysisPrompt = prompt
+	require.Equal(t, prompt, manager.analysisPrompt())
 }
 
 func TestInvalidBase64ReleasesAnalysisSlot(t *testing.T) {

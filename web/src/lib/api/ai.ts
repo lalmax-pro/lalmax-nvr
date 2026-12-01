@@ -199,7 +199,9 @@ export interface MultimodalAnalysisEvent {
   timestamp: number;
   analysis: string;
   labels: string[];
-  confidence: number;
+  confidence?: number;
+  risk_level?: 'normal' | 'caution' | 'warning' | 'danger' | 'unknown';
+  evidence?: string[];
   image_url?: string;
   trigger_detections?: AiDetection[];
   metadata?: Record<string, string>;

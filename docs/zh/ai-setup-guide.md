@@ -322,6 +322,24 @@ nssm start YOLOService
 2. 输入 API 端点 URL
 3. 输入模型名称和 API Key
 
+### 行为描述与风险判断
+
+默认提示词要求模型用一句话描述截图中可见的场景。检测框、类别和分数随截图保存在结果中，供页面复核。`ai.multimodal.analysis_prompt` 可以直接设置业务需要的观察目标和输出语言。
+
+需要模型返回风险等级时，可为支持结构化输出的视觉模型设置以下提示词。把行为判断限定在单帧可见的证据内。涉及持续时间、意图或前后经过时，证据不足应返回 `unknown`。
+
+```yaml
+ai:
+  multimodal:
+    analysis_prompt: >-
+      用中文描述截图中可直接观察到的人物动作，仅返回 JSON 对象。
+      analysis 为一句观察描述，risk_level 为 normal、caution、warning、danger 或 unknown，
+      evidence 为支撑风险等级的画面细节字符串数组。无法从当前截图判断风险时，
+      将 risk_level 设为 unknown，将 evidence 设为空数组。
+```
+
+页面显示带证据的结构化风险等级。普通文本和证据不足的结果显示为「未判定」。检测框中的百分比对应 YOLO 的单目标检测分数。
+
 ## 环境检测
 
 lalmax-nvr 会在启动时自动检测可用的 AI 服务。查看状态：
