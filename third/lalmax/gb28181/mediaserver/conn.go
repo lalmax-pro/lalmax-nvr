@@ -72,9 +72,7 @@ func NewConn(conn net.Conn, observer IGbObserver, lal logic.ILalServer) *Conn {
 	}
 
 	c.demuxer.OnFrame = c.OnFrame
-	c.demuxer.OnH264Nalu = func(nal []byte, pts, dts uint64, continues bool) {
-		c.onFrame(nal, mpegps.PsStreamH264, pts, dts, continues)
-	}
+	c.demuxer.OnVideoNalu = c.onFrame
 
 	return c
 }

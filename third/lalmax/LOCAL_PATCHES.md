@@ -7,14 +7,14 @@ This file records local changes made to `third/lalmax` for lalmax-nvr.
 
 ## Current patches
 
-### gb28181-h264-whep-frame-marker
+### gb28181-h26x-whep-frame-marker
 
 - GB28181 PS demux still delivers one NAL at a time. It now carries the
   already-buffered access unit's boundary through the in-process remux so
   WHEP sets the RTP marker only on its last transmitted NAL's last packet.
 - No video payload, RTP timestamp, PS/RTSP packetization, or buffering change.
-  H.264 publishers without the in-process hint keep their existing behavior.
-- Test: `go test ./rtc -run TestGB28181H264MarkerFollowsAccessUnit`.
+  H.264/H.265 publishers without the in-process hint keep their existing behavior.
+- Test: `go test ./rtc -run TestGB28181VideoMarkerFollowsAccessUnit`.
 
 ### sfu-room-foundation
 

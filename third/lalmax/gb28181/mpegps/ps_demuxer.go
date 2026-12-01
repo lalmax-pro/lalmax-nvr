@@ -37,9 +37,9 @@ type PsDemuxer struct {
 	mpeg1     bool
 	cache     []byte
 	OnFrame   func(frame []byte, cid PsStreamType, pts uint64, dts uint64)
-	// OnH264Nalu receives the existing per-NAL output instead of OnFrame
+	// OnVideoNalu receives the existing per-NAL output instead of OnFrame
 	// when installed, with a hint for the WebRTC RTP marker.
-	OnH264Nalu func(nal []byte, pts, dts uint64, continues bool)
+	OnVideoNalu func(nal []byte, cid PsStreamType, pts, dts uint64, continues bool)
 	//解ps包过程中，解码回调psm，system header，pes包等
 	//decodeResult 解码ps包时的产生的错误
 	//这个回调主要用于debug，查看是否ps包存在问题
@@ -271,8 +271,8 @@ func (psDemuxer *PsDemuxer) demuxH26x(stream *psStream, pes *PesPacket) error {
 		stream.streamBuf = append(stream.streamBuf, pes.PesPayload...)
 	} else {
 		lastRTPNalu := -1
-		if stream.cid == PsStreamH264 && psDemuxer.OnH264Nalu != nil {
-			lastRTPNalu = lastH264RTPNalu(stream.streamBuf)
+		if psDemuxer.OnVideoNalu != nil {
+			lastRTPNalu = lastVideoRTPNalu(stream.streamBuf, stream.cid)
 		}
 		start, sc := FindStartCode(stream.streamBuf, 0)
 		for start >= 0 && start < len(stream.streamBuf) {
@@ -280,21 +280,14 @@ func (psDemuxer *PsDemuxer) demuxH26x(stream *psStream, pes *PesPacket) error {
 			if end < 0 {
 				end = len(stream.streamBuf)
 			}
-			if stream.cid == PsStreamH264 {
-				naluType := H264NaluType(stream.streamBuf[start:])
-				if naluType != avc.NaluTypeAud {
-					if psDemuxer.OnH264Nalu != nil {
-						psDemuxer.OnH264Nalu(stream.streamBuf[start:end], stream.pts/90, stream.dts/90, start < lastRTPNalu)
-					} else if psDemuxer.OnFrame != nil {
-						psDemuxer.OnFrame(stream.streamBuf[start:end], stream.cid, stream.pts/90, stream.dts/90)
-					}
-				}
-			} else if stream.cid == PsStreamH265 {
-				naluType := H265NaluType(stream.streamBuf[start:])
-				if naluType != hevc.NaluTypeAud {
-					if psDemuxer.OnFrame != nil {
-						psDemuxer.OnFrame(stream.streamBuf[start:end], stream.cid, stream.pts/90, stream.dts/90)
-					}
+			nal := stream.streamBuf[start:end]
+			isAUD := (stream.cid == PsStreamH264 && H264NaluType(nal) == avc.NaluTypeAud) ||
+				(stream.cid == PsStreamH265 && H265NaluType(nal) == hevc.NaluTypeAud)
+			if !isAUD {
+				if psDemuxer.OnVideoNalu != nil {
+					psDemuxer.OnVideoNalu(nal, stream.cid, stream.pts/90, stream.dts/90, start < lastRTPNalu)
+				} else if psDemuxer.OnFrame != nil {
+					psDemuxer.OnFrame(nal, stream.cid, stream.pts/90, stream.dts/90)
 				}
 			}
 			start = end
@@ -309,19 +302,30 @@ func (psDemuxer *PsDemuxer) demuxH26x(stream *psStream, pes *PesPacket) error {
 	return nil
 }
 
-// SPS/PPS become RTMP sequence headers, AUD is skipped, and SEI is filtered
-// by the H.264 WHEP packer. None can carry the marker for this access unit.
-func lastH264RTPNalu(buf []byte) int {
+// Parameter sets become RTMP sequence headers, AUD is skipped, and SEI is
+// filtered by the WHEP packers. None can carry this access unit's marker.
+func lastVideoRTPNalu(buf []byte, cid PsStreamType) int {
 	last := -1
 	for start, sc := FindStartCode(buf, 0); start >= 0; start, sc = FindStartCode(buf, start+int(sc)) {
-		if start+int(sc) >= len(buf) {
+		header := buf[start+int(sc):]
+		if len(header) == 0 {
 			break
 		}
-		switch avc.ParseNaluType(buf[start+int(sc)]) {
-		case avc.NaluTypeAud, avc.NaluTypeSps, avc.NaluTypePps, avc.NaluTypeSei:
-		default:
-			last = start
+		if cid == PsStreamH264 {
+			switch avc.ParseNaluType(header[0]) {
+			case avc.NaluTypeAud, avc.NaluTypeSps, avc.NaluTypePps, avc.NaluTypeSei:
+				continue
+			}
+		} else {
+			if len(header) < 2 {
+				break
+			}
+			switch hevc.ParseNaluType(header[0]) {
+			case hevc.NaluTypeAud, hevc.NaluTypeVps, hevc.NaluTypeSps, hevc.NaluTypePps, hevc.NaluTypeSei, hevc.NaluTypeSeiSuffix:
+				continue
+			}
 		}
+		last = start
 	}
 	return last
 }

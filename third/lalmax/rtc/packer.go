@@ -328,6 +328,9 @@ func (enc *HevcRtpEncoder) Encode(msg base.RtmpMsg) ([]*rtp.Packet, error) {
 		return nil, fmt.Errorf("Packetize failed")
 	}
 
+	if msg.Header.VideoAccessUnitContinues {
+		pkts[len(pkts)-1].Marker = false
+	}
 	return pkts, nil
 }
 
