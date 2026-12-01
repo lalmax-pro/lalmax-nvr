@@ -7,8 +7,8 @@
 ## 首次引导
 
 1. 安装可解码本机录像格式的 FFmpeg，创建专用服务账户，并为升级器和 NVR 保留下面模板中的路径。已有安装应先完成备份和有计划的停机，再将数据放到模板目录或同步调整单元、tmpfiles 和升级器设置。数据库需使用 `data_dir/lalmax-nvr.db`，访问配置和数据的服务账户须保持一致。
-2. 创建账户和固定目录，然后放置受信任的程序和设置。以下命令从随发行版分发的 OTA 目录运行。将 `/path/to/lalmax-nvr` 替换为当前已验证的 NVR 程序。
-3. 部署原 NVR 的兼容配置，确认数据根目录、监听地址和登录初始化状态。检查现有 NVR 服务已停止，避免两个实例打开同一 SQLite。
+2. 创建账户和固定目录，然后放置受信任的程序和设置。以下命令从引导发行包的 `ota` 目录运行。将 `/path/to/lalmax-nvr` 替换为同一引导发行包内已验证的 NVR 程序。
+3. 引导既有安装时，在启动前部署原 NVR 的兼容配置和所用密钥。模板读取 `/var/lib/lalmax-nvr/lalmax-nvr.yaml`，其中的 `storage.root_dir` 要与 `updater.json` 的 `data_dir` 一致。确认监听地址和登录初始化状态，并确保现有 NVR 服务已停止，避免两个实例打开同一 SQLite。
 
 ```bash
 getent group lalmax-nvr >/dev/null || sudo groupadd --system lalmax-nvr

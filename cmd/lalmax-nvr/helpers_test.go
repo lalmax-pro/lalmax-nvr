@@ -42,12 +42,14 @@ func TestCloneHelpers(t *testing.T) {
 }
 
 func TestDockerStorageDirUsesEnvThenFallback(t *testing.T) {
-	t.Setenv("NVR_DATA_DIR", "")
-	require.Equal(t, "", dockerStorageDir())
-
 	dir := t.TempDir()
+	missing := filepath.Join(dir, "missing")
+
+	t.Setenv("NVR_DATA_DIR", "")
+	require.Empty(t, dockerStorageDir(missing))
+
 	t.Setenv("NVR_DATA_DIR", dir)
-	require.Equal(t, dir, dockerStorageDir())
+	require.Equal(t, dir, dockerStorageDir(missing))
 }
 
 func TestResolveConfigPath(t *testing.T) {
@@ -84,6 +86,21 @@ func TestAutoInitConfigWritesDefaults(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, dir, loaded.Storage.RootDir)
 	require.Equal(t, ":9090", loaded.Server.Listen)
+}
+
+func TestDockerStorageDirKeepsHostDataSeparateUnderSystemd(t *testing.T) {
+	t.Setenv("NVR_DATA_DIR", "")
+	t.Setenv("container", "")
+	t.Setenv("INVOCATION_ID", "test-invocation")
+	if deploymentMode() != "systemd" {
+		t.Skip("requires native Linux without a container marker")
+	}
+
+	fallback := t.TempDir()
+	require.Empty(t, dockerStorageDir(fallback))
+
+	t.Setenv("INVOCATION_ID", "")
+	require.Equal(t, fallback, dockerStorageDir(fallback))
 }
 
 func TestToLalMaxOptsFiltersNonOptions(t *testing.T) {

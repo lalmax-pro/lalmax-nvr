@@ -1329,6 +1329,7 @@
   "upgrade.preparedPackage": "已缓存的更新包",
   "upgrade.cancel": "取消准备",
   "upgrade.reconnecting": "连接中断，正在重试…",
+  "upgrade.permissionRequired": "需要超级管理员权限才能管理软件更新。",
   "upgrade.loading": "正在读取更新状态…",
   "upgrade.loadFailed": "无法加载软件更新设置。",
   "upgrade.task.downloading": "正在下载和校验",

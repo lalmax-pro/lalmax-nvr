@@ -23,6 +23,7 @@
   let busy = $state(false);
   let checked = $state(false);
   let reconnecting = $state(false);
+  let accessError = $state<401 | 403 | null>(null);
   let installation = $state<UpgradeInstallTask | null>(null);
   let preflight = $state<{ ref: UpgradePackageRef; report: UpgradeInstallPreflight } | null>(null);
   let confirming = $state(false);
@@ -62,6 +63,7 @@
       const latest = await getUpgradeStatus(signal);
       if (signal?.aborted || number !== refreshNumber) return;
       status = latest;
+      accessError = null;
       if (!latest.installer_ready && (taskID || pendingAcceptance)) {
         reconnecting = installActive || !installation;
         if (pendingAcceptance && Date.now() >= pendingAcceptance.until) {
@@ -93,6 +95,12 @@
       reconnecting = pendingAcceptance !== null;
     } catch (e) {
       if (signal?.aborted || number !== refreshNumber) return;
+      if (e instanceof ApiRequestError && (e.status === 401 || e.status === 403)) {
+        accessError = e.status;
+        reconnecting = false;
+        confirming = false;
+        return;
+      }
       const interrupted = e instanceof TypeError ||
         (e instanceof ApiRequestError && (e.status === 502 || e.status === 503 || e.status === 504));
       if (interrupted || status || taskID || pendingAcceptance) {
@@ -123,7 +131,7 @@
     }
     void poll();
     const timer = window.setInterval(() => {
-      if (active || busy || reconnecting) void poll();
+      if (!accessError && (active || busy || reconnecting)) void poll();
     }, 2000);
     return () => {
       window.clearInterval(timer);
@@ -244,7 +252,11 @@
 <section class="card border th-border p-5 sm:p-8 space-y-5" aria-labelledby="upgrade-title">
   <h3 id="upgrade-title" class="text-lg font-semibold th-text-primary">{t('upgrade.title')}</h3>
 
-  {#if status}
+  {#if accessError}
+    <p role="alert" class="text-sm text-red-600">
+      {t(accessError === 401 ? 'errors.AUTH_REQUIRED' : 'upgrade.permissionRequired')}
+    </p>
+  {:else if status}
     <dl class="grid gap-3 text-sm sm:grid-cols-2">
       <div>
         <dt class="th-text-secondary">{t('upgrade.running')}</dt>
@@ -383,7 +395,7 @@
   {#if reconnecting}
     <p role="status" class="text-sm th-text-secondary">{t('upgrade.reconnecting')}</p>
   {/if}
-  {#if error && error !== status?.task?.error}
+  {#if !accessError && error && error !== status?.task?.error}
     <p role="alert" class="text-sm text-red-600">{error}</p>
   {/if}
 </section>

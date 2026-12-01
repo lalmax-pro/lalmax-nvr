@@ -90,15 +90,9 @@ func cloneStringMap(values map[string]string) map[string]string {
 }
 
 func autoInitConfig(configPath string) *config.Config {
-	// Determine data directory
-	dataDir := os.Getenv("NVR_DATA_DIR")
+	dataDir := dockerStorageDir("/data")
 	if dataDir == "" {
-		// Check if /data exists (Docker container)
-		if info, err := os.Stat("/data"); err == nil && info.IsDir() {
-			dataDir = "/data"
-		} else {
-			dataDir = "/var/lib/lalmax-nvr"
-		}
+		dataDir = "/var/lib/lalmax-nvr"
 	}
 
 	// Check for initial password from env var
@@ -150,23 +144,17 @@ func autoInitConfig(configPath string) *config.Config {
 	return cfg
 }
 
-// dockerStorageDir detects the correct storage directory for Docker environments.
-// Returns empty string if not running in Docker or no Docker-specific path found.
-func dockerStorageDir() string {
-	// Method 1: Explicit env var (set in Dockerfile and docker-compose.yml)
+// dockerStorageDir resolves the explicit or legacy container storage path.
+// A native systemd installation can have an unrelated directory at the fallback path.
+func dockerStorageDir(fallback string) string {
 	if dir := os.Getenv("NVR_DATA_DIR"); dir != "" {
 		return dir
 	}
-	// Method 2: /data directory exists (Docker container indicator)
-	if info, err := os.Stat("/data"); err == nil && info.IsDir() {
-		return "/data"
+	if deploymentMode() == "systemd" {
+		return ""
 	}
-	// Method 3: Docker marker files
-	if _, err := os.Stat("/.dockerenv"); err == nil {
-		// Running in Docker but NVR_DATA_DIR not set — check /data
-		if info, err := os.Stat("/data"); err == nil && info.IsDir() {
-			return "/data"
-		}
+	if info, err := os.Stat(fallback); err == nil && info.IsDir() {
+		return fallback
 	}
 	return ""
 }
@@ -2075,7 +2063,7 @@ func main() {
 	}
 	// Fix Docker storage path mismatch: if running in Docker but config has
 	// the non-Docker default /var/lib/lalmax-nvr, auto-fix to /data.
-	if dockerDir := dockerStorageDir(); dockerDir != "" {
+	if dockerDir := dockerStorageDir("/data"); dockerDir != "" {
 		if cfg.Storage.RootDir == "/var/lib/lalmax-nvr" || cfg.Storage.RootDir == "" {
 			slog.Warn("auto-fixing storage.root_dir for Docker environment",
 				"old", cfg.Storage.RootDir, "new", dockerDir)

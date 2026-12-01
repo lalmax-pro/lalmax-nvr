@@ -1329,6 +1329,7 @@
   "upgrade.preparedPackage": "Prepared package",
   "upgrade.cancel": "Cancel preparation",
   "upgrade.reconnecting": "Connection interrupted. Retrying…",
+  "upgrade.permissionRequired": "Super administrator permission is required to manage software updates.",
   "upgrade.loading": "Loading update status…",
   "upgrade.loadFailed": "Could not load software update settings.",
   "upgrade.task.downloading": "Downloading and verifying",

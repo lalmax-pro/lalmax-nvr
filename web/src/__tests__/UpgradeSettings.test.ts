@@ -128,6 +128,35 @@ describe('software update installation', () => {
     expect(getUpgradeStatus).toHaveBeenCalledTimes(2);
   });
 
+  it.each([
+    { status: 401, message: 'Authentication required. Please sign in.' },
+    { status: 403, message: 'Super administrator permission is required to manage software updates.' },
+  ])('shows HTTP $status after a job has loaded and pauses polling without losing the task ID', async ({ status, message }) => {
+    vi.useFakeTimers();
+    vi.mocked(getUpgradeStatus)
+      .mockResolvedValueOnce({ ...ready, installation: job })
+      .mockRejectedValue(new ApiRequestError('Unknown error', undefined, undefined, status));
+
+    const screen = render(UpgradeSettings);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(screen.getByText(/Installation queued/)).toBeTruthy();
+
+    await vi.advanceTimersByTimeAsync(6000);
+    expect(screen.getByRole('alert').textContent).toContain(message);
+    expect(screen.queryByText('Connection interrupted. Retrying…')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Cancel installation' })).toBeNull();
+    expect(getUpgradeStatus).toHaveBeenCalledTimes(2);
+    expect(sessionStorage.getItem('nvr-upgrade-install-task')).toBe(job.id);
+
+    cleanup();
+    vi.mocked(getUpgradeStatus).mockResolvedValue(ready);
+    vi.mocked(getUpgradeInstallation).mockResolvedValue({ ...job, state: 'rolled_back', cancelable: false });
+    const reopened = render(UpgradeSettings);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(getUpgradeInstallation).toHaveBeenCalledWith(job.id, expect.any(AbortSignal));
+    expect(reopened.getByText(/Previous version restored/)).toBeTruthy();
+  });
+
   it('uses the persisted job ID when an administrator cancels a queued installation', async () => {
     vi.mocked(getUpgradeStatus).mockResolvedValue({ ...ready, installation: job });
     vi.mocked(cancelUpgradeInstallation).mockImplementation(async () => {
