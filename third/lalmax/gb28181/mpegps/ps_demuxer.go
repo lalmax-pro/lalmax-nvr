@@ -270,29 +270,7 @@ func (psDemuxer *PsDemuxer) demuxH26x(stream *psStream, pes *PesPacket) error {
 	} else if stream.pts == pes.Pts || pes.Pts == 0 {
 		stream.streamBuf = append(stream.streamBuf, pes.PesPayload...)
 	} else {
-		lastRTPNalu := -1
-		if psDemuxer.OnVideoNalu != nil {
-			lastRTPNalu = lastVideoRTPNalu(stream.streamBuf, stream.cid)
-		}
-		start, sc := FindStartCode(stream.streamBuf, 0)
-		for start >= 0 && start < len(stream.streamBuf) {
-			end, sc2 := FindStartCode(stream.streamBuf, start+int(sc))
-			if end < 0 {
-				end = len(stream.streamBuf)
-			}
-			nal := stream.streamBuf[start:end]
-			isAUD := (stream.cid == PsStreamH264 && H264NaluType(nal) == avc.NaluTypeAud) ||
-				(stream.cid == PsStreamH265 && H265NaluType(nal) == hevc.NaluTypeAud)
-			if !isAUD {
-				if psDemuxer.OnVideoNalu != nil {
-					psDemuxer.OnVideoNalu(nal, stream.cid, stream.pts/90, stream.dts/90, start < lastRTPNalu)
-				} else if psDemuxer.OnFrame != nil {
-					psDemuxer.OnFrame(nal, stream.cid, stream.pts/90, stream.dts/90)
-				}
-			}
-			start = end
-			sc = sc2
-		}
+		psDemuxer.emitVideoNALs(stream)
 		stream.streamBuf = nil
 		stream.streamBuf = append(stream.streamBuf, pes.PesPayload...)
 		stream.pts = pes.Pts
@@ -300,6 +278,34 @@ func (psDemuxer *PsDemuxer) demuxH26x(stream *psStream, pes *PesPacket) error {
 	}
 
 	return nil
+}
+
+// Emit the buffered PTS group without changing the per-NAL output used by
+// the remuxer. Only the optional callback receives the RTP boundary hint.
+func (psDemuxer *PsDemuxer) emitVideoNALs(stream *psStream) {
+	lastRTPNalu := -1
+	if psDemuxer.OnVideoNalu != nil {
+		lastRTPNalu = lastVideoRTPNalu(stream.streamBuf, stream.cid)
+	}
+	start, sc := FindStartCode(stream.streamBuf, 0)
+	for start >= 0 && start < len(stream.streamBuf) {
+		end, sc2 := FindStartCode(stream.streamBuf, start+int(sc))
+		if end < 0 {
+			end = len(stream.streamBuf)
+		}
+		nal := stream.streamBuf[start:end]
+		isAUD := (stream.cid == PsStreamH264 && H264NaluType(nal) == avc.NaluTypeAud) ||
+			(stream.cid == PsStreamH265 && H265NaluType(nal) == hevc.NaluTypeAud)
+		if !isAUD {
+			if psDemuxer.OnVideoNalu != nil {
+				psDemuxer.OnVideoNalu(nal, stream.cid, stream.pts/90, stream.dts/90, start < lastRTPNalu)
+			} else if psDemuxer.OnFrame != nil {
+				psDemuxer.OnFrame(nal, stream.cid, stream.pts/90, stream.dts/90)
+			}
+		}
+		start = end
+		sc = sc2
+	}
 }
 
 // Parameter sets become RTMP sequence headers, AUD is skipped, and SEI is

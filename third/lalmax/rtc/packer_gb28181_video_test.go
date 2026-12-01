@@ -47,7 +47,9 @@ func TestGB28181VideoMarkerFollowsAccessUnit(t *testing.T) {
 	for _, codec := range codecs {
 		testGB28181VideoMarker(t, codec.name, func(t *testing.T, propagateHint bool, wantFirstMarkers int) {
 			largeSlice := append(bytes.Clone(codec.largeHeader), bytes.Repeat([]byte{0x88}, 3000)...)
-			key := annexB(append(append([][]byte{}, codec.config...), largeSlice, codec.secondSlice, codec.trailingSEI)...)
+			keyNALs := append([][]byte(nil), codec.config...)
+			keyNALs = append(keyNALs, largeSlice, codec.secondSlice, codec.trailingSEI)
+			key := annexB(keyNALs...)
 			var encoder *Packer
 			var output []*rtp.Packet
 			messages := 0
@@ -84,7 +86,9 @@ func TestGB28181VideoMarkerFollowsAccessUnit(t *testing.T) {
 			})
 			demux := mpegps.NewPsDemuxer()
 			demux.OnVideoNalu = func(nal []byte, cid mpegps.PsStreamType, pts, dts uint64, continues bool) {
-				if cid != codec.cid { t.Fatalf("unexpected codec %v", cid) }
+				if cid != codec.cid {
+					t.Fatalf("unexpected codec %v", cid)
+				}
 				r.FeedAvPacket(base.AvPacket{
 					PayloadType: codec.payloadType, Payload: nal,
 					Timestamp: int64(dts), Pts: int64(pts),
@@ -119,6 +123,7 @@ func TestGB28181VideoMarkerFollowsAccessUnit(t *testing.T) {
 			}
 			markers := 0
 			firstSliceEnds := 0
+			wantFirstSliceMarker := !propagateHint
 			for _, pkt := range output[:len(output)-1] {
 				if pkt.Timestamp != 3600 {
 					t.Fatalf("first access unit RTP timestamp = %d, want 3600", pkt.Timestamp)
@@ -128,7 +133,7 @@ func TestGB28181VideoMarkerFollowsAccessUnit(t *testing.T) {
 				}
 				if codec.isFUEnd(pkt.Payload) {
 					firstSliceEnds++
-					if pkt.Marker == propagateHint {
+					if pkt.Marker != wantFirstSliceMarker {
 						t.Fatal("FU-A end must be preserved independently of the access-unit marker")
 					}
 				}

@@ -14,6 +14,11 @@ This file records local changes made to `third/lalmax` for lalmax-nvr.
   WHEP sets the RTP marker only on its last transmitted NAL's last packet.
 - No video payload, RTP timestamp, PS/RTSP packetization, or buffering change.
   H.264/H.265 publishers without the in-process hint keep their existing behavior.
+- The hint uses the PS demuxer's existing PTS grouping; it does not detect
+  picture boundaries independently when a source omits or reuses PTS.
+- Live smoke on `0650d05`: H.264/H.265 had one trailing marker per complete
+  timestamp group (722/723 respectively), LAN RTSP decoded both, and the
+  operator confirmed both browser streams played normally.
 - Test: `go test ./rtc -run TestGB28181VideoMarkerFollowsAccessUnit`.
 
 ### sfu-room-foundation
