@@ -444,6 +444,11 @@ func (s *LinuxService) Start(ctx context.Context) error {
 }
 
 func (s *LinuxService) Observe(ctx context.Context, expected Identity, baseline Baseline, trial bool) error {
+	return s.observe(ctx, expected, baseline, trial, s.processDigest)
+}
+
+func (s *LinuxService) observe(ctx context.Context, expected Identity, baseline Baseline, trial bool,
+	executableDigest func(context.Context, unitState) (string, error)) error {
 	s.mu.Lock()
 	started := s.started
 	s.mu.Unlock()
@@ -461,6 +466,7 @@ func (s *LinuxService) Observe(ctx context.Context, expected Identity, baseline 
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
 	var healthySince time.Time
+	var recordingsVerified bool
 	var lastErr error
 	timedOut := func() error {
 		if lastErr != nil {
@@ -476,6 +482,7 @@ func (s *LinuxService) Observe(ctx context.Context, expected Identity, baseline 
 		if err != nil {
 			lastErr = err
 			healthySince = time.Time{}
+			recordingsVerified = false
 		} else {
 			if !u.up() || u.invocation != started.invocation || u.pid != started.pid ||
 				u.restarts != started.restarts || u.invocation == baseline.InvocationID {
@@ -491,11 +498,12 @@ func (s *LinuxService) Observe(ctx context.Context, expected Identity, baseline 
 			if err != nil {
 				lastErr = err
 				healthySince = time.Time{}
+				recordingsVerified = false
 			} else {
 				if !s.matchesExpected(status, expected, trial) {
 					return errors.New("the running NVR version, database, configuration, or trial mode is unexpected")
 				}
-				digest, err := s.processDigest(ctx, u)
+				digest, err := executableDigest(ctx, u)
 				if ctx.Err() != nil {
 					return timedOut()
 				}
@@ -509,7 +517,7 @@ func (s *LinuxService) Observe(ctx context.Context, expected Identity, baseline 
 					healthySince = time.Now()
 				}
 				if time.Since(healthySince) >= s.cfg.observationWindow() {
-					if len(baseline.Streams) == 0 {
+					if len(baseline.Streams) == 0 || recordingsVerified {
 						return nil
 					}
 					recordingErr := s.observeRecordings(ctx, u, baseline, status.StartedAt, trial)
@@ -517,7 +525,11 @@ func (s *LinuxService) Observe(ctx context.Context, expected Identity, baseline 
 						return timedOut()
 					}
 					if recordingErr == nil {
-						return nil
+						// Decoding many streams can take time. Recheck the invocation
+						// and readiness before treating that evidence as success.
+						recordingsVerified = true
+						lastErr = nil
+						continue
 					}
 					lastErr = recordingErr
 				} else {

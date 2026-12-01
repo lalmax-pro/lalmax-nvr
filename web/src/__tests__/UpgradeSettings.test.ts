@@ -49,6 +49,7 @@ describe('software update installation', () => {
 
   afterEach(() => {
     cleanup();
+    vi.useRealTimers();
     sessionStorage.clear();
   });
 
@@ -78,6 +79,53 @@ describe('software update installation', () => {
     expect(await reloaded.findByText(/Previous version restored/)).toBeTruthy();
     expect(getUpgradeInstallation).toHaveBeenCalledWith(job.id, expect.any(AbortSignal));
     expect(reloaded.queryByRole('button', { name: 'Cancel installation' })).toBeNull();
+  });
+
+  it.each([
+    ['a network error', new TypeError('connection closed')],
+    ['a gateway error', new ApiRequestError('Bad gateway', undefined, undefined, 502)],
+  ])('reconnects after %s on first load without a saved installation ID', async (_description, failure) => {
+    vi.useFakeTimers();
+    vi.mocked(getUpgradeStatus)
+      .mockRejectedValueOnce(failure)
+      .mockResolvedValue({ ...ready, installation: { ...job, state: 'rolled_back', cancelable: false } });
+
+    const screen = render(UpgradeSettings);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(screen.getByText('Connection interrupted. Retrying…')).toBeTruthy();
+
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(screen.getByText(/Previous version restored/)).toBeTruthy();
+    expect(screen.getByText(new RegExp(job.id))).toBeTruthy();
+    expect(screen.queryByText('Connection interrupted. Retrying…')).toBeNull();
+    expect(getUpgradeInstallation).not.toHaveBeenCalled();
+  });
+
+  it('shows an authentication failure without polling on first load', async () => {
+    vi.useFakeTimers();
+    vi.mocked(getUpgradeStatus).mockRejectedValueOnce(new ApiRequestError('Authentication required', undefined, undefined, 401));
+
+    const screen = render(UpgradeSettings);
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(screen.getByRole('alert').textContent).toContain('Authentication required');
+    expect(screen.queryByText('Connection interrupted. Retrying…')).toBeNull();
+    expect(getUpgradeStatus).toHaveBeenCalledTimes(1);
+  });
+
+  it('stops a first-load reconnect when the service returns an authentication failure', async () => {
+    vi.useFakeTimers();
+    vi.mocked(getUpgradeStatus)
+      .mockRejectedValueOnce(new TypeError('connection closed'))
+      .mockRejectedValue(new ApiRequestError('Authentication required', undefined, undefined, 401));
+
+    const screen = render(UpgradeSettings);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(screen.getByText('Connection interrupted. Retrying…')).toBeTruthy();
+
+    await vi.advanceTimersByTimeAsync(4000);
+    expect(screen.getByRole('alert').textContent).toContain('Authentication required');
+    expect(screen.queryByText('Connection interrupted. Retrying…')).toBeNull();
+    expect(getUpgradeStatus).toHaveBeenCalledTimes(2);
   });
 
   it('uses the persisted job ID when an administrator cancels a queued installation', async () => {

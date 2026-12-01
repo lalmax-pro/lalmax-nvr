@@ -249,8 +249,8 @@ func verifyReleaseBuild(info *buildinfo.BuildInfo, arch, tag, commit string) (re
 	if err != nil {
 		return releaseBinaryBuild{}, err
 	}
-	if bindings["main.appVersion"] != tag || bindings["main.commitHash"] != commit ||
-		(settings["vcs.revision"] != "" && settings["vcs.revision"] != commit) {
+	if commit == "" || bindings["main.appVersion"] != tag || bindings["main.commitHash"] != commit ||
+		settings["vcs.revision"] != commit {
 		return releaseBinaryBuild{}, errors.New("build version or commit does not match the release")
 	}
 	keys, err := upgrade.ParsePublicKeys(bindings[releasePublicKeySymbol])

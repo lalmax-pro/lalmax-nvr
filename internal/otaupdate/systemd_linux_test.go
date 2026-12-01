@@ -137,6 +137,99 @@ func TestInspectServingBypassesOnlyInstallGates(t *testing.T) {
 	}
 }
 
+func TestLinuxObservationRechecksAfterRecordingVerification(t *testing.T) {
+	dir, err := os.MkdirTemp("/tmp", "nvr-ota-observe-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+
+	for _, tc := range []struct {
+		name      string
+		wantError string
+	}{
+		{name: "healthy"},
+		{name: "storage-lost", wantError: "did not pass readiness, storage and media checks"},
+		{name: "unit-exited", wantError: "exited or restarted"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const invocation = "11111111111111111111111111111111"
+			const sourceInvocation = "22222222222222222222222222222222"
+			pid := os.Getpid()
+			startedAt := time.Now().UTC().Add(-2 * time.Second)
+			cfg := LinuxConfig{
+				Unit: "nvr.service", AppUser: "nvr", ProbeSocket: filepath.Join(dir, tc.name+".sock"),
+				Config: "/fixture/config.yaml", DataDir: "/fixture/data", appUID: uint32(os.Geteuid()),
+			}
+			expected := Identity{Version: "v1.2.10", Commit: "target", SHA256: "target-binary", Schema: 35}
+			baseline := Baseline{InvocationID: sourceInvocation, Streams: []Recording{
+				{StreamID: "camera", RecordingID: "old", EndedAt: startedAt.Add(-time.Second), SegmentSeconds: 5},
+			}}
+			var recordingsVerified atomic.Bool
+			var inspections atomic.Int32
+			var snapshots int
+			listener, err := net.Listen("unix", cfg.ProbeSocket)
+			if err != nil {
+				t.Fatal(err)
+			}
+			server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/v1/inspect":
+					inspections.Add(1)
+					writable := tc.name != "storage-lost" || !recordingsVerified.Load()
+					_ = json.NewEncoder(w).Encode(otaprobe.Status{
+						InvocationID: invocation, PID: pid, StartedAt: startedAt,
+						Version: expected.Version, Commit: expected.Commit, Schema: expected.Schema,
+						Config: cfg.Config, DataDir: cfg.DataDir, MediaConfig: filepath.Join(cfg.DataDir, "config/lalmax.conf.json"),
+						Ready: true, StorageWritable: writable, MediaProbeReady: true, Trial: true,
+						Database: "sqlite", Media: "embedded",
+					})
+				case "/v1/verify-recordings":
+					recordingsVerified.Store(true)
+					_ = json.NewEncoder(w).Encode(otaprobe.VerifyResult{Recordings: []otaprobe.Recording{
+						{StreamID: "camera", RecordingID: "new", EndedAt: startedAt.Add(time.Second)},
+					}})
+				default:
+					http.NotFound(w, r)
+				}
+			})}
+			t.Cleanup(func() {
+				_ = server.Close()
+				_ = listener.Close()
+			})
+			go func() { _ = server.Serve(listener) }()
+
+			service := NewLinuxService(cfg)
+			service.started = unitState{pid: pid, invocation: invocation, restarts: "0"}
+			service.run = func(_ context.Context, _ ...string) ([]byte, error) {
+				snapshots++
+				if tc.name == "unit-exited" && recordingsVerified.Load() {
+					return fakeUnitProperties("inactive", "", "0", cfg.AppUser, "mixed"), nil
+				}
+				return fakeUnitProperties("active", invocation, fmt.Sprint(pid), cfg.AppUser, "mixed"), nil
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 1500*time.Millisecond)
+			defer cancel()
+			err = service.observe(ctx, expected, baseline, true, func(context.Context, unitState) (string, error) {
+				return expected.SHA256, nil
+			})
+			if !recordingsVerified.Load() || snapshots < 2 {
+				t.Fatalf("expected a second unit snapshot after verifying recordings, got %d, error %v", snapshots, err)
+			}
+			if tc.name != "unit-exited" && inspections.Load() < 2 {
+				t.Fatalf("expected a second readiness probe after verifying recordings, got %d", inspections.Load())
+			}
+			if tc.wantError == "" {
+				if err != nil {
+					t.Fatalf("healthy recording verification: %v", err)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), tc.wantError) {
+				t.Fatalf("observation should report %q, got %v", tc.wantError, err)
+			}
+		})
+	}
+}
+
 func TestShutdownRequiresPerInvocationReceipt(t *testing.T) {
 	cfg := LinuxConfig{CacheDir: t.TempDir(), appUID: uint32(os.Geteuid())}
 	service := NewLinuxService(cfg)

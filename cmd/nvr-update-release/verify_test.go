@@ -161,6 +161,7 @@ func TestVerifyReleaseBuildIdentity(t *testing.T) {
 		{"stale linked tag", "-ldflags", strings.Replace(flags, tag, "V1.2.32", 1), "version or commit"},
 		{"stale linked commit", "-ldflags", strings.Replace(flags, commit, strings.Repeat("b", 40), 1), "version or commit"},
 		{"stale checkout", "vcs.revision", strings.Repeat("b", 40), "version or commit"},
+		{"missing checkout revision", "vcs.revision", "", "version or commit"},
 		{"missing trust roots", "-ldflags", strings.TrimSuffix(flags, keys), "release trust roots"},
 		{"invalid trust roots", "-ldflags", strings.TrimSuffix(flags, keys) + "invalid", "release trust roots"},
 		{"duplicate linker assignments", "-ldflags", flags + " -X main.appVersion=" + tag, "ambiguous build linker assignments"},

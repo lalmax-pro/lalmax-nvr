@@ -93,8 +93,14 @@
       reconnecting = pendingAcceptance !== null;
     } catch (e) {
       if (signal?.aborted || number !== refreshNumber) return;
-      if (status || taskID || pendingAcceptance) reconnecting = true;
-      else error = (e as Error).message;
+      const interrupted = e instanceof TypeError ||
+        (e instanceof ApiRequestError && (e.status === 502 || e.status === 503 || e.status === 504));
+      if (interrupted || status || taskID || pendingAcceptance) {
+        reconnecting = true;
+      } else {
+        reconnecting = false;
+        error = (e as Error).message;
+      }
     }
   }
 

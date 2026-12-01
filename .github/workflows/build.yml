@@ -350,7 +350,7 @@ jobs:
         run: |
           commit=$(git rev-parse HEAD)
           CGO_ENABLED=0 GOOS=${{ matrix.goos }} GOARCH=${{ matrix.goarch }} \
-            go build -ldflags="-s -w \
+            go build -buildvcs=true -ldflags="-s -w \
             -X main.appVersion=$RELEASE_VERSION \
             -X main.commitHash=$commit \
             -X github.com/lalmax-pro/lalmax-nvr/internal/upgrade.releasePublicKeys=$NVR_UPDATE_PUBLIC_KEYS" \
