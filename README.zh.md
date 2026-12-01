@@ -205,6 +205,7 @@ cmd/lalmax-nvr/        # 程序入口
 internal/              # 核心模块
   ai/                  # AI 推理
   api/                 # REST API + 流代理
+  auth/                # HTTP 与媒体协议的共享鉴权策略
   autodiscover/        # ONVIF WS-Discovery / Hello
   ban/                 # 流封禁管理
   camera/              # 摄像头生命周期管理
@@ -213,16 +214,15 @@ internal/              # 核心模块
   config/              # YAML 配置
   dlna/                # UPnP MediaServer（局域网发现、直播与录像浏览）
   docsportal/          # 内嵌 API 文档（`/docs/`）
+  emby/                # Emby 媒体库浏览与流接入
   event/               # 事件总线
   ftp/                 # FTP 服务
   gb28181/             # GB28181 SIP 服务（设备管理、级联、回放、对讲）
-  voip/                # SIP VoIP 信令、注册、呼叫及 WebRTC 对讲接入
   health/              # 摄像头健康监控
   iptv/                # M3U 导入、HLS 代理与频道发布
   jt808/               # JT/T 808 信令（注册鉴权、直播、回放、检索、上传、云台）
   linkage/             # 告警规则联动（录像、云台、Webhook）
   media/               # lalmax 引擎适配器
-  relay/               # 流中继
   merge/               # 周期合并 + 滚动小时桶
   metrics/             # Prometheus 指标
   middleware/          # HTTP 中间件
@@ -233,11 +233,16 @@ internal/              # 核心模块
   onvif/               # ONVIF 客户端适配器（NVR 侧）
   recorder/            # lalmax 组写入器、record task、MJPEG/HTTP-JPEG 采集器
   rediscovery/         # 按序列号重新发现 ONVIF 设备 IP
+  relay/               # 流中继
+  sfubridge/           # 桥接 SFU 媒体轨道与 lal 媒体组
+  sfumeetui/           # 内嵌 SFU Meet 网页资源
   storage/             # SQLite / PostgreSQL / MySQL + 文件管理
   streamhistory/       # 流历史记录
+  transcode/           # 转码模板、任务与派生流
   ui/                  # 内嵌 SPA 静态文件
   upload/              # 文件上传处理
   vod/                 # 连续 VOD（HLS fMP4）
+  voip/                # SIP VoIP 信令、注册、呼叫及 WebRTC 对讲接入
   webdav/              # WebDAV 服务
   wsstream/            # WebSocket 流管理器（WebCodecs）
   xiaomi/              # 小米摄像头支持
@@ -246,10 +251,14 @@ third/
   lal/                 # lal 媒体库（vendored）
   lalmax/              # lalmax 扩展（vendored）
     jt1078/            # JT/T 1078 TCP/UDP 收流
+    sfu/               # WebRTC SFU 媒体与信令
 tools/
   jtsim/               # JT808 终端模拟器，同时推 JT1078
+  sfu-meet/            # 本地 SFU Meet 演示服务
 web/                   # Svelte 5 前端
 site/                  # 产品官网
+custom_components/
+  lalmax_nvr/          # 通过 HACS 分发的 Home Assistant 集成
 config/                # config.example.yaml（复制为 lalmax-nvr.yaml）
 scripts/               # 构建和管理脚本
 docker/                # Docker 构建资源
@@ -257,7 +266,7 @@ tests/                 # 集成测试
 docs/                  # 技术规范、专题指南与 GitHub Wiki 源文件（中文/英文）
 ```
 
-> HLS、LL-HLS、HTTP-FLV、WS-FLV、WebRTC、fMP4、RTSP、RTMP 等播放协议，以及 RTMP/SRT/WHIP 接入，均由内嵌的 lalmax 引擎提供，不单独存在于 `internal/` 包中。JT1078 媒体在 `third/lalmax/jt1078`，JT808 信令在 `internal/jt808`。WebCodecs 在 `internal/wsstream`。
+> HLS、LL-HLS、HTTP-FLV、WS-FLV、WebRTC、fMP4、RTSP、RTMP 等播放协议，以及 RTMP/SRT/WHIP 接入，均由内嵌的 lalmax 引擎提供。JT1078 收流位于 `third/lalmax/jt1078`，JT808 信令位于 `internal/jt808`。浏览器的 WebCodecs 播放器位于 `web/`，通过 `internal/wsstream` 提供的 WebSocket 通道接收媒体数据。
 
 ## 贡献
 
