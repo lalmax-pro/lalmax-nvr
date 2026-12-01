@@ -262,18 +262,30 @@ func (d *DB) GetCamera(ctx context.Context, cameraID string) (*CameraRow, error)
 	return &c, nil
 }
 
-// DeleteCamera removes a camera record from the database.
+// DeleteCamera removes a camera and its stream bindings from the database.
 // Returns an error if the camera does not exist.
 func (d *DB) DeleteCamera(ctx context.Context, cameraID string) error {
-	res, err := d.execContext(ctx, `DELETE FROM cameras WHERE id = ?;`, cameraID)
+	tx, err := d.beginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
-	rows, _ := res.RowsAffected()
+	defer tx.Rollback()
+
+	if _, err := tx.ExecContext(ctx, `DELETE FROM stream_bindings WHERE camera_id = ?`, cameraID); err != nil {
+		return err
+	}
+	res, err := tx.ExecContext(ctx, `DELETE FROM cameras WHERE id = ?`, cameraID)
+	if err != nil {
+		return err
+	}
+	rows, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
 	if rows == 0 {
 		return sql.ErrNoRows
 	}
-	return nil
+	return tx.Commit()
 }
 
 // UpdateCameraMetadata updates DB-only metadata fields for a camera.

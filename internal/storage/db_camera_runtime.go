@@ -26,7 +26,7 @@ func (d *DB) ListCameraConfigs(ctx context.Context) ([]config.CameraConfig, erro
 }
 
 // CreateGB28181Camera commits the camera and both representations of the stream
-// binding together. An existing camera or binding is not overwritten.
+// binding together, reclaiming a binding only if its camera has been deleted.
 func (d *DB) CreateGB28181Camera(ctx context.Context, id, name, url string) (*config.CameraConfig, error) {
 	raw, err := json.Marshal(cameraExtras{StreamID: id})
 	if err != nil {
@@ -38,6 +38,12 @@ func (d *DB) CreateGB28181Camera(ctx context.Context, id, name, url string) (*co
 	}
 	defer tx.Rollback()
 
+	// Older deletes could leave a binding behind. Check it before inserting
+	// the camera so an orphan referencing the same ID can also be reclaimed.
+	if _, err = tx.ExecContext(ctx, `DELETE FROM stream_bindings WHERE stream_id = ?
+		AND NOT EXISTS (SELECT 1 FROM cameras WHERE cameras.id = stream_bindings.camera_id)`, id); err != nil {
+		return nil, err
+	}
 	if _, err = tx.ExecContext(ctx, `INSERT INTO cameras (id, name, protocol, encoding, url, enabled, extras_json)
 		VALUES (?, ?, 'gb28181', 'h264', ?, 1, ?)`, id, name, url, string(raw)); err != nil {
 		return nil, err

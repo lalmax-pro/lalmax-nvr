@@ -1849,7 +1849,7 @@ func (cm *CameraManager) CreateGB28181Camera(ctx context.Context, id, name, url 
 
 // SyncGB28181Camera reconciles persisted settings without starting or replacing
 // a recorder. The database owns persisted fields; the stream binding is stable.
-func (cm *CameraManager) SyncGB28181Camera(ctx context.Context, id string, archived bool) error {
+func (cm *CameraManager) SyncGB28181Camera(ctx context.Context, id, streamID string, archived bool) error {
 	unlock := cm.lockCamera(id)
 	defer unlock()
 
@@ -1886,7 +1886,9 @@ func (cm *CameraManager) SyncGB28181Camera(ctx context.Context, id string, archi
 		if cam.ID != id {
 			continue
 		}
-		cam.StreamID = id
+		if cam.StreamID == "" {
+			cam.StreamID = streamID
+		}
 		if row.Archived {
 			// Archive restoration has committed. Reconcile runtime even
 			// when Stop arrived after commit admission.
