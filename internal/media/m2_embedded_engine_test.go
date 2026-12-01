@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/q191201771/lal/pkg/base"
 	"github.com/stretchr/testify/require"
@@ -48,7 +49,6 @@ func m2StartAPI(t *testing.T, engine *EmbeddedLalmax) {
 	t.Cleanup(api.Close)
 	httpEngine, err := NewLalmaxHTTP(LalmaxHTTPConfig{BaseURL: api.URL})
 	require.NoError(t, err)
-	engine.httpEngine = httpEngine
 	engine.LalmaxHTTP = httpEngine
 }
 
@@ -110,6 +110,30 @@ func TestM2EmbeddedEngineLifecycle(t *testing.T) {
 	require.Nil(t, engine.PlayHTTPHandler())
 	_, err = engine.AddCustomizePubSession(ctx, "m2-after-shutdown")
 	require.Error(t, err)
+}
+
+func TestEmbeddedStartupReportsWrongControlEndpoint(t *testing.T) {
+	t.Chdir(t.TempDir())
+	// Occupy a different port with a non-LALMAX endpoint so this cannot
+	// become a successful probe or depend on a free port staying free.
+	wrongAPI := httptest.NewServer(http.NotFoundHandler())
+	defer wrongAPI.Close()
+	engine, err := NewEmbeddedLalmax(EmbeddedLalmaxConfig{
+		ConfigPath: m2EmbeddedConfigPath(t),
+		HTTPAddr:   wrongAPI.URL,
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = engine.Shutdown(context.Background()) })
+
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	err = engine.Start(ctx)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	require.ErrorContains(t, err, `lalmax.http_config.http_listen_addr="127.0.0.1:0"`)
+	require.ErrorContains(t, err, "media.lalmax_http_addr at "+wrongAPI.URL+"/api/stat/lal_info")
+	require.ErrorContains(t, err, "lalmax returned HTTP 404")
+	require.Nil(t, engine.Server(), "failed startup must discard the engine")
+	require.Error(t, engine.Ready(context.Background()))
 }
 
 func TestM2EmbeddedStartCanceledContext(t *testing.T) {

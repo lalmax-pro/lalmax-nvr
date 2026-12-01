@@ -18,6 +18,7 @@ import (
 
 	"github.com/lalmax-pro/lalmax-nvr/internal/camera"
 	"github.com/lalmax-pro/lalmax-nvr/internal/config"
+	"github.com/lalmax-pro/lalmax-nvr/internal/media"
 	"github.com/lalmax-pro/lalmax-nvr/internal/merge"
 	"github.com/lalmax-pro/lalmax-nvr/internal/middleware"
 	"github.com/lalmax-pro/lalmax-nvr/internal/model"
@@ -1975,6 +1976,36 @@ func TestReadyzReturns200(t *testing.T) {
 	var body map[string]string
 	parseJSON(t, rr, &body)
 	require.Equal(t, "ok", body["status"])
+}
+
+func TestReadyzReportsUnavailableEmbeddedMediaWithoutFailingLiveness(t *testing.T) {
+	t.Parallel()
+	db, store := setupTestDB(t)
+	defer db.Close()
+	h := TestHandler(db, store)
+	h.goroutineCount = func() int { return 1 }
+	h.readyzDiskUsage = func() (int64, int64, error) { return 100, 10, nil }
+	handler := h.Routes()
+	rr := doRequest(t, handler, "GET", "/api/readyz", nil, "", "")
+	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+
+	h.SetMediaEngine(&media.EmbeddedLalmax{})
+	rr = doRequest(t, handler, "GET", "/api/readyz", nil, "", "")
+	require.Equal(t, http.StatusServiceUnavailable, rr.Code)
+	var body map[string]string
+	parseJSON(t, rr, &body)
+	require.Equal(t, "not ready", body["status"])
+	require.Equal(t, "embedded media engine not ready", body["reason"])
+
+	rr = doRequest(t, handler, "GET", "/api/health/details", nil, "", "")
+	require.Equal(t, http.StatusOK, rr.Code)
+	var details HealthResponse
+	parseJSON(t, rr, &details)
+	require.Equal(t, "unhealthy", details.Status)
+	require.Equal(t, "error", details.Checks["media_engine"].Status)
+
+	rr = doRequest(t, handler, "GET", "/api/health", nil, "", "")
+	require.Equal(t, http.StatusOK, rr.Code)
 }
 
 func TestReadyzWithNilDB(t *testing.T) {

@@ -226,6 +226,19 @@ func (h *Handler) handleHealth(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// An external media engine keeps its existing readiness contract. The web
+// server can stay live for configuration and diagnostics even if embedded media
+// failed to start.
+func (h *Handler) embeddedMediaNotReady(ctx context.Context) bool {
+	engine, ok := h.mediaEngine.(*media.EmbeddedLalmax)
+	if !ok {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	return engine.Ready(ctx) != nil
+}
+
 func (h *Handler) handleHealthDetails(w http.ResponseWriter, r *http.Request) {
 	resp := HealthResponse{Checks: make(map[string]HealthCheck)}
 	hasWarning, hasError := false, false
@@ -280,6 +293,15 @@ func (h *Handler) handleHealthDetails(w http.ResponseWriter, r *http.Request) {
 		hasError = true
 	} else {
 		resp.Checks["goroutines"] = HealthCheck{Status: "ok"}
+	}
+
+	if _, ok := h.mediaEngine.(*media.EmbeddedLalmax); ok {
+		if h.embeddedMediaNotReady(r.Context()) {
+			resp.Checks["media_engine"] = HealthCheck{Status: "error", Message: "embedded media not ready; check media engine startup logs"}
+			hasError = true
+		} else {
+			resp.Checks["media_engine"] = HealthCheck{Status: "ok"}
+		}
 	}
 
 	// Camera health aggregation (influences overall status)
@@ -435,6 +457,13 @@ func (h *Handler) handleReadyz(w http.ResponseWriter, r *http.Request) {
 		allOK = false
 	}
 
+	if h.embeddedMediaNotReady(r.Context()) {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{
+			"status": "not ready",
+			"reason": "embedded media engine not ready",
+		})
+		return
+	}
 	if allOK {
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 	} else {

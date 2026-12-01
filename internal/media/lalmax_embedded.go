@@ -3,6 +3,7 @@ package media
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -70,7 +71,7 @@ type EmbeddedLalmax struct {
 	lifecycleMu      sync.Mutex
 	mu               sync.Mutex
 	server           *lalmaxserver.LalMaxServer
-	httpEngine       *LalmaxHTTP
+	httpConfig       lalmaxconfig.HttpConfig
 	svrOpts          []lalmaxserver.LalMaxServerOption
 	jt1078Authorizer jt1078.StreamAuthorizer
 	// Protected by lifecycleMu; retained and rebound when a new LalMaxServer
@@ -173,7 +174,7 @@ func NewEmbeddedLalmax(cfg EmbeddedLalmaxConfig, svrOpts ...lalmaxserver.LalMaxS
 	if err != nil {
 		return nil, err
 	}
-	return &EmbeddedLalmax{LalmaxHTTP: httpEngine, cfg: cfg, server: svr, httpEngine: httpEngine, svrOpts: svrOpts}, nil
+	return &EmbeddedLalmax{LalmaxHTTP: httpEngine, cfg: cfg, server: svr, httpConfig: lalCfg.HttpConfig, svrOpts: svrOpts}, nil
 }
 
 // installLalLogBridge routes embedded lal/lalmax logs through the NVR logger,
@@ -401,20 +402,11 @@ func (e *EmbeddedLalmax) Start(ctx context.Context) error {
 	if err := server.Start(ctx); err != nil {
 		return err
 	}
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		if err := e.LalmaxHTTP.Ready(ctx); err == nil && server.Ready() {
-			return nil
-		}
-		select {
-		case <-ctx.Done():
-			e.shutdownAndClear(server)
-			return ctx.Err()
-		case <-time.After(100 * time.Millisecond):
-		}
+	if err := e.waitForReady(ctx); err != nil {
+		e.shutdownAndClear(server)
+		return err
 	}
-	e.shutdownAndClear(server)
-	return fmt.Errorf("embedded lalmax is not ready")
+	return nil
 }
 
 func (e *EmbeddedLalmax) Shutdown(ctx context.Context) error {
@@ -495,6 +487,7 @@ func (e *EmbeddedLalmax) Restart(ctx context.Context, rtmpPort, srtPort int, rtm
 	e.mu.Lock()
 	svr.SetJT1078Authorizer(e.jt1078Authorizer)
 	e.server = svr
+	e.httpConfig = lalCfg.HttpConfig
 	e.mu.Unlock()
 
 	if err := e.rebindHookPlugins(svr); err != nil {
@@ -512,26 +505,59 @@ func (e *EmbeddedLalmax) Restart(ctx context.Context, rtmpPort, srtPort int, rtm
 		return fmt.Errorf("start server: %w", err)
 	}
 
-	// Update LalmaxHTTP port reference
-	e.LalmaxHTTP = e.httpEngine
+	if err := e.waitForReady(ctx); err != nil {
+		e.shutdownAndClear(svr)
+		return fmt.Errorf("restart embedded lalmax: %w", err)
+	}
+	slog.Info("lalmax restarted", "rtmp_port", rtmpPort, "srt_port", srtPort,
+		"rtmp_enabled", rtmpEnabled, "srt_enabled", srtEnabled)
+	return nil
+}
 
-	// Wait for ready
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		if err := e.LalmaxHTTP.Ready(ctx); err == nil && svr.Ready() {
-			slog.Info("lalmax restarted", "rtmp_port", rtmpPort, "srt_port", srtPort,
-				"rtmp_enabled", rtmpEnabled, "srt_enabled", srtEnabled)
+// waitForReady runs under lifecycleMu. The deadline also bounds a stalled HTTP
+// request, not just the delay between probes.
+func (e *EmbeddedLalmax) waitForReady(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	ticker := time.NewTicker(100 * time.Millisecond)
+	defer ticker.Stop()
+
+	var lastErr error
+	for {
+		err := e.Ready(ctx)
+		if err == nil && ctx.Err() == nil {
 			return nil
+		}
+		if err != nil && (lastErr == nil || ctx.Err() == nil) {
+			// The probe URL below omits credentials. Keep only the cause
+			// from net/http so its request URL is not logged a second time.
+			var urlErr *url.Error
+			if errors.As(err, &urlErr) {
+				err = urlErr.Err
+			}
+			lastErr = err
 		}
 		select {
 		case <-ctx.Done():
-			e.shutdownAndClear(svr)
-			return ctx.Err()
-		case <-time.After(100 * time.Millisecond):
+			baseURL := e.LalmaxHTTP.baseURL
+			addr := e.httpConfig.ListenAddr
+			key := "lalmax.http_config.http_listen_addr"
+			if baseURL.Scheme == "https" {
+				addr = ""
+				if e.httpConfig.EnableHttps {
+					addr = e.httpConfig.HttpsListenAddr
+				}
+				key = "lalmax.http_config.https_listen_addr"
+			}
+			detail := fmt.Sprintf("embedded lalmax is not ready: %s=%q, probing media.lalmax_http_addr at %s://%s/api/stat/lal_info",
+				key, addr, baseURL.Scheme, baseURL.Host)
+			if lastErr != nil {
+				return fmt.Errorf("%s: %w (last probe: %w)", detail, ctx.Err(), lastErr)
+			}
+			return fmt.Errorf("%s: %w", detail, ctx.Err())
+		case <-ticker.C:
 		}
 	}
-	e.shutdownAndClear(svr)
-	return fmt.Errorf("lalmax not ready after restart")
 }
 
 func (e *EmbeddedLalmax) Ready(ctx context.Context) error {
@@ -541,7 +567,13 @@ func (e *EmbeddedLalmax) Ready(ctx context.Context) error {
 	if server == nil || !server.Ready() {
 		return fmt.Errorf("embedded lalmax is not ready")
 	}
-	return e.LalmaxHTTP.Ready(ctx)
+	if err := e.LalmaxHTTP.Ready(ctx); err != nil {
+		return err
+	}
+	if e.Server() != server || !server.Ready() {
+		return fmt.Errorf("embedded lalmax is not ready")
+	}
+	return nil
 }
 
 func (e *EmbeddedLalmax) ConfigPath() string { return e.cfg.ConfigPath }
