@@ -588,6 +588,10 @@ HLS 播放与录像拉流相互独立：关闭 `hls.enabled` 或启用按需切�
 - **默认**: `"http://127.0.0.1:12090"`
 - **描述**: lalmax HTTP API 地址
 
+在 `embedded` 模式下，`media.lalmax_http_addr` 是 NVR 内部访问地址，必须能连到内置 lalmax 的实际监听（通常是媒体 JSON 中的 `lalmax.http_config.http_listen_addr`）。例如，监听仅绑定 `127.0.0.1:12090` 时，内部地址应使用 `http://127.0.0.1:12090`，不要填局域网 IP。对外播放地址另设 `media.lalmax_public_url`。
+
+媒体自检失败时，启动日志会列出监听地址、探测地址及失败原因。`/api/readyz` 返回 HTTP 503；管理页面和存活检查 `/api/health` 仍可访问。
+
 ### `media.lalmax_public_url`
 - **类型**: string
 - **默认**: 与 `media.lalmax_http_addr` 相同

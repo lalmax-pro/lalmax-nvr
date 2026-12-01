@@ -55,9 +55,8 @@ func TestEmbeddedHookRegistrationSurvivesRestart(t *testing.T) {
 		engine.Server().HTTPHandler().ServeHTTP(w,r)
 	}))
 	defer api.Close()
-	engine.httpEngine, err = NewLalmaxHTTP(LalmaxHTTPConfig{BaseURL: api.URL})
+	engine.LalmaxHTTP, err = NewLalmaxHTTP(LalmaxHTTPConfig{BaseURL: api.URL})
 	if err != nil { t.Fatal(err) }
-	engine.LalmaxHTTP = engine.httpEngine
 	for i:=0; i<2; i++ {
 		if i==0 { err=engine.Start(ctx) } else { err=engine.Restart(ctx,1935,9000,false,false) }
 		if err!=nil { t.Fatal(err) }
