@@ -103,10 +103,16 @@ func NewH264RtpEncoder(codec []byte) *H264RtpEncoder {
 }
 
 func (enc *H264RtpEncoder) Encode(msg base.RtmpMsg) ([]*rtp.Packet, error) {
+	if len(msg.Payload) < 5 {
+		return nil, fmt.Errorf("H264 video message too short: %d bytes", len(msg.Payload))
+	}
+
 	var out []byte
+	filteredSEI := false
 	err := avc.IterateNaluAvcc(msg.Payload[5:], func(nal []byte) {
 		t := avc.ParseNaluType(nal[0])
 		if t == avc.NaluTypeSei {
+			filteredSEI = true
 			return
 		}
 
@@ -122,11 +128,16 @@ func (enc *H264RtpEncoder) Encode(msg base.RtmpMsg) ([]*rtp.Packet, error) {
 	})
 
 	if err != nil {
-		return nil, fmt.Errorf("Packetize failed")
+		return nil, fmt.Errorf("parse H264 AVCC NAL units: %w", err)
 	}
 
 	if len(out) == 0 {
-		return nil, fmt.Errorf("Packetize failed")
+		// The GB28181 PS demuxer can deliver SEI in a separate message.
+		// Filtering that message is intentional and produces no RTP.
+		if filteredSEI {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("H264 video message contains no packetizable NAL units")
 	}
 
 	avpacket := base.AvPacket{
@@ -148,7 +159,7 @@ func (enc *H264RtpEncoder) Encode(msg base.RtmpMsg) ([]*rtp.Packet, error) {
 	}
 
 	if len(pkts) == 0 {
-		return nil, fmt.Errorf("Packetize failed")
+		return nil, fmt.Errorf("H264 packetization produced no RTP packets")
 	}
 
 	return pkts, nil
