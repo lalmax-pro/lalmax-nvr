@@ -89,19 +89,30 @@ H.264/H.265 播放取决于终端编码支持；H.265 WebRTC 需要 V1.0.2 之�
 lalmax-nvr 默认使用内嵌的 [lalmax](https://github.com/q191201771/lalmax) 媒体引擎。进入 lalmax 的媒体流可通过同一个流组供直播和录像复用。
 
 ```mermaid
-flowchart TB
-  Camera["RTSP / ONVIF 与小米摄像头"] -->|拉流| Group["lalmax 流组"]
-  Push["RTMP / SRT / WHIP / RTSP 推流端"] -->|推流| Group
-  Devices["GB28181 / JT1078 设备"] -->|推流| Group
-  Sources["IPTV 频道 / Emby 媒体"] --> Group
+flowchart LR
+  Cam[RTSP / ONVIF / 小米摄像头] -->|拉流| Group[lalmax group]
+  GB[GB28181] -->|INVITE 后 RTP 推流| Group
+  JT[JT1078] -->|TCP/UDP :1078| Group
+  Push[RTMP / SRT / WHIP / RTSP 推流] --> Group
+  Sources[IPTV / Emby] -->|接入| Group
 
-  Group --> Live["实时播放"]
-  Group -->|订阅| Writer["组写入器（H.264 / H.265）"]
-  Plan["流录像计划"] -->|控制写盘| Writer
-  Writer --> Files[("录像文件")]
-  Writer --> DB[("录像索引（SQLite / PostgreSQL / MySQL）")]
-  Files --> Playback["单文件回放 / 连续 VOD"]
-  DB --> Playback
+  Phone[SIP 电话 / 可视门禁] -->|REGISTER / INVITE| VoIPSIP[VoIP SIP 信令]
+  VoIPSIP <-->|注册 / 主动外呼| PBX[上级 SIP PBX]
+  Phone <-->|RTP / SRTP| VoIPMedia[VoIP 媒体桥接]
+  VoIPMedia -->|发布通话流| Group
+  Browser[Web 浏览器] -->|拨号 / 接听 / DTMF| API[NVR Web API]
+  API --> VoIPSIP
+  Browser <-->|WebRTC 麦克风 / 音频| Talk[WebRTC 对讲桥接]
+  Talk <-->|双向语音| VoIPMedia
+
+  Group --> Live[HLS / FLV / WebRTC / fMP4 / RTSP]
+  Group -->|AddSubscriber| Rec[组写入器]
+  Plan[录像计划] -->|写盘开关| Rec
+  Rec --> Disk[(录像文件)]
+  Rec -->|录像索引| DB[(SQLite / PostgreSQL / MySQL)]
+  VoIPSIP -->|通话记录| DB
+  Disk --> VOD[单文件回放 / 连续 VOD]
+  DB --> VOD
 ```
 
 - **NVR 服务**负责摄像头生命周期、ONVIF 发现、GB28181 与 JT808 信令、录像计划、片段合并、监控和 Web 界面。
