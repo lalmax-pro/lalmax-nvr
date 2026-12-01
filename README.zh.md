@@ -29,6 +29,8 @@ H.264/H.265 播放取决于终端编码支持；H.265 WebRTC 需要 V1.0.2 之�
 
 ## 截图
 
+以下为浅色主题界面截图，摄像头和录像均使用演示数据。
+
 ![登录页](docs/images/login-light-zh.png)
 ![监控大屏](docs/images/dashboard-light-zh.jpg)
 ![仪表盘](docs/images/stats-light-zh.png)

@@ -29,6 +29,8 @@ H.264/H.265 playback depends on client codec support; HEVC WebRTC requires an NV
 
 ## Screenshots
 
+These screenshots show the light-theme interface using demo cameras and recordings.
+
 ![Login](docs/images/login-light.png)
 ![Monitoring](docs/images/dashboard-light.jpg)
 ![Statistics](docs/images/stats-light.png)
