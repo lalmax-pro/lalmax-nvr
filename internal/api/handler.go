@@ -37,6 +37,7 @@ import (
 	"github.com/lalmax-pro/lalmax-nvr/internal/relay"
 	"github.com/lalmax-pro/lalmax-nvr/internal/storage"
 	"github.com/lalmax-pro/lalmax-nvr/internal/transcode"
+	"github.com/lalmax-pro/lalmax-nvr/internal/upgrade"
 	"github.com/lalmax-pro/lalmax-nvr/internal/voip"
 )
 
@@ -149,6 +150,7 @@ type snapshotCache struct {
 // Handler holds dependencies for the REST API handlers.
 
 type Handler struct {
+	upgrade               *upgrade.Manager
 	sfuBridges            SFUBridgeRegistry
 	sfuRooms              SFURoomManager
 	sfuSignaling          http.Handler
@@ -437,6 +439,7 @@ func (h *Handler) Routes() http.Handler {
 		// Account-level UI preferences are private to the authenticated user.
 		r.Get("/api/users/me/preferences/{namespace}", h.userPreference)
 		r.Put("/api/users/me/preferences/{namespace}", h.userPreference)
+		r.Route("/api/upgrade", h.upgradeRoutes)
 
 		r.Route("/api/sfu/bridges", func(r chi.Router) {
 			r.Use(middleware.RequireOperatePermission())

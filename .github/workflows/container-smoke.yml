@@ -6,6 +6,9 @@ on:
       release_tag:
         required: true
         type: string
+      image_digest:
+        required: true
+        type: string
   workflow_dispatch:
     inputs:
       release_tag:
@@ -30,14 +33,26 @@ jobs:
       - name: Validate release and image reference
         env:
           RELEASE_TAG: ${{ inputs.release_tag }}
+          RELEASE_IMAGE_DIGEST: ${{ inputs.image_digest }}
         shell: bash
         run: |
+          set -euo pipefail
           if [[ ! "$RELEASE_TAG" =~ ^[vV][0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z]+([.-][0-9A-Za-z]+)*)?$ ]]; then
             echo "::error::Expected a v/V semantic release tag"
             exit 1
           fi
           echo "RELEASE_TAG=$RELEASE_TAG" >> "$GITHUB_ENV"
-          echo "IMAGE=ghcr.io/${GITHUB_REPOSITORY,,}:${RELEASE_TAG#[vV]}" >> "$GITHUB_ENV"
+          repository="ghcr.io/$(printf '%s' "$GITHUB_REPOSITORY" | tr '[:upper:]' '[:lower:]')"
+          image="$repository:${RELEASE_TAG#[vV]}"
+          echo "RELEASE_IMAGE=$image" >> "$GITHUB_ENV"
+          if [[ -n "$RELEASE_IMAGE_DIGEST" ]]; then
+            if [[ ! "$RELEASE_IMAGE_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+              echo "Invalid release image digest" >&2
+              exit 1
+            fi
+            image="$repository@$RELEASE_IMAGE_DIGEST"
+          fi
+          echo "IMAGE=$image" >> "$GITHUB_ENV"
 
       - uses: docker/setup-qemu-action@v3
 
@@ -55,8 +70,17 @@ jobs:
       - name: Run the published binary and FFmpeg
         env:
           PLATFORM: ${{ matrix.platform }}
+          RELEASE_IMAGE_DIGEST: ${{ inputs.image_digest }}
         shell: bash
         run: |
+          set -euo pipefail
+          if [[ -n "$RELEASE_IMAGE_DIGEST" ]]; then
+            published=$(docker buildx imagetools inspect "$RELEASE_IMAGE" --format '{{.Manifest.Digest}}')
+            if [[ "$published" != "$RELEASE_IMAGE_DIGEST" ]]; then
+              echo "Release image tag does not match the digest pushed by this build" >&2
+              exit 1
+            fi
+          fi
           docker pull --platform "$PLATFORM" "$IMAGE"
           actual=$(docker run --rm --platform "$PLATFORM" --entrypoint /usr/local/bin/lalmax-nvr "$IMAGE" --version)
           echo "$actual"

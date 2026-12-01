@@ -62,13 +62,14 @@ type H265Recorder struct {
 	store   SegmentStore
 	metrics *metrics.Metrics
 
-	mu      sync.Mutex
-	status  model.RecorderStatus
-	cancel  context.CancelFunc
-	done    chan struct{}
-	runCtx  context.Context
-	paused  atomic.Bool
-	preroll *prerollRing
+	mu              sync.Mutex
+	status          model.RecorderStatus
+	lastFinalizeErr error
+	cancel          context.CancelFunc
+	done            chan struct{}
+	runCtx          context.Context
+	paused          atomic.Bool
+	preroll         *prerollRing
 
 	muxer            *muxer.MP4Muxer
 	trackID          int
@@ -202,6 +203,7 @@ func (r *H265Recorder) Start(ctx context.Context) error {
 	r.cancel = cancel
 	r.runCtx = ctx
 	r.done = make(chan struct{})
+	r.lastFinalizeErr = nil
 	r.status = model.StatusRecording
 	r.incActive()
 	go r.run(ctx)
@@ -218,7 +220,9 @@ func (r *H265Recorder) Stop() error {
 		<-r.done
 	}
 	r.decActive()
-	return nil
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.lastFinalizeErr
 }
 
 // Pause stops writing frames to disk but keeps the RTSP connection and StreamHub broadcasting alive.
@@ -967,7 +971,10 @@ func (r *H265Recorder) closeCurrentSegmentLocked() {
 		attribute.Int("nvr.recording.frame_count", r.frameCount),
 	)
 	var finalizeErr error
-	defer func() { observability.EndBusinessSpan(span, finalizeErr) }()
+	defer func() {
+		r.lastFinalizeErr = finalizeErr
+		observability.EndBusinessSpan(span, finalizeErr)
+	}()
 	if err := r.muxer.Close(); err != nil {
 		finalizeErr = err
 		h265Logger.ErrorContext(baseCtx, "failed to close muxer", "camera_id", r.cfg.CameraID, "error", err)
@@ -1018,7 +1025,9 @@ func (r *H265Recorder) closeCurrentSegmentLocked() {
 			rec.FileSize = fileSize
 		}
 		if err := r.cfg.DB.InsertRecordingWithRetry(baseCtx, rec, 3, 500*time.Millisecond); err != nil {
-			finalizeErr = err
+			if finalizeErr == nil {
+				finalizeErr = err
+			}
 			h265Logger.ErrorContext(baseCtx, "failed to insert recording", "camera_id", r.cfg.CameraID, "error", err)
 		}
 	}

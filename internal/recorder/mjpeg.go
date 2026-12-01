@@ -44,10 +44,11 @@ type MJPEGRecorder struct {
 	store   SegmentStore
 	metrics *metrics.Metrics
 
-	mu     sync.Mutex
-	status model.RecorderStatus
-	cancel context.CancelFunc
-	done   chan struct{}
+	mu              sync.Mutex
+	lastFinalizeErr error
+	status          model.RecorderStatus
+	cancel          context.CancelFunc
+	done            chan struct{}
 
 	curTempPath  string
 	curFinalPath string
@@ -141,6 +142,7 @@ func (r *MJPEGRecorder) Start(ctx context.Context) error {
 	ctx, cancel := context.WithCancel(observability.DetachedContext(ctx))
 	r.cancel = cancel
 	r.done = make(chan struct{})
+	r.lastFinalizeErr = nil
 	r.status = model.StatusRecording
 	r.incActive()
 	go r.run(ctx)
@@ -157,7 +159,7 @@ func (r *MJPEGRecorder) Stop() error {
 		<-r.done
 	}
 	r.decActive()
-	return nil
+	return r.lastFinalizeErr
 }
 
 func (r *MJPEGRecorder) Status() model.RecorderStatus {
@@ -385,8 +387,9 @@ func (r *MJPEGRecorder) closeCurrentSegment() {
 	if r.curTempPath == "" {
 		return
 	}
-	if err := r.store.CloseSegment(r.curTempPath, r.curFinalPath); err != nil {
-		mjpegLogger.Error("failed to close segment", "camera_id", r.cfg.CameraID, "error", err)
+	r.lastFinalizeErr = r.store.CloseSegment(r.curTempPath, r.curFinalPath)
+	if r.lastFinalizeErr != nil {
+		mjpegLogger.Error("failed to close segment", "camera_id", r.cfg.CameraID, "error", r.lastFinalizeErr)
 	}
 
 	// Insert recording entry into database
@@ -421,6 +424,9 @@ func (r *MJPEGRecorder) closeCurrentSegment() {
 		})
 		rec.FileSize = totalSize
 		if err := r.cfg.DB.InsertRecordingWithRetry(context.Background(), rec, 3, 500*time.Millisecond); err != nil {
+			if r.lastFinalizeErr == nil {
+				r.lastFinalizeErr = err
+			}
 			mjpegLogger.Error("failed to insert recording", "camera_id", r.cfg.CameraID, "error", err)
 		}
 	}

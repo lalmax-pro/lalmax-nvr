@@ -1,0 +1,13 @@
+{
+  "state_dir": "/var/lib/lalmax-nvr-updater",
+  "cache_dir": "/var/cache/lalmax-nvr-update",
+  "executable": "/opt/lalmax-nvr/lalmax-nvr",
+  "config": "/var/lib/lalmax-nvr/lalmax-nvr.yaml",
+  "data_dir": "/var/lib/lalmax-nvr",
+  "trial_file": "/opt/lalmax-nvr/trial",
+  "socket": "/run/lalmax-nvr-updater/control.sock",
+  "probe_socket": "/run/lalmax-nvr-probe/probe.sock",
+  "unit": "lalmax-nvr.service",
+  "recovery_unit": "lalmax-nvr-updater-recover.service",
+  "app_user": "lalmax-nvr"
+}

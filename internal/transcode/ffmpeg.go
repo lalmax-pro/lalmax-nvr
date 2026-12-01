@@ -68,9 +68,11 @@ func ffmpegVideoArgs(v VideoSpec, threads string) []string {
 	if v.Codec == "copy" {
 		return []string{"-c:v", "copy"}
 	}
-	// min(iw/ih, limit) prevents upscaling. Aspect ratio is retained and both
-	// dimensions are rounded to multiples of two for yuv420p encoding.
-	filter := fmt.Sprintf("scale=w='min(iw,%d)':h='min(ih,%d)':force_original_aspect_ratio=decrease:force_divisible_by=2,setsar=1", v.MaxWidth, v.MaxHeight)
+	// Fit both bounds without enlarging the input. Round to valid even
+	// yuv420p dimensions using expressions available on older FFmpeg builds.
+	width := fmt.Sprintf("min(iw,min(%d,iw*%d/ih))", v.MaxWidth, v.MaxHeight)
+	height := fmt.Sprintf("min(ih,min(%d,ih*%d/iw))", v.MaxHeight, v.MaxWidth)
+	filter := fmt.Sprintf("scale=w='max(2,trunc(%s/2)*2)':h='max(2,trunc(%s/2)*2)',setsar=1", width, height)
 	// Hardware path is named explicitly and cannot silently fall back to
 	// libx264. Its availability is checked by the synthetic media probe.
 	if v.Encoder == "h264_nvenc" {

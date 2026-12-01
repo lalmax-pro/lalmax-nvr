@@ -78,6 +78,7 @@ type CameraManager struct {
 	shouldRecordStream func(streamID string) (bool, bool)
 	// recordingModeForStream reports the planned mode for a stream.
 	recordingModeForStream func(streamID string) (string, bool)
+	maintenance            func() bool
 	onvifProfileResolver   func(context.Context, config.CameraConfig) ([]onvif.DeviceProfile, error)
 	onvifStreamResolver    func(context.Context, config.CameraConfig) (string, error)
 	mu                     sync.RWMutex
@@ -150,6 +151,25 @@ func (cm *CameraManager) lockCamera(cameraID string) func() {
 // SetEventBus injects the application event bus used by recorders.
 func (cm *CameraManager) SetEventBus(bus *event.EventBus) {
 	cm.eventBus = bus
+}
+
+func (cm *CameraManager) SetMaintenance(paused func() bool) {
+	cm.mu.Lock()
+	cm.maintenance = paused
+	cm.mu.Unlock()
+}
+
+func (cm *CameraManager) allowRecorderStart(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	cm.mu.RLock()
+	paused := cm.maintenance
+	cm.mu.RUnlock()
+	if paused != nil && paused() {
+		return errors.New("new recordings are paused for maintenance")
+	}
+	return nil
 }
 
 func cameraRTSPTransport(cam config.CameraConfig) string {
@@ -1006,6 +1026,9 @@ func (cm *CameraManager) startRecorder(ctx context.Context, cam config.CameraCon
 
 // startRecorderHeld is startRecorder with the per-camera lifecycle lock already held.
 func (cm *CameraManager) startRecorderHeld(ctx context.Context, cam config.CameraConfig, segDur time.Duration) (retErr error) {
+	if err := cm.allowRecorderStart(ctx); err != nil {
+		return err
+	}
 	ctx, span := observability.StartBusinessSpan(ctx, "camera.start",
 		attribute.String("nvr.camera.id", cam.ID),
 		attribute.String("nvr.stream.id", cm.ingestStreamID(cam)),
@@ -1024,6 +1047,9 @@ func (cm *CameraManager) startRecorderHeld(ctx context.Context, cam config.Camer
 		return fmt.Errorf("camera %q: failed to prepare camera: %w", cam.ID, err)
 	}
 	cam = preparedCam
+	if err := cm.allowRecorderStart(ctx); err != nil {
+		return err
+	}
 	if err := cm.applyPreparedCameraState(ctx, cam); err != nil {
 		return fmt.Errorf("camera %q: failed to persist prepared camera state: %w", cam.ID, err)
 	}
@@ -1131,6 +1157,9 @@ func (cm *CameraManager) startGroupRecording(ctx context.Context, cam config.Cam
 // StartStreamRecording records a lalmax stream that has a recording plan but no
 // camera/device behind it. Frames come from the stream group directly.
 func (cm *CameraManager) StartStreamRecording(ctx context.Context, streamID string) (retErr error) {
+	if err := cm.allowRecorderStart(ctx); err != nil {
+		return err
+	}
 	streamID = strings.TrimSpace(streamID)
 	ctx, span := observability.StartBusinessSpan(ctx, "recording.stream.start",
 		attribute.String("nvr.stream.id", streamID),
@@ -1229,12 +1258,12 @@ func (cm *CameraManager) StopStreamRecording(_ context.Context, streamID string)
 	if rec == nil {
 		return nil
 	}
-	stopDetachedRecorder(streamID, rec)
+	stopErr := stopDetachedRecorder(streamID, rec)
 	if cm.healthMgr != nil {
 		cm.healthMgr.OnCameraRemoved(streamID, rec)
 	}
 	logger.Info("stopped recorder for stream plan", "stream_id", streamID)
-	return nil
+	return stopErr
 }
 
 // StreamRecordingActive reports whether a plan-only stream is being recorded.
@@ -1247,15 +1276,23 @@ func (cm *CameraManager) StreamRecordingActive(streamID string) bool {
 
 // StopAllStreamRecordings stops every plan-only stream recorder.
 func (cm *CameraManager) StopAllStreamRecordings() {
+	_ = cm.DrainStreamRecordings()
+}
+
+func (cm *CameraManager) DrainStreamRecordings() error {
 	cm.mu.RLock()
 	ids := make([]string, 0, len(cm.streamRecorders))
 	for id := range cm.streamRecorders {
 		ids = append(ids, id)
 	}
 	cm.mu.RUnlock()
+	var stopErr error
 	for _, id := range ids {
-		_ = cm.StopStreamRecording(context.Background(), id)
+		if err := cm.StopStreamRecording(context.Background(), id); err != nil {
+			stopErr = errors.Join(stopErr, fmt.Errorf("stop stream recording %q: %w", id, err))
+		}
 	}
+	return stopErr
 }
 
 func (cm *CameraManager) applyPreparedCameraState(ctx context.Context, prepared config.CameraConfig) error {
@@ -1351,8 +1388,8 @@ func (cm *CameraManager) Start(ctx context.Context) error {
 			}
 			logger.Info("started recorder", "camera_id", cam.ID, "protocol", cam.Protocol, "encoding", cam.Encoding)
 			cm.maybePauseOnStart(ctx, cam.ID)
-			go cm.ensureStableID(ctx, cam)
 			cm.subscribeMotionIfNeeded(ctx, cam.ID)
+			cm.ensureStableID(ctx, cam)
 		}()
 	}
 	wg.Wait()
@@ -1361,8 +1398,9 @@ func (cm *CameraManager) Start(ctx context.Context) error {
 
 // Stop stops all running recorders and waits for them to complete.
 func (cm *CameraManager) Stop() error {
+	var stopErr error
 	if tasks := cm.recordTaskManager(); tasks != nil {
-		tasks.StopAll()
+		stopErr = tasks.Drain()
 	}
 	cm.mu.RLock()
 	recs := make([]model.Recorder, 0, len(cm.recorders))
@@ -1371,19 +1409,17 @@ func (cm *CameraManager) Stop() error {
 	}
 	cm.mu.RUnlock()
 
-	var errs []error
+	var failed int
 	for _, rec := range recs {
 		if err := rec.Stop(); err != nil {
-			errs = append(errs, err)
+			failed++
 		}
 	}
-	if len(errs) > 0 {
-		return fmt.Errorf("camera manager: %d recorder(s) failed to stop", len(errs))
-	}
-
 	cm.closeAllONVIFClients()
-
-	return nil
+	if failed > 0 {
+		stopErr = errors.Join(stopErr, fmt.Errorf("camera manager: %d recorder(s) failed to stop", failed))
+	}
+	return stopErr
 }
 
 func (cm *CameraManager) snapshotRecorders() map[string]model.Recorder {

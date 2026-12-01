@@ -242,7 +242,7 @@ func TestCovMigrateEncodings(t *testing.T) {
 	seed("legacy-unknown", "mystery", "")
 	seed("already-normalised", "rtsp", "")
 
-	db.migrateEncodings()
+	require.NoError(t, db.migrateEncodings(ctx))
 
 	check := func(id, wantProtocol, wantEncoding string) {
 		t.Helper()
@@ -257,9 +257,8 @@ func TestCovMigrateEncodings(t *testing.T) {
 	check("legacy-unknown", "mystery", "")
 	check("already-normalised", "rtsp", "")
 
-	// A closed database is tolerated (migration is best effort).
 	require.NoError(t, db.Close())
-	db.migrateEncodings()
+	require.Error(t, db.migrateEncodings(ctx))
 }
 
 // TestCovOpenValidation covers Open option validation and DSN helpers.

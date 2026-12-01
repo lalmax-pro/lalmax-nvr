@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"crypto/subtle"
 	"encoding/hex"
+	"errors"
 	"flag"
 	"fmt"
 	"io/fs"
@@ -18,6 +19,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -463,7 +465,12 @@ type App struct {
 	otelProvider     *observability.Provider
 
 	// Lifecycle
-	cancel context.CancelFunc
+	ota      *otaRuntime
+	writers  sync.WaitGroup
+	cancel   context.CancelFunc
+	stopping atomic.Bool
+	stopOnce sync.Once
+	stopErr  error
 }
 
 // NewApp constructs the application with all dependencies initialized in
@@ -482,6 +489,11 @@ func NewApp(cfg *config.Config, configPath string) (*App, error) {
 	if err := os.MkdirAll(cfg.Storage.RootDir, 0755); err != nil {
 		return nil, fmt.Errorf("create storage dir %s: %w", cfg.Storage.RootDir, err)
 	}
+	ota, err := loadOTARuntime(cfg, configPath)
+	if err != nil {
+		return nil, err
+	}
+	a.ota = ota
 
 	// Step 1: Open database
 	dbPath := filepath.Join(cfg.Storage.RootDir, "lalmax-nvr.db")
@@ -545,12 +557,15 @@ func NewApp(cfg *config.Config, configPath string) (*App, error) {
 	}
 	a.store = store
 
-	// Cleanup temp files from previous crash
-	if err := store.CleanupTempFiles(); err != nil {
-		slog.Warn("temp cleanup", "error", err)
-	}
-	if err := db.CleanupIncomplete(ctx); err != nil {
-		slog.Warn("incomplete cleanup", "error", err)
+	// A trial boot must retain source and trial media until the transaction
+	// commits or the updater rolls back.
+	if !a.ota.inTrial() {
+		if err := store.CleanupTempFiles(); err != nil {
+			slog.Warn("temp cleanup", "error", err)
+		}
+		if err := db.CleanupIncomplete(ctx); err != nil {
+			slog.Warn("incomplete cleanup", "error", err)
+		}
 	}
 
 	// Reconcile orphaned recording files (exists on disk but not in DB)
@@ -897,9 +912,20 @@ func NewApp(cfg *config.Config, configPath string) (*App, error) {
 	}
 
 	// Step 12: Build HTTP router
+	router := a.buildRouter()
 	a.httpServer = &http.Server{
-		Addr:    cfg.Server.Listen,
-		Handler: a.buildRouter(),
+		Addr: cfg.Server.Listen,
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if a.stopping.Load() {
+				http.Error(w, "service is stopping", http.StatusServiceUnavailable)
+				return
+			}
+			if !a.ota.allowRequest(r) {
+				http.Error(w, "service is in upgrade maintenance", http.StatusServiceUnavailable)
+				return
+			}
+			router.ServeHTTP(w, r)
+		}),
 	}
 
 	return a, nil
@@ -971,6 +997,7 @@ func (a *App) buildRouter() http.Handler {
 
 	cloudProxy := api.NewLocalXiaomiAuth(cfg)
 	handler := api.NewHandler(a.db, a.store, a.authMW, cfg, a.camMgr, a.configPath, a.mergeMgr, cloudProxy)
+	handler.SetUpgradeManager(a.upgradeManager())
 	if a.sfuRuntime != nil {
 		handler.SetSFUBridgeRegistry(a.sfuRuntime.registry)
 		handler.SetSFURoomManager(a.sfuRuntime.roomAdmin)
@@ -1001,13 +1028,16 @@ func (a *App) buildRouter() http.Handler {
 		Engine: a.mediaEngine, Auth: a.mediaAuth, Config: &transcodeCfg,
 		RegisterOutput: a.db.RegisterTranscodeOutput,
 		StopDerivedRecording: func(ctx context.Context, outputID string) error {
-			if a.recTasks == nil { return nil }
+			if a.recTasks == nil {
+				return nil
+			}
 			return a.recTasks.Stop(ctx, outputID, recorder.ReasonStreamDown)
 		},
 	}
 	a.transcodeAdapter = adapter
 	executor := &transcode.BackendExecutor{Adapter: adapter, Config: cfg.Transcoding}
 	a.transcodeManager = transcode.NewManager(context.Background(), executor, cfg.Transcoding.MaxConcurrent)
+	a.transcodeManager.SetMaintenance(a.maintenancePending)
 	a.transcodeService = transcode.NewService(a.db, a.transcodeManager, handler.TranscodeProbeService(), cfg.Transcoding)
 	handler.SetTranscodeService(a.transcodeService)
 	handler.SetTranscodePlayback(adapter)
@@ -1016,7 +1046,9 @@ func (a *App) buildRouter() http.Handler {
 	if a.relayMgr != nil {
 		a.relayMgr.SetDerivedResolver(func(ctx context.Context, sourceID, jobID string) (string, string, error) {
 			source, physicalID, err := a.transcodeService.PlaybackTarget(ctx, sourceID, jobID)
-			if err != nil { return "", "", err }
+			if err != nil {
+				return "", "", err
+			}
 			play, err := adapter.DerivedPlayURL(ctx, source, physicalID, "rtmp")
 			if err != nil || play == nil || play.URL == "" {
 				return "", "", fmt.Errorf("derived RTMP endpoint unavailable")
@@ -1326,9 +1358,11 @@ func (a *App) wireRecordTasks() {
 	}
 	if _, ok := a.mediaEngine.(*media.EmbeddedLalmax); ok {
 		a.groupWriter = recorder.NewGroupWriter(a.store, a.db, a.eventBus, a.mediaEngine, segDur, a.metrics)
+		a.groupWriter.SetMaintenance(a.maintenancePending)
 		a.camMgr.SetGroupWriter(a.groupWriter)
 	}
 	tasks := recorder.NewTaskManager(a.mediaEngine, a.store, a.db, a.metrics, a.eventBus, segDur)
+	tasks.SetMaintenance(a.maintenancePending)
 	tasks.SetOwnerFunc(func(streamID string) recorder.StreamOwner {
 		if a.transcodeAdapter != nil {
 			if source, ok := a.transcodeAdapter.RecordingSource(streamID); ok {
@@ -1486,23 +1520,26 @@ func (a *App) Start() error {
 	}
 	a.camMgr.SetRecordingDecision(a.recPlanner.ShouldRecord)
 	a.camMgr.SetRecordingModeSource(a.recPlanner.Mode)
+	a.camMgr.SetMaintenance(a.maintenancePending)
 
 	// Start camera manager
-	go func() {
+	a.runWriter(func() {
 		if err := a.camMgr.Start(ctx); err != nil {
 			slog.Error("camera manager", "error", err)
 		}
-	}()
+	})
 
 	// Start recording scheduler: any lalmax stream with an active plan gets a record task.
-	a.recSched = recorder.NewRecordingScheduler(a.db)
-	a.recSched.SetPlanner(a.recPlanner)
-	a.recSched.SetTasks(a.recTasks)
-	a.recSched.SetEventActive(a.eventActive)
-	a.recSched.SetAliveStreams(a.aliveRecordingStreams)
-	a.camMgr.SetStreamEventsRestored(a.recSched.ReconcileNow)
+	recSched := recorder.NewRecordingScheduler(a.db)
+	a.recSched = recSched
+	recSched.SetPlanner(a.recPlanner)
+	recSched.SetTasks(a.recTasks)
+	recSched.SetMaintenance(a.maintenancePending)
+	recSched.SetEventActive(a.eventActive)
+	recSched.SetAliveStreams(a.aliveRecordingStreams)
+	a.camMgr.SetStreamEventsRestored(recSched.ReconcileNow)
 	if a.groupWriter != nil {
-		a.recSched.SetWriteSwitch(func(streamID string, want bool) bool {
+		recSched.SetWriteSwitch(func(streamID string, want bool) bool {
 			cam := a.camMgr.CameraByStream(streamID)
 			if cam == nil || !a.groupWriter.Covers(*cam) {
 				return false
@@ -1514,12 +1551,12 @@ func (a *App) Start() error {
 		go a.groupWriter.Run(ctx)
 	}
 	if a.iptvSvc != nil {
-		a.recSched.SetSourceReconciler(a.iptvSvc.ReconcileSources)
+		recSched.SetSourceReconciler(a.iptvSvc.ReconcileSources)
 		a.iptvSvc.StartRefreshLoop(ctx)
 	}
-	a.recSched.Start(ctx)
+	recSched.Start(ctx)
 	if a.apiHandler != nil {
-		a.apiHandler.SetRecordingReconciler(func(context.Context) { a.recSched.ReconcileNow() })
+		a.apiHandler.SetRecordingReconciler(func(context.Context) { recSched.ReconcileNow() })
 	}
 
 	if a.autoDiscover != nil {
@@ -1538,26 +1575,30 @@ func (a *App) Start() error {
 	}
 
 	if a.eventArchive != nil {
-		go a.eventArchive.Start(ctx)
+		a.runWriter(func() { a.eventArchive.Start(ctx) })
 	}
 
 	// Start merge manager
-	go func() {
-		if a.cfg.Merge.Enabled {
+	a.runWriter(func() {
+		if a.ota.waitForCommit(ctx) && a.cfg.Merge.Enabled {
 			a.mergeMgr.Run(ctx)
 			slog.Info("merge-manager stopped")
 		}
-	}()
-	go func() {
-		if a.cfg.Merge.IsRollingEnabled() {
+	})
+	a.runWriter(func() {
+		if a.ota.waitForCommit(ctx) && a.cfg.Merge.IsRollingEnabled() {
 			coord := merge.NewRollingCoordinator(a.mergeMgr, func() config.MergeConfig { return a.cfg.Merge }, a.eventBus)
 			coord.Start(ctx)
 			slog.Info("rolling-merge stopped")
 		}
-	}()
+	})
 
 	// Start cleanup manager
-	go a.cleanupMgr.Run(ctx)
+	a.runWriter(func() {
+		if a.ota.waitForCommit(ctx) {
+			a.cleanupMgr.Run(ctx)
+		}
+	})
 
 	// Start MQTT client (optional)
 	if a.mqttClient != nil {
@@ -1570,7 +1611,11 @@ func (a *App) Start() error {
 
 	// Start FTP server (optional)
 	if a.ftpServer != nil {
+		a.ftpServer.SetMaintenance(a.maintenancePending)
 		go func() {
+			if !a.ota.waitForCommit(ctx) {
+				return
+			}
 			if err := a.ftpServer.Start(ctx); err != nil {
 				slog.Error("ftp", "error", err)
 			}
@@ -1578,9 +1623,9 @@ func (a *App) Start() error {
 	}
 
 	if a.transcodeService != nil {
-		go a.transcodeService.Run(ctx)
+		a.runWriter(func() { a.transcodeService.Run(ctx) })
 		if a.apiHandler != nil {
-			go a.apiHandler.RunHAPreload(ctx)
+			a.runWriter(func() { a.apiHandler.RunHAPreload(ctx) })
 		}
 	}
 
@@ -1600,21 +1645,16 @@ func (a *App) Start() error {
 		}
 	}
 	if a.mediaEngine != nil {
-		// Copy the scheduler before the goroutine. Stop nils the field while
-		// this startup path may still be reconciling.
-		recSched := a.recSched
-		go func() {
+		a.runWriter(func() {
 			if err := a.mediaEngine.Start(ctx); err != nil {
 				slog.Error("media engine", "error", err)
 				return
 			}
-			if a.apiHandler != nil {
+			if ctx.Err() == nil && a.apiHandler != nil {
 				a.apiHandler.RestoreCreatedPulls(ctx)
 			}
-			if recSched != nil {
-				recSched.ReconcileNow()
-			}
-		}()
+			recSched.ReconcileNow()
+		})
 
 		// Wire RTMP ingest via lalmax
 		if a.cfg.RTMP.Enabled != nil && *a.cfg.RTMP.Enabled {
@@ -1666,7 +1706,7 @@ func (a *App) Start() error {
 		}
 
 		// Start stream event monitoring (stops/starts recorders based on lalmax stream status)
-		go a.camMgr.MonitorStreamEvents(ctx)
+		a.runWriter(func() { a.camMgr.MonitorStreamEvents(ctx) })
 	}
 
 	if a.dlna != nil && a.dlna.Enabled() {
@@ -1680,20 +1720,49 @@ func (a *App) Start() error {
 	// the process instead of running graceful shutdown.
 	sigCh := make(chan os.Signal, 1)
 	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
+	defer signal.Stop(sigCh)
+
+	listener, err := net.Listen("tcp", a.httpServer.Addr)
+	if err != nil {
+		return errors.Join(fmt.Errorf("start HTTP server: %w", err), a.Stop())
+	}
+	defer listener.Close()
+	// Cancel long-lived viewers and event streams before the graceful HTTP
+	// drain waits for them. The dedicated OTA probe has its own server.
+	a.httpServer.BaseContext = func(net.Listener) context.Context { return ctx }
+	if a.ota != nil {
+		closeProbe, err := serveOTAProbe(a.ota.socket, a.otaRoutes())
+		if err != nil {
+			return errors.Join(fmt.Errorf("start local OTA probe: %w", err), a.Stop())
+		}
+		defer closeProbe()
+		a.runWriter(func() { a.watchOTADependencies(ctx) })
+	}
 
 	// Start HTTP server
+	serveErr := make(chan error, 1)
 	go func() {
 		slog.Info("lalmax-nvr listening", "version", appVersion, "addr", a.cfg.Server.Listen)
-		if err := a.httpServer.ListenAndServe(); err != nil && err != http.ErrServerClosed {
-			slog.Error("http", "error", err)
-			os.Exit(1)
+		if err := a.httpServer.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			serveErr <- err
 		}
 	}()
 
-	sig := <-sigCh
-	slog.Info("received signal, shutting down", "signal", sig.String())
+	select {
+	case sig := <-sigCh:
+		slog.Info("received signal, shutting down", "signal", sig.String())
+		return a.Stop()
+	case err := <-serveErr:
+		return errors.Join(fmt.Errorf("serve HTTP: %w", err), a.Stop())
+	}
+}
 
-	return a.Stop()
+func (a *App) runWriter(run func()) {
+	a.writers.Add(1)
+	go func() {
+		defer a.writers.Done()
+		run()
+	}()
 }
 
 // Stop gracefully shuts down all components in reverse dependency order
@@ -1709,11 +1778,19 @@ func (a *App) Start() error {
 //  8. Camera manager — stop all recorders
 //  9. Storage (DB) — close connection
 func (a *App) Stop() error {
-	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer shutdownCancel()
+	a.stopOnce.Do(func() {
+		a.stopping.Store(true)
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		a.stopErr = a.stop(ctx)
+	})
+	return a.stopErr
+}
 
-	done := make(chan struct{})
+func (a *App) stop(shutdownCtx context.Context) error {
+	done := make(chan error, 1)
 	go func() {
+		var shutdownErr error
 		// Cancel context to signal all goroutines (FTP, cleanup, merge, MQTT)
 		if a.cancel != nil {
 			a.cancel()
@@ -1724,6 +1801,7 @@ func (a *App) Stop() error {
 		if a.transcodeManager != nil {
 			if err := a.transcodeManager.Close(shutdownCtx); err != nil {
 				log.Warn("transcoding shutdown incomplete", "error", err)
+				shutdownErr = errors.Join(shutdownErr, fmt.Errorf("stop transcoding: %w", err))
 			}
 		}
 		if a.sfuRuntime != nil {
@@ -1756,12 +1834,15 @@ func (a *App) Stop() error {
 		log.Info("stopping HTTP server")
 		if err := a.httpServer.Shutdown(shutdownCtx); err != nil {
 			log.Warn("HTTP server shutdown error", "error", err)
+			shutdownErr = errors.Join(shutdownErr, fmt.Errorf("drain HTTP: %w", err))
 		}
 
 		// 2. FTP server
 		if a.ftpServer != nil {
 			log.Info("stopping FTP server")
-			a.ftpServer.Close()
+			if err := a.ftpServer.Drain(shutdownCtx); err != nil {
+				shutdownErr = errors.Join(shutdownErr, fmt.Errorf("drain FTP: %w", err))
+			}
 		}
 
 		if a.media != nil {
@@ -1781,13 +1862,33 @@ func (a *App) Stop() error {
 			a.recSched.Stop()
 			a.recSched = nil
 		}
+		if a.healthMgr != nil {
+			log.Info("stopping health manager")
+			a.healthMgr.Stop()
+		}
+		if a.eventMgr != nil {
+			log.Info("stopping event recording manager")
+			a.eventMgr.Stop()
+		}
+		if a.autoDiscover != nil {
+			log.Info("stopping auto-discover")
+			a.autoDiscover.Stop()
+		}
+		// Startup and stream callbacks may still add or close recorders while
+		// consuming the last events. Wait before enumerating recorders to drain.
+		a.writers.Wait()
+		if a.apiHandler != nil {
+			if err := a.apiHandler.DrainLocalVideoPlayers(shutdownCtx); err != nil {
+				shutdownErr = errors.Join(shutdownErr, fmt.Errorf("stop local video publishers: %w", err))
+			}
+		}
 		if a.recTasks != nil {
 			log.Info("stopping record tasks")
-			a.recTasks.StopAll()
+			shutdownErr = errors.Join(shutdownErr, a.recTasks.Drain())
 		}
 		if a.groupWriter != nil {
 			log.Info("stopping group recorder")
-			a.groupWriter.Close()
+			shutdownErr = errors.Join(shutdownErr, a.groupWriter.Drain())
 		}
 		if a.rtmpIngest != nil {
 			log.Info("stopping RTMP ingest handler")
@@ -1813,7 +1914,9 @@ func (a *App) Stop() error {
 
 		if a.mediaEngine != nil {
 			log.Info("stopping media engine")
-			_ = a.mediaEngine.Shutdown(shutdownCtx)
+			if err := a.mediaEngine.Shutdown(shutdownCtx); err != nil {
+				shutdownErr = errors.Join(shutdownErr, fmt.Errorf("stop media engine: %w", err))
+			}
 		}
 
 		// 6. MQTT client
@@ -1832,25 +1935,11 @@ func (a *App) Stop() error {
 		// 6. Merge manager — stopped via context cancellation above
 		log.Info("merge manager stopped")
 
-		// 7.5. Health manager (before camera manager)
-		if a.healthMgr != nil {
-			log.Info("stopping health manager")
-			a.healthMgr.Stop()
-		}
-
-		if a.eventMgr != nil {
-			log.Info("stopping event recording manager")
-			a.eventMgr.Stop()
-		}
-		if a.autoDiscover != nil {
-			log.Info("stopping auto-discover")
-			a.autoDiscover.Stop()
-		}
-
 		log.Info("stopping camera manager")
-		a.camMgr.StopAllStreamRecordings()
+		shutdownErr = errors.Join(shutdownErr, a.camMgr.DrainStreamRecordings())
 		if err := a.camMgr.Stop(); err != nil {
 			log.Warn("camera manager stop error", "error", err)
+			shutdownErr = errors.Join(shutdownErr, fmt.Errorf("stop camera manager: %w", err))
 		}
 		if a.otelProvider != nil {
 			log.Info("flushing OpenTelemetry providers")
@@ -1861,20 +1950,30 @@ func (a *App) Stop() error {
 
 		// 9. Storage (DB)
 		log.Info("closing database")
-		a.db.Close()
-		log.Info("shutdown complete")
-		log.Info("lalmax-nvr stopped")
+		if err := a.db.Close(); err != nil {
+			shutdownErr = errors.Join(shutdownErr, fmt.Errorf("close database: %w", err))
+		}
+		shutdownErr = errors.Join(shutdownErr, shutdownCtx.Err())
+		if shutdownErr == nil {
+			if err := a.ota.attestStop(); err != nil {
+				shutdownErr = fmt.Errorf("record OTA shutdown receipt: %w", err)
+			}
+		}
+		if shutdownErr == nil {
+			log.Info("shutdown complete")
+			log.Info("lalmax-nvr stopped")
+		}
 
-		close(done)
+		done <- shutdownErr
 	}()
 
 	select {
-	case <-done:
+	case err := <-done:
+		return err
 	case <-shutdownCtx.Done():
 		authmw.ComponentLogger("server").Warn("shutdown timed out, forcing exit")
+		return fmt.Errorf("graceful shutdown: %w", shutdownCtx.Err())
 	}
-
-	return nil
 }
 
 // mediaHTTPPlaybackAuth retains account authentication unless the operator
@@ -1926,8 +2025,10 @@ func newInternalMediaControlAuth(
 func main() {
 	// A strictly one-shot authenticated worker reads a private pipe and never
 	// loads the NVR configuration or starts HTTP/media management services.
-	if len(os.Args)==2 && os.Args[1]==transcode.IsolatedWorkerArg {
-		if err:=transcode.RunIsolatedWorker(os.Stdin);err!=nil {os.Exit(78)}
+	if len(os.Args) == 2 && os.Args[1] == transcode.IsolatedWorkerArg {
+		if err := transcode.RunIsolatedWorker(os.Stdin); err != nil {
+			os.Exit(78)
+		}
 		return
 	}
 	// Dispatch CLI subcommands before flag parsing

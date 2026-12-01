@@ -2,7 +2,6 @@ package transcode
 
 import (
 	"slices"
-	"strings"
 	"testing"
 )
 
@@ -24,10 +23,9 @@ func TestFFmpegArgs(t *testing.T) {
 	if args[len(args)-1] != s.OutputURL {
 		t.Fatal("output must be last")
 	}
-	for _, arg := range args {
-		if strings.Contains(arg, "scale=") && (!strings.Contains(arg, "min(iw,1280)") || !strings.Contains(arg, "force_divisible_by=2")) {
-			t.Fatal("unsafe scale")
-		}
+	filter := "scale=w='max(2,trunc(min(iw,min(1280,iw*720/ih))/2)*2)':h='max(2,trunc(min(ih,min(720,ih*1280/iw))/2)*2)',setsar=1"
+	if i := slices.Index(args, "-vf"); i < 0 || i+1 >= len(args) || args[i+1] != filter {
+		t.Fatal("expected the portable scale filter with even dimensions and no upscaling")
 	}
 	s.AudioCodec = ""
 	args, err = FFmpegArgs(s)

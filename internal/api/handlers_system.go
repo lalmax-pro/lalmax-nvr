@@ -393,12 +393,21 @@ func (h *Handler) cameraHealthWithConfiguredCameras(r *http.Request) map[string]
 }
 
 func (h *Handler) handleReadyz(w http.ResponseWriter, r *http.Request) {
+	if h.IsReady(r.Context()) {
+		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+	} else {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"status": "not ready"})
+	}
+}
+
+// IsReady is also used by the authenticated local updater probe.
+func (h *Handler) IsReady(ctx context.Context) bool {
 	// Database must be ok
 	allOK := true
 	if h.db == nil {
 		allOK = false
 	} else {
-		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+		ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 		defer cancel()
 		if err := h.db.Ping(ctx); err != nil {
 			allOK = false
@@ -435,11 +444,7 @@ func (h *Handler) handleReadyz(w http.ResponseWriter, r *http.Request) {
 		allOK = false
 	}
 
-	if allOK {
-		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
-	} else {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"status": "not ready"})
-	}
+	return allOK
 }
 
 func (h *Handler) handleLogin(w http.ResponseWriter, r *http.Request) {

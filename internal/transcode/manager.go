@@ -40,6 +40,7 @@ type Manager struct {
 	jobs           map[string]string
 	generations    map[string]uint64
 	closed         bool
+	maintenance    func() bool
 	startupTimeout time.Duration
 	healthTimeout  time.Duration
 }
@@ -50,6 +51,13 @@ func NewManager(ctx context.Context, executor Executor, limit int) *Manager {
 	}
 	return &Manager{ctx: ctx, executor: executor, limit: limit, work: map[string]*managedWork{}, jobs: map[string]string{}, generations: map[string]uint64{}, startupTimeout: 20 * time.Second, healthTimeout: 10 * time.Second}
 }
+
+func (m *Manager) SetMaintenance(paused func() bool) {
+	m.mu.Lock()
+	m.maintenance = paused
+	m.mu.Unlock()
+}
+
 func (m *Manager) Acquire(job Job, profile Profile) (Runtime, error) {
 	if err := job.Validate(); err != nil {
 		return Runtime{}, err
@@ -68,6 +76,9 @@ func (m *Manager) Acquire(job Job, profile Profile) (Runtime, error) {
 	defer m.mu.Unlock()
 	if m.closed || m.ctx.Err() != nil {
 		return Runtime{}, &Error{Code: "service_stopped", Message: "transcoding service is stopping"}
+	}
+	if m.maintenance != nil && m.maintenance() {
+		return Runtime{}, &Error{Code: "maintenance", Message: "new transcodes are paused for maintenance"}
 	}
 	if job.Generation == 0 || job.Generation < m.generations[job.ID] {
 		return Runtime{}, conflictError()

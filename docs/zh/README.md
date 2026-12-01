@@ -64,6 +64,7 @@
 - [数据库配置与迁移](database-migration.md)：SQLite、PostgreSQL、MySQL。
 - [故障排除](troubleshooting.md)：按“进程 → 来源 → 流 → 播放 → 录像”定位。
 - [发布与自动构建](releases.md)。
+- [应用级 OTA 与回滚](application-ota.md)。
 
 ## 5. 文档维护规则
 

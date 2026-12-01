@@ -29,6 +29,7 @@ type RecordingScheduler struct {
 	alive            func(ctx context.Context) ([]string, error)
 	eventActive      func(streamID string) bool
 	sourceReconciler func(ctx context.Context, desired map[string]bool, eventActive func(string) bool) bool
+	maintenance      func() bool
 	// writeSwitch owns disk writing for a stream that is already in lalmax.
 	// Returning true means the task manager must not start or stop that stream.
 	writeSwitch func(streamID string, want bool) bool
@@ -54,6 +55,12 @@ func (s *RecordingScheduler) SetPlanner(p *RecordingPlanner) {
 func (s *RecordingScheduler) SetTasks(t *TaskManager) {
 	s.mu.Lock()
 	s.tasks = t
+	s.mu.Unlock()
+}
+
+func (s *RecordingScheduler) SetMaintenance(paused func() bool) {
+	s.mu.Lock()
+	s.maintenance = paused
 	s.mu.Unlock()
 }
 
@@ -186,9 +193,10 @@ func (s *RecordingScheduler) check(ctx context.Context) bool {
 	eventActive := s.eventActive
 	sourceReconciler := s.sourceReconciler
 	writeSwitch := s.writeSwitch
+	maintenance := s.maintenance
 	s.mu.Unlock()
 
-	if tasks == nil {
+	if tasks == nil || (maintenance != nil && maintenance()) {
 		return false
 	}
 	if planner != nil {

@@ -36,6 +36,7 @@ jobs:
     uses: ./.github/workflows/container-smoke.yml
     with:
       release_tag: ${{ github.ref_name }}
+      image_digest: ${{ needs.docker.outputs.image_digest }}
 
   plan:
     permissions:
@@ -102,10 +103,11 @@ jobs:
         with:
           go-version-file: ${{ matrix.go-version-file }}
           go-version: ${{ matrix.go-version }}
-      - name: Build NVR
+      - name: Build NVR and the independent updater
         run: |
           go version
           go build -o "$RUNNER_TEMP/lalmax-nvr" ./cmd/lalmax-nvr/
+          go build -o "$RUNNER_TEMP/lalmax-nvr-updater" ./cmd/lalmax-nvr-updater/
 
   test:
     needs: plan
@@ -142,6 +144,12 @@ jobs:
           key: ${{ runner.os }}-go-${{ hashFiles('**/go.sum') }}
           restore-keys: |
             ${{ runner.os }}-go-
+
+      - name: Validate configured NVR update trust roots
+        if: github.repository == 'lalmax-pro/lalmax-nvr' && startsWith(github.ref, 'refs/tags/') && (vars.NVR_UPDATE_PUBLIC_KEYS != '' || vars.NVR_UPDATE_MINIMUM_SOURCE != '')
+        env:
+          NVR_UPDATE_PUBLIC_KEYS: ${{ vars.NVR_UPDATE_PUBLIC_KEYS }}
+        run: go run ./cmd/nvr-update-release -check-public-keys
 
       - uses: actions/setup-node@v4.2.0
         with:
@@ -230,12 +238,13 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y ffmpeg gstreamer1.0-tools gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-plugins-ugly gstreamer1.0-libav
           ffmpeg -version | head -n 1
+          ffprobe -version | head -n 1
           gst-inspect-1.0 x264enc
           gst-inspect-1.0 avenc_aac
       - name: FFmpeg encode, ffprobe and decode
         env:
           NVR_TRANSCODE_MEDIA_TEST: '1'
-        run: go test -count=1 -timeout=5m -v ./internal/transcode -run '^TestFFmpegReal(SelfTest|CopySelfTest|G711ASelfTest)$'
+        run: go test -count=1 -timeout=5m -v ./internal/transcode -run '^TestFFmpegReal(SelfTest|CopySelfTest|G711ASelfTest|ScaleKeepsAspectAndEvenDimensions)$'
       - name: GStreamer AAC and video-only real encode and decode
         env:
           NVR_GSTREAMER_SELFTEST: '1'
@@ -275,6 +284,9 @@ jobs:
     runs-on: ubuntu-latest
     needs: [test, build-frontend]
     timeout-minutes: 30
+    env:
+      GOAMD64: v1
+      GOARM64: v8.0
     strategy:
       matrix:
         include:
@@ -330,14 +342,27 @@ jobs:
           path: internal/ui/static/
 
       - name: Build binary
+        env:
+          RELEASE_VERSION: ${{ github.ref_name }}
+          NVR_UPDATE_PUBLIC_KEYS: ${{ vars.NVR_UPDATE_PUBLIC_KEYS }}
         run: |
+          commit=$(git rev-parse HEAD)
           CGO_ENABLED=0 GOOS=${{ matrix.goos }} GOARCH=${{ matrix.goarch }} \
             go build -ldflags="-s -w \
-            -X main.appVersion=${{ github.ref_name }} \
-            -X main.commitHash=${GITHUB_SHA::7} \
-            -X main.buildTime=$(date -u +%Y%m%d%H%M%S)" \
+            -X main.appVersion=$RELEASE_VERSION \
+            -X main.commitHash=$commit \
+            -X github.com/lalmax-pro/lalmax-nvr/internal/upgrade.releasePublicKeys=$NVR_UPDATE_PUBLIC_KEYS" \
             -o lalmax-nvr-${{ matrix.suffix }}${{ matrix.ext }} \
             ./cmd/lalmax-nvr/
+
+      - name: Build the independent updater
+        if: matrix.suffix == 'linux-amd64' || matrix.suffix == 'linux-arm64'
+        env:
+          NVR_UPDATE_PUBLIC_KEYS: ${{ vars.NVR_UPDATE_PUBLIC_KEYS }}
+        run: |
+          CGO_ENABLED=0 GOOS=linux GOARCH=${{ matrix.goarch }} \
+            go build -buildvcs=true -ldflags="-s -w -X github.com/lalmax-pro/lalmax-nvr/internal/upgrade.releasePublicKeys=$NVR_UPDATE_PUBLIC_KEYS" \
+            -o lalmax-nvr-updater ./cmd/lalmax-nvr-updater/
 
       - name: Package release (unix)
         if: matrix.goos != 'windows'
@@ -348,6 +373,10 @@ jobs:
           cp README.md README.zh.md LICENSE lalmax-nvr-${{ matrix.suffix }}-release/
           cp docs/QUICKSTART.md lalmax-nvr-${{ matrix.suffix }}-release/
           cp -r scripts/unix lalmax-nvr-${{ matrix.suffix }}-release/scripts
+          if [[ "${{ matrix.suffix }}" == linux-amd64 || "${{ matrix.suffix }}" == linux-arm64 ]]; then
+            cp -R scripts/ota lalmax-nvr-${{ matrix.suffix }}-release/ota
+            cp lalmax-nvr-updater lalmax-nvr-${{ matrix.suffix }}-release/ota/
+          fi
           tar czf lalmax-nvr-${{ matrix.suffix }}.tar.gz lalmax-nvr-${{ matrix.suffix }}-release
 
       - name: Package release (windows)
@@ -376,15 +405,55 @@ jobs:
     runs-on: ubuntu-latest
     needs: [build-binaries, home-assistant]
     if: startsWith(github.ref, 'refs/tags/v') || startsWith(github.ref, 'refs/tags/V')
+    outputs:
+      verified_archives: ${{ steps.archives.outputs.verified_archives }}
     steps:
       - uses: actions/checkout@v4.2.2
 
+      - name: Check whether this release already advertises an OTA manifest
+        id: advertised
+        if: github.repository == 'lalmax-pro/lalmax-nvr'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" |
+            jq -rs --arg tag "$RELEASE_TAG" '
+              "exists=\(any(.[][]; .tag_name == $tag and any(.assets[]; .name == "lalmax-nvr-update.json")))"' >> "$GITHUB_OUTPUT"
+
       - name: Download all artifacts
+        if: steps.advertised.outputs.exists != 'true'
         uses: actions/download-artifact@v4.2.0
         with:
           path: artifacts
 
+      - name: Set up the OTA archive verifier
+        if: github.repository == 'lalmax-pro/lalmax-nvr' && vars.NVR_UPDATE_PUBLIC_KEYS != '' && steps.advertised.outputs.exists != 'true'
+        uses: actions/setup-go@v5.2.0
+        with:
+          go-version-file: go.mod
+
+      - name: Verify Linux bootstrap archives before publication
+        if: github.repository == 'lalmax-pro/lalmax-nvr' && vars.NVR_UPDATE_PUBLIC_KEYS != '' && steps.advertised.outputs.exists != 'true'
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+          NVR_UPDATE_PUBLIC_KEYS: ${{ vars.NVR_UPDATE_PUBLIC_KEYS }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          archives=$(mktemp -d "$RUNNER_TEMP/ota-bootstrap-archives.XXXXXX")
+          for arch in amd64 arm64; do
+            name="lalmax-nvr-linux-$arch"
+            ln -s "$GITHUB_WORKSPACE/artifacts/$name/$name.tar.gz" "$archives/$name.tar.gz"
+          done
+          go run ./cmd/nvr-update-release -check-archives -tag "$RELEASE_TAG" -commit "$(git rev-parse HEAD)" \
+            -amd64 artifacts/lalmax-nvr-linux-amd64/lalmax-nvr-linux-amd64 \
+            -arm64 artifacts/lalmax-nvr-linux-arm64/lalmax-nvr-linux-arm64 -archive-dir "$archives"
+
       - name: Create release
+        if: steps.advertised.outputs.exists != 'true'
         uses: softprops/action-gh-release@v2
         with:
           generate_release_notes: true
@@ -400,6 +469,145 @@ jobs:
             artifacts/lalmax-nvr-darwin-amd64/lalmax-nvr-darwin-amd64.tar.gz
             artifacts/lalmax-nvr-darwin-arm64/lalmax-nvr-darwin-arm64.tar.gz
 
+      - name: Verify published release archives
+        id: archives
+        if: github.repository == 'lalmax-pro/lalmax-nvr' && vars.NVR_UPDATE_MINIMUM_SOURCE != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.ref_name }}
+          OTA_ADVERTISED: ${{ steps.advertised.outputs.exists }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          release="$RUNNER_TEMP/published-release.json"
+          gh api "repos/$GITHUB_REPOSITORY/releases/tags/$RELEASE_TAG" > "$release"
+          args=("$release")
+          if [[ "$OTA_ADVERTISED" != true ]]; then
+            args+=(artifacts)
+          fi
+          verified=$(bash .github/scripts/verify-release-archives.sh "${args[@]}")
+          printf 'verified_archives=%s\n' "$verified" >> "$GITHUB_OUTPUT"
+
+  publish-updates:
+    needs: [release, docker, container-smoke, transcode-media]
+    if: github.repository == 'lalmax-pro/lalmax-nvr' && vars.NVR_UPDATE_MINIMUM_SOURCE != '' && (startsWith(github.ref, 'refs/tags/v') || startsWith(github.ref, 'refs/tags/V'))
+    permissions:
+      contents: write
+    environment: ota-release
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      RELEASE_TAG: ${{ github.ref_name }}
+      RELEASE_ARCHIVES: ${{ needs.release.outputs.verified_archives }}
+      RELEASE_IMAGE_DIGEST: ${{ needs.docker.outputs.image_digest }}
+    steps:
+      - uses: actions/checkout@v4.2.2
+      - uses: actions/setup-go@v5.2.0
+        with:
+          go-version-file: go.mod
+      - name: Confirm published assets and read release notes
+        id: release-assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ ! "$RELEASE_IMAGE_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "Missing or invalid verified release image digest" >&2
+            exit 1
+          fi
+          release="$RUNNER_TEMP/ota-release.json"
+          gh api "repos/$GITHUB_REPOSITORY/releases/tags/$RELEASE_TAG" > "$release"
+          jq -e --arg tag "$RELEASE_TAG" \
+            '.draft == false and .tag_name == $tag and .prerelease == ($tag | contains("-"))' \
+            "$release" > /dev/null
+          verified=$(bash .github/scripts/verify-release-archives.sh "$release")
+          if [[ "$verified" != "$RELEASE_ARCHIVES" ]]; then
+            echo "Release archives changed after verification" >&2
+            exit 1
+          fi
+          uploaded=$(jq -c '[.assets[] | select(.state == "uploaded" and .size > 0) | .name]' "$release")
+          if jq -e 'any(.assets[]; .name == "lalmax-nvr-update.json")' "$release" > /dev/null; then
+            for asset in lalmax-nvr-update.json lalmax-nvr-linux-{amd64,arm64}.nvr-update; do
+              jq -e --arg asset "$asset" 'index($asset) != null' <<< "$uploaded" > /dev/null
+            done
+            echo 'published=true' >> "$GITHUB_OUTPUT"
+          fi
+          jq -r '.body // ""' "$release" > "$RUNNER_TEMP/ota-release-notes.txt"
+      - uses: actions/download-artifact@v4.2.0
+        if: steps.release-assets.outputs.published != 'true'
+        with:
+          name: lalmax-nvr-linux-amd64
+          path: update-inputs
+      - uses: actions/download-artifact@v4.2.0
+        if: steps.release-assets.outputs.published != 'true'
+        with:
+          name: lalmax-nvr-linux-arm64
+          path: update-inputs
+      - name: Build the update release tool
+        run: go build -o "$RUNNER_TEMP/nvr-update-release" ./cmd/nvr-update-release
+      - name: Verify the existing signed update assets
+        if: steps.release-assets.outputs.published == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NVR_UPDATE_PUBLIC_KEYS: ${{ vars.NVR_UPDATE_PUBLIC_KEYS }}
+        run: |
+          gh release download "$RELEASE_TAG" --dir "$RUNNER_TEMP/ota-published" \
+            --pattern 'lalmax-nvr-update.json' \
+            --pattern 'lalmax-nvr-linux-amd64.nvr-update' --pattern 'lalmax-nvr-linux-arm64.nvr-update' \
+            --pattern 'lalmax-nvr-linux-amd64.tar.gz' --pattern 'lalmax-nvr-linux-arm64.tar.gz'
+          "$RUNNER_TEMP/nvr-update-release" -verify "$RUNNER_TEMP/ota-published" \
+            -tag "$RELEASE_TAG" -commit "$(git rev-parse HEAD)" -archive-dir "$RUNNER_TEMP/ota-published"
+          "$RUNNER_TEMP/nvr-update-release" -verify-advertisement "$RUNNER_TEMP/ota-published" \
+            -tag "$RELEASE_TAG" -commit "$(git rev-parse HEAD)"
+          "$RUNNER_TEMP/nvr-update-release" -verify-downloads "$RUNNER_TEMP/ota-published" \
+            -tag "$RELEASE_TAG" -commit "$(git rev-parse HEAD)"
+      - name: Sign both update bundles
+        if: steps.release-assets.outputs.published != 'true'
+        env:
+          NVR_UPDATE_SIGNING_SEED: ${{ secrets.NVR_UPDATE_SIGNING_SEED }}
+          NVR_UPDATE_PUBLIC_KEYS: ${{ vars.NVR_UPDATE_PUBLIC_KEYS }}
+          MINIMUM_SOURCE: ${{ vars.NVR_UPDATE_MINIMUM_SOURCE }}
+        run: |
+          "$RUNNER_TEMP/nvr-update-release" -tag "$RELEASE_TAG" -commit "$(git rev-parse HEAD)" \
+            -minimum-source "$MINIMUM_SOURCE" -notes "$RUNNER_TEMP/ota-release-notes.txt" \
+            -amd64 update-inputs/lalmax-nvr-linux-amd64 -arm64 update-inputs/lalmax-nvr-linux-arm64 \
+            -archive-dir update-inputs -out "$RUNNER_TEMP/ota-assets"
+      - name: Publish both bundles before advertising the signed manifest
+        if: steps.release-assets.outputs.published != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NVR_UPDATE_PUBLIC_KEYS: ${{ vars.NVR_UPDATE_PUBLIC_KEYS }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          verify_uploaded_asset() {
+            local asset=$1 size digest
+            size=$(wc -c < "$asset")
+            digest=$(sha256sum < "$asset")
+            gh api "repos/$GITHUB_REPOSITORY/releases/tags/$RELEASE_TAG" |
+              jq -e --arg name "${asset##*/}" --argjson size "$size" --arg digest "sha256:${digest%% *}" \
+                'any(.assets[]; .name == $name and .size == $size and .digest == $digest and .state == "uploaded")' > /dev/null
+          }
+          gh release upload "$RELEASE_TAG" "$RUNNER_TEMP"/ota-assets/*.nvr-update --clobber
+          "$RUNNER_TEMP/nvr-update-release" -verify-downloads "$RUNNER_TEMP/ota-assets" \
+            -tag "$RELEASE_TAG" -commit "$(git rev-parse HEAD)"
+          for asset in "$RUNNER_TEMP"/ota-assets/*.nvr-update; do
+            verify_uploaded_asset "$asset"
+          done
+          release="$RUNNER_TEMP/ota-before-advertisement.json"
+          gh api "repos/$GITHUB_REPOSITORY/releases/tags/$RELEASE_TAG" > "$release"
+          verified=$(bash .github/scripts/verify-release-archives.sh "$release")
+          if [[ "$verified" != "$RELEASE_ARCHIVES" ]]; then
+            echo "Release archives changed before OTA advertisement" >&2
+            exit 1
+          fi
+          manifest="$RUNNER_TEMP/ota-assets/lalmax-nvr-update.json"
+          gh release upload "$RELEASE_TAG" "$manifest"
+          verify_uploaded_asset "$manifest"
+          "$RUNNER_TEMP/nvr-update-release" -verify-advertisement "$RUNNER_TEMP/ota-assets" \
+            -tag "$RELEASE_TAG" -commit "$(git rev-parse HEAD)"
+
   docker:
     permissions:
       contents: read
@@ -407,6 +615,8 @@ jobs:
     runs-on: ubuntu-latest
     needs: [build-binaries, home-assistant]
     if: startsWith(github.ref, 'refs/tags/v') || startsWith(github.ref, 'refs/tags/V')
+    outputs:
+      image_digest: ${{ steps.build.outputs.digest }}
     steps:
       - uses: actions/checkout@v4.2.2
 
@@ -443,6 +653,7 @@ jobs:
         uses: docker/setup-buildx-action@v3.8.0
 
       - name: Build and push Docker image
+        id: build
         uses: docker/build-push-action@v6.12.0
         with:
           context: .

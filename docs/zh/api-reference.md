@@ -196,6 +196,7 @@ curl -u 'admin:replace-with-a-private-password' \
 | POST | `/api/config/reload` | 显式重载配置；不等于所有监听器都自动重启 |
 | POST | `/api/backup` | 创建数据库 SQLite 备份（操作权限） |
 | GET | `/api/backups` | 备份文件名列表 |
+| GET / POST | `/api/upgrade` 及子路径 | 超级管理员检查版本、验签、预下载、预检、确认安装并查询任务。[接口与支持范围](application-ota.md#管理-api) |
 
 ### 6.7 专用业务
 

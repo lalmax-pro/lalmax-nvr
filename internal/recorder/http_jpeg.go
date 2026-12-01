@@ -46,12 +46,13 @@ type HTTPJPEGRecorder struct {
 	metrics *metrics.Metrics
 	client  *http.Client
 
-	mu           sync.Mutex
-	status       model.RecorderStatus
-	cancel       context.CancelFunc
-	cancelStream context.CancelFunc
-	done         chan struct{}
-	watchdogDone chan struct{}
+	mu              sync.Mutex
+	lastFinalizeErr error
+	status          model.RecorderStatus
+	cancel          context.CancelFunc
+	cancelStream    context.CancelFunc
+	done            chan struct{}
+	watchdogDone    chan struct{}
 
 	lastFrameTime atomic.Int64 // Unix timestamp of last received frame
 	curTempPath   string
@@ -146,6 +147,7 @@ func (r *HTTPJPEGRecorder) Start(ctx context.Context) error {
 	r.cancel = cancel
 	r.done = make(chan struct{})
 	r.watchdogDone = make(chan struct{})
+	r.lastFinalizeErr = nil
 	r.status = model.StatusRecording
 	r.incActive()
 	go r.run(ctx)
@@ -166,7 +168,7 @@ func (r *HTTPJPEGRecorder) Stop() error {
 		<-r.watchdogDone
 	}
 	r.decActive()
-	return nil
+	return r.lastFinalizeErr
 }
 
 func (r *HTTPJPEGRecorder) Status() model.RecorderStatus {
@@ -389,8 +391,9 @@ func (r *HTTPJPEGRecorder) closeCurrentSegment() {
 	if r.curTempPath == "" {
 		return
 	}
-	if err := r.store.CloseSegment(r.curTempPath, r.curFinalPath); err != nil {
-		httpJpegLogger.Error("failed to close segment", "camera_id", r.cfg.CameraID, "error", err)
+	r.lastFinalizeErr = r.store.CloseSegment(r.curTempPath, r.curFinalPath)
+	if r.lastFinalizeErr != nil {
+		httpJpegLogger.Error("failed to close segment", "camera_id", r.cfg.CameraID, "error", r.lastFinalizeErr)
 	}
 
 	// Insert recording entry into database
@@ -424,6 +427,9 @@ func (r *HTTPJPEGRecorder) closeCurrentSegment() {
 		})
 		rec.FileSize = totalSize
 		if err := r.cfg.DB.InsertRecordingWithRetry(context.Background(), rec, 3, 500*time.Millisecond); err != nil {
+			if r.lastFinalizeErr == nil {
+				r.lastFinalizeErr = err
+			}
 			httpJpegLogger.Error("failed to insert recording", "camera_id", r.cfg.CameraID, "error", err)
 		}
 	}

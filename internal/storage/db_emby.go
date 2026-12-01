@@ -58,7 +58,6 @@ func (d *DB) migrateEmby(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	_, _ = d.execContext(ctx, "UPDATE schema_meta SET value='33' WHERE key='schema_version'")
 	return nil
 }
 

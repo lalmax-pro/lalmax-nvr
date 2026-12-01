@@ -15,7 +15,8 @@ pid="$(app_pid)"
 echo "stopping ${APP_NAME}, pid=${pid}"
 kill "${pid}"
 
-for _ in {1..50}; do
+# The application allows 30 seconds to drain HTTP, transcodes and recorders.
+for _ in {1..450}; do
   if ! kill -0 "${pid}" 2>/dev/null; then
     rm -f "${PID_FILE}"
     cleanup_hls_temp || true
@@ -25,8 +26,9 @@ for _ in {1..50}; do
   sleep 0.1
 done
 
-echo "${APP_NAME} did not stop within 5s, sending SIGKILL"
+echo "${APP_NAME} did not stop within 45s, sending SIGKILL" >&2
 kill -9 "${pid}" 2>/dev/null || true
 rm -f "${PID_FILE}"
 cleanup_hls_temp || true
-echo "${APP_NAME} stopped"
+echo "${APP_NAME} was forced to stop" >&2
+exit 1

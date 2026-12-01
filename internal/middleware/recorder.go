@@ -13,6 +13,10 @@ type StatusRecorder struct {
 	Bytes  int
 }
 
+func (r *StatusRecorder) Unwrap() http.ResponseWriter {
+	return r.ResponseWriter
+}
+
 func (r *StatusRecorder) WriteHeader(code int) {
 	r.Status = code
 	r.ResponseWriter.WriteHeader(code)

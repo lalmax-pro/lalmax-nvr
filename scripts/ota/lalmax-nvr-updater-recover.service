@@ -1,0 +1,18 @@
+[Unit]
+Description=Recover an interrupted Lalmax NVR update before startup
+Before=lalmax-nvr.service lalmax-nvr-updater.service
+After=local-fs.target systemd-tmpfiles-setup.service
+RequiresMountsFor=/var/lib/lalmax-nvr /var/lib/lalmax-nvr-updater /opt/lalmax-nvr
+
+[Service]
+Type=oneshot
+User=root
+ExecStart=/usr/local/libexec/lalmax-nvr-updater recover
+RemainAfterExit=yes
+TimeoutStartSec=35min
+ProtectSystem=full
+ProtectHome=yes
+PrivateTmp=yes
+NoNewPrivileges=yes
+RestrictAddressFamilies=AF_UNIX
+UMask=0077

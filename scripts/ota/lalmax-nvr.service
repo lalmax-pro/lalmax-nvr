@@ -1,0 +1,31 @@
+[Unit]
+Description=Lalmax NVR
+Requires=lalmax-nvr-updater-recover.service
+Wants=network-online.target lalmax-nvr-updater.service
+After=network-online.target lalmax-nvr-updater-recover.service
+
+[Service]
+Type=simple
+User=lalmax-nvr
+Group=lalmax-nvr
+WorkingDirectory=/var/lib/lalmax-nvr
+Environment=NVR_UPDATE_CACHE_DIR=/var/cache/lalmax-nvr-update
+Environment=NVR_UPDATE_SOCKET=/run/lalmax-nvr-updater/control.sock
+Environment=NVR_UPDATE_PROBE_SOCKET=/run/lalmax-nvr-probe/probe.sock
+Environment=NVR_UPDATE_TRIAL_FILE=/opt/lalmax-nvr/trial
+RuntimeDirectory=lalmax-nvr-probe
+RuntimeDirectoryMode=0700
+ExecStartPre=+/usr/local/libexec/lalmax-nvr-updater check-start
+ExecStart=/opt/lalmax-nvr/lalmax-nvr -config /var/lib/lalmax-nvr/lalmax-nvr.yaml
+Restart=on-failure
+RestartSec=3s
+TimeoutStartSec=90s
+TimeoutStopSec=45s
+KillMode=mixed
+SendSIGKILL=yes
+ProtectSystem=full
+NoNewPrivileges=yes
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

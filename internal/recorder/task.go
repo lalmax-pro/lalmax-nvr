@@ -44,6 +44,12 @@ type StreamOwner struct {
 // StreamOwnerFunc resolves a stream to a recording owner. CameraID may equal StreamID for plan-only streams.
 type StreamOwnerFunc func(streamID string) StreamOwner
 
+type taskStop struct {
+	streamID string
+	done chan struct{}
+	err  error
+}
+
 // TaskManager owns in-process record tasks keyed by stream_id.
 // A task exists only while a plan (or event window) wants the stream written to disk.
 type TaskManager struct {
@@ -62,8 +68,15 @@ type TaskManager struct {
 	skip       func(streamID string) bool
 	onStart    func(streamID string, rec model.Recorder)
 	onStop     func(streamID string, rec model.Recorder)
+	maintenance func() bool
 
 	mu              sync.Mutex
+	drainMu         sync.Mutex
+	draining        bool
+	starts          sync.WaitGroup
+	startStopErr    error
+	pendingStops    map[*taskStop]struct{}
+	drainStops      map[*taskStop]struct{}
 	tasks           map[string]model.Recorder
 	explicitDerived map[string]bool // operator-owned derived recording tasks
 }
@@ -80,6 +93,7 @@ func NewTaskManager(engine media.Engine, store SegmentStore, db RecordingDB, m *
 		eventBus:   bus,
 		segmentDur: segmentDur,
 		tasks:      make(map[string]model.Recorder),
+		pendingStops: make(map[*taskStop]struct{}),
 		explicitDerived: make(map[string]bool),
 	}
 }
@@ -100,6 +114,12 @@ func (m *TaskManager) SetSourceTimePolicy(fn func(context.Context, string) (bool
 func (m *TaskManager) SetShouldRecord(fn func(streamID string) bool) {
 	m.mu.Lock()
 	m.shouldRec = fn
+	m.mu.Unlock()
+}
+
+func (m *TaskManager) SetMaintenance(paused func() bool) {
+	m.mu.Lock()
+	m.maintenance = paused
 	m.mu.Unlock()
 }
 
@@ -180,7 +200,13 @@ func (m *TaskManager) ensure(ctx context.Context, streamID string, explicitDeriv
 		m.mu.Unlock()
 		return nil
 	}
+	if m.draining || (m.maintenance != nil && m.maintenance()) {
+		m.mu.Unlock()
+		return errors.New("new recordings are paused for maintenance")
+	}
+	m.starts.Add(1)
 	m.mu.Unlock()
+	defer m.starts.Done()
 
 	rec, err := m.newRecorder(ctx, streamID)
 	if err != nil {
@@ -196,6 +222,16 @@ func (m *TaskManager) ensure(ctx context.Context, streamID string, explicitDeriv
 	}
 
 	m.mu.Lock()
+	if m.draining || (m.maintenance != nil && m.maintenance()) {
+		m.mu.Unlock()
+		if err := rec.Stop(); err != nil {
+			m.mu.Lock()
+			m.startStopErr = errors.Join(m.startStopErr, err)
+			m.mu.Unlock()
+			return err
+		}
+		return errors.New("new recordings are paused for maintenance")
+	}
 	if _, ok := m.tasks[streamID]; ok {
 		if explicitDerived {
 			if m.explicitDerived == nil { m.explicitDerived = make(map[string]bool) }
@@ -238,9 +274,20 @@ func (m *TaskManager) Stop(ctx context.Context, streamID, reason string) (retErr
 	}
 	m.mu.Lock()
 	rec := m.tasks[streamID]
+	var stopping *taskStop
 	delete(m.tasks, streamID)
 	delete(m.explicitDerived, streamID)
 	onStop := m.onStop
+	if rec != nil {
+		stopping = &taskStop{streamID: streamID, done: make(chan struct{})}
+		if m.pendingStops == nil {
+			m.pendingStops = make(map[*taskStop]struct{})
+		}
+		m.pendingStops[stopping] = struct{}{}
+		if m.draining {
+			m.drainStops[stopping] = struct{}{}
+		}
+	}
 	if rec != nil && m.metrics != nil {
 		m.metrics.ActiveCameras.Dec()
 	}
@@ -248,6 +295,13 @@ func (m *TaskManager) Stop(ctx context.Context, streamID, reason string) (retErr
 	if rec == nil {
 		return nil
 	}
+	defer func() {
+		m.mu.Lock()
+		stopping.err = retErr
+		delete(m.pendingStops, stopping)
+		close(stopping.done)
+		m.mu.Unlock()
+	}()
 	if onStop != nil {
 		onStop(streamID, rec)
 	}
@@ -335,18 +389,55 @@ func (m *TaskManager) Count() int {
 }
 
 func (m *TaskManager) StopAll() {
+	_ = m.Drain()
+}
+
+func (m *TaskManager) Drain() error {
 	if m == nil {
-		return
+		return nil
 	}
+	m.drainMu.Lock()
+	defer m.drainMu.Unlock()
+	m.mu.Lock()
+	m.draining = true
+	m.drainStops = make(map[*taskStop]struct{}, len(m.pendingStops))
+	for stopping := range m.pendingStops {
+		m.drainStops[stopping] = struct{}{}
+	}
+	m.mu.Unlock()
+	defer func() {
+		m.mu.Lock()
+		m.draining = false
+		m.drainStops = nil
+		m.mu.Unlock()
+	}()
+	m.starts.Wait()
 	m.mu.Lock()
 	ids := make([]string, 0, len(m.tasks))
 	for id := range m.tasks {
 		ids = append(ids, id)
 	}
+	stopErr := m.startStopErr
+	m.startStopErr = nil
 	m.mu.Unlock()
 	for _, id := range ids {
 		_ = m.Stop(context.Background(), id, ReasonShutdown)
 	}
+	// A stream-down callback may already have dropped its task before Drain
+	// could see it. Its recorder can still be committing the last segment.
+	m.mu.Lock()
+	pending := make([]*taskStop, 0, len(m.drainStops))
+	for stopping := range m.drainStops {
+		pending = append(pending, stopping)
+	}
+	m.mu.Unlock()
+	for _, stopping := range pending {
+		<-stopping.done
+		if stopping.err != nil {
+			stopErr = errors.Join(stopErr, fmt.Errorf("stop recording task %q: %w", stopping.streamID, stopping.err))
+		}
+	}
+	return stopErr
 }
 
 // OnDeviceRemoved stops the task for the device's ingest stream.

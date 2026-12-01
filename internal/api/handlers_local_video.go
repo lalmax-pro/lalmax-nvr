@@ -23,11 +23,93 @@ import (
 
 const localVideoMaxBytes int64 = 2 << 30
 
+var errLocalVideoDraining = errors.New("local video publishers are shutting down")
+
+type localVideoWorker struct {
+	cancel context.CancelFunc
+	done   chan struct{}
+}
+
 type localVideoPlayers struct {
- authMu sync.Mutex
- mu sync.Mutex
- cancels map[string]context.CancelFunc
- done map[string]chan struct{}
+	authMu   sync.Mutex
+	mu       sync.Mutex
+	draining bool
+	byStream map[string]*localVideoWorker
+	workers  map[*localVideoWorker]struct{}
+}
+
+func (p *localVideoPlayers) accepting() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return !p.draining
+}
+
+func (p *localVideoPlayers) start(streamID string, run func(context.Context)) error {
+	p.mu.Lock()
+	if p.draining {
+		p.mu.Unlock()
+		return errLocalVideoDraining
+	}
+	if p.byStream == nil {
+		p.byStream = make(map[string]*localVideoWorker)
+		p.workers = make(map[*localVideoWorker]struct{})
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	worker := &localVideoWorker{cancel: cancel, done: make(chan struct{})}
+	previous := p.byStream[streamID]
+	p.byStream[streamID] = worker
+	p.workers[worker] = struct{}{}
+	p.mu.Unlock()
+
+	// Two starts can race after explicitly stopping the previous stream.
+	// Both workers stay tracked until their own commands have exited.
+	if previous != nil {
+		previous.cancel()
+	}
+	go func() {
+		defer func() {
+			cancel()
+			p.mu.Lock()
+			defer p.mu.Unlock()
+			if p.byStream[streamID] == worker {
+				delete(p.byStream, streamID)
+			}
+			delete(p.workers, worker)
+			close(worker.done)
+		}()
+		run(ctx)
+	}()
+	return nil
+}
+
+// DrainLocalVideoPlayers stops accepting publishers and waits for every
+// started worker to exit, including publishers detached by per-stream stop.
+func (h *Handler) DrainLocalVideoPlayers(ctx context.Context) error {
+	p := &h.localVideos
+	p.mu.Lock()
+	p.draining = true
+	workers := make([]*localVideoWorker, 0, len(p.workers))
+	for worker := range p.workers {
+		workers = append(workers, worker)
+	}
+	p.mu.Unlock()
+
+	for _, worker := range workers {
+		worker.cancel()
+	}
+	for _, worker := range workers {
+		select {
+		case <-worker.done:
+		case <-ctx.Done():
+			// Prefer the completion if both channels are ready.
+			select {
+			case <-worker.done:
+			default:
+				return ctx.Err()
+			}
+		}
+	}
+	return nil
 }
 
 func (h *Handler) localVideoDirectory() (string,error) {
@@ -140,6 +222,7 @@ func probeLocalVideo(file string) (videoCopy, audioCopy, hasAudio bool, err erro
 }
 
 func (h *Handler) startLocalVideo(row storage.CreatedStream) error {
+ if !h.localVideos.accepting() {return errLocalVideoDraining}
  if _,err:=exec.LookPath("ffmpeg");err!=nil{return fmt.Errorf("ffmpeg not installed: %w",err)}
  target,err:=h.localVideoRTMP(row.StreamID)
  if err!=nil{return err}
@@ -155,16 +238,7 @@ func (h *Handler) startLocalVideo(row storage.CreatedStream) error {
  copyVideo,copyAudio,hasAudio,err:=probeLocalVideo(abs)
  if err!=nil{return err}
  h.stopLocalVideo(row.StreamID)
- ctx,cancel:=context.WithCancel(context.Background())
- h.localVideos.mu.Lock()
- if h.localVideos.cancels==nil {h.localVideos.cancels=make(map[string]context.CancelFunc)}
- h.localVideos.cancels[row.StreamID]=cancel
- if h.localVideos.done==nil {h.localVideos.done=make(map[string]chan struct{})}
- done:=make(chan struct{})
- h.localVideos.done[row.StreamID]=done
- h.localVideos.mu.Unlock()
- go func(){
-  defer close(done)
+ return h.localVideos.start(row.StreamID,func(ctx context.Context){
   for ctx.Err()==nil {
    // Re-encode to H264/AAC for predictable FLV/RTMP playback.
    args:=[]string{"-hide_banner","-nostdin","-loglevel","error","-re","-stream_loop","-1","-i",abs}
@@ -184,8 +258,7 @@ func (h *Handler) startLocalVideo(row storage.CreatedStream) error {
    }
    select {case <-ctx.Done():return;case <-time.After(3*time.Second):}
   }
- }()
- return nil
+ })
 }
 
 func (h *Handler) removeLocalVideoFile(file string) {
@@ -202,14 +275,12 @@ func (h *Handler) removeLocalVideoFile(file string) {
 
 func (h *Handler) stopLocalVideo(streamID string){
  h.localVideos.mu.Lock()
- cancel:=h.localVideos.cancels[streamID]
- done:=h.localVideos.done[streamID]
- delete(h.localVideos.cancels,streamID)
- delete(h.localVideos.done,streamID)
+ worker:=h.localVideos.byStream[streamID]
+ delete(h.localVideos.byStream,streamID)
  h.localVideos.mu.Unlock()
- if cancel!=nil {cancel()}
- if done!=nil {
-  select {case <-done: case <-time.After(5*time.Second):
+ if worker!=nil {
+  worker.cancel()
+  select {case <-worker.done: case <-time.After(5*time.Second):
    logger.Warn("timed out waiting for local video publisher to exit", "stream_id",streamID)
   }
  }
@@ -224,6 +295,7 @@ func newLocalVideoUploadFile(dir, id, ext string) (*os.File, error) {
 // handleCreateLocalVideo accepts a browser-uploaded media file and creates a
 // persistent stream slot. Uploaded bytes stay inside the configured storage root.
 func (h *Handler) handleCreateLocalVideo(w http.ResponseWriter,r *http.Request){
+ if !h.localVideos.accepting() {writeError(w,http.StatusServiceUnavailable,errLocalVideoDraining.Error());return}
  if h.mediaEngine==nil || h.db==nil {writeError(w,http.StatusServiceUnavailable,"stream management unavailable");return}
  if _,err:=exec.LookPath("ffmpeg");err!=nil {writeError(w,http.StatusServiceUnavailable,"ffmpeg is required");return}
  r.Body=http.MaxBytesReader(w,r.Body,localVideoMaxBytes+(16<<20))
@@ -291,7 +363,9 @@ func (h *Handler) handleCreateLocalVideo(w http.ResponseWriter,r *http.Request){
  if err:=h.startLocalVideo(row);err!=nil {
   _,_=h.db.DeleteCreatedStream(r.Context(),id)
   _=os.Remove(dest)
-  writeError(w,http.StatusInternalServerError,err.Error())
+  status:=http.StatusInternalServerError
+  if errors.Is(err,errLocalVideoDraining) {status=http.StatusServiceUnavailable}
+  writeError(w,status,err.Error())
   return
  }
  // Do not return a false success when FFmpeg cannot publish (for example,

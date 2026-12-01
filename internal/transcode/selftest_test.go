@@ -2,9 +2,12 @@ package transcode
 
 import (
 	"context"
+	"encoding/json"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestProbeMediaValidation(t *testing.T) {
@@ -103,6 +106,61 @@ func TestFFmpegRealCopySelfTest(t *testing.T) {
 				if check.Name == "engine_roundtrip" && check.Status != NotTested {
 					t.Fatal("local probe claimed engine roundtrip")
 				}
+			}
+		})
+	}
+}
+
+func TestFFmpegRealScaleKeepsAspectAndEvenDimensions(t *testing.T) {
+	if os.Getenv("NVR_TRANSCODE_MEDIA_TEST") != "1" {
+		t.Skip("set NVR_TRANSCODE_MEDIA_TEST=1 to run installed FFmpeg")
+	}
+	ffmpeg, err := ResolveTool("", "ffmpeg")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ffprobe, err := ResolveTool("", "ffprobe")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, size    string
+		width, height int
+	}{
+		{"width limited", "320x180", 120, 66},
+		{"height limited", "97x161", 42, 72},
+		{"odd dimensions within bounds", "97x61", 96, 60},
+		{"no upscaling", "72x48", 72, 48},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+			defer cancel()
+			v := testProfile(t).Video
+			v.MaxWidth, v.MaxHeight = 120, 72
+			output := filepath.Join(t.TempDir(), "out.mp4")
+			args := []string{"-hide_banner", "-v", "error", "-f", "lavfi", "-i", "testsrc=size=" + tc.size + ":rate=8", "-frames:v", "1"}
+			args = append(args, ffmpegVideoArgs(v, "1")...)
+			args = append(args, "-an", output)
+			runner := CommandProbeRunner{}
+			if _, err := runner.Run(ctx, ffmpeg, args...); err != nil {
+				t.Fatal(err)
+			}
+			data, err := runner.Run(ctx, ffprobe, "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height,sample_aspect_ratio", "-of", "json", output)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var result struct {
+				Streams []struct {
+					Width, Height int
+					AspectRatio   string `json:"sample_aspect_ratio"`
+				}
+			}
+			if json.Unmarshal(data, &result) != nil || len(result.Streams) != 1 {
+				t.Fatalf("invalid media probe output: %s", data)
+			}
+			s := result.Streams[0]
+			if s.Width != tc.width || s.Height != tc.height || s.AspectRatio != "1:1" {
+				t.Fatalf("expected %dx%d square pixels, got %dx%d (%s)", tc.width, tc.height, s.Width, s.Height, s.AspectRatio)
 			}
 		})
 	}

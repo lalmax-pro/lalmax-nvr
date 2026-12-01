@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -174,6 +175,9 @@ func pragmaName(value string) string {
 }
 
 func (d *DB) Init(ctx context.Context) error {
+	if err := d.checkSQLiteSchema(ctx); err != nil {
+		return err
+	}
 	// create tables if not exist
 	camSQL := `CREATE TABLE IF NOT EXISTS cameras (
         id TEXT PRIMARY KEY,
@@ -269,90 +273,59 @@ func (d *DB) Init(ctx context.Context) error {
 	if _, err := d.execContext(ctx, metaSQL); err != nil {
 		return err
 	}
-	_, _ = d.execContext(ctx, "INSERT OR IGNORE INTO schema_meta (key, value) VALUES ('schema_version', '2');")
-	// Migration v1 → v2: add camera metadata columns
+	if _, err := d.execContext(ctx, "INSERT OR IGNORE INTO schema_meta (key, value) VALUES ('schema_version', '2');"); err != nil {
+		return fmt.Errorf("initialize database schema version: %w", err)
+	}
 	var version string
-	if err := d.queryRowContext(ctx, "SELECT value FROM schema_meta WHERE key='schema_version'").Scan(&version); err == nil && version == "1" {
-		columns := []string{
-			"ALTER TABLE cameras ADD COLUMN description TEXT DEFAULT ''",
-			"ALTER TABLE cameras ADD COLUMN location TEXT DEFAULT ''",
-			"ALTER TABLE cameras ADD COLUMN brand TEXT DEFAULT ''",
-			"ALTER TABLE cameras ADD COLUMN model TEXT DEFAULT ''",
-			"ALTER TABLE cameras ADD COLUMN serial_number TEXT DEFAULT ''",
-		}
-		for _, col := range columns {
-			_, _ = d.execContext(ctx, col) // ignore error if column already exists
-		}
-		_, _ = d.execContext(ctx, "UPDATE schema_meta SET value='2' WHERE key='schema_version'")
+	if err := d.queryRowContext(ctx, "SELECT value FROM schema_meta WHERE key='schema_version'").Scan(&version); err != nil {
+		return fmt.Errorf("read database schema version: %w", err)
 	}
-	// Migration v2 → v3: add per-camera retention_days
-	if version == "2" {
-		_, _ = d.execContext(ctx, "ALTER TABLE cameras ADD COLUMN retention_days INTEGER DEFAULT 0")
-		_, _ = d.execContext(ctx, "UPDATE schema_meta SET value='3' WHERE key='schema_version'")
+	if err := d.migrateLegacyRecordingSchema(ctx, version); err != nil {
+		return err
 	}
-	// Migration v3 → v4: pinned → merged
-	if version == "3" || version == "2" {
-		// Check if pinned column exists
-		var pinnedExists int
-		_ = d.queryRowContext(ctx, `SELECT COUNT(*) FROM pragma_table_info('recordings') WHERE name='pinned'`).Scan(&pinnedExists)
-		if pinnedExists > 0 {
-			_, _ = d.execContext(ctx, "ALTER TABLE recordings ADD COLUMN merged INTEGER DEFAULT 0")
-			_, _ = d.execContext(ctx, "UPDATE recordings SET merged = pinned")
-			_, _ = d.execContext(ctx, "ALTER TABLE recordings DROP COLUMN pinned")
-			_, _ = d.execContext(ctx, "DROP INDEX IF EXISTS idx_recordings_pinned")
-			_, _ = d.execContext(ctx, "CREATE INDEX IF NOT EXISTS idx_recordings_merged ON recordings(merged)")
-		} else {
-			// Fresh install or already migrated — just ensure merged column exists
-			_, _ = d.execContext(ctx, "ALTER TABLE recordings ADD COLUMN merged INTEGER DEFAULT 0")
-			_, _ = d.execContext(ctx, "CREATE INDEX IF NOT EXISTS idx_recordings_merged ON recordings(merged)")
-		}
-		_, _ = d.execContext(ctx, "UPDATE schema_meta SET value='4' WHERE key='schema_version'")
+	if err := d.migrateColumns(ctx, "cameras",
+		columnMigration{name: "merge_enabled", definition: "INTEGER"},
+		columnMigration{name: "merge_check_interval", definition: "TEXT"},
+		columnMigration{name: "merge_window_size", definition: "TEXT"},
+		columnMigration{name: "merge_batch_limit", definition: "INTEGER"},
+		columnMigration{name: "merge_min_segment_age", definition: "TEXT"},
+		columnMigration{name: "merge_min_segments_to_merge", definition: "INTEGER"},
+		columnMigration{name: "onvif_endpoint", definition: "TEXT DEFAULT ''"},
+		columnMigration{name: "profile_token", definition: "TEXT DEFAULT ''"},
+		columnMigration{name: "stream_encoding", definition: "TEXT DEFAULT ''"},
+		columnMigration{name: "archived", definition: "INTEGER DEFAULT 0"},
+		columnMigration{name: "archived_at", definition: "DATETIME DEFAULT NULL"},
+		columnMigration{name: "archive_retention_days", definition: "INTEGER DEFAULT 0"},
+		columnMigration{name: "encoding", definition: "TEXT NOT NULL DEFAULT ''"},
+		columnMigration{name: "rtsp_transport", definition: "TEXT NOT NULL DEFAULT 'tcp'"},
+		columnMigration{name: "extras_json", definition: "TEXT DEFAULT ''"},
+		columnMigration{name: "profile_name", definition: "TEXT DEFAULT ''"},
+	); err != nil {
+		return err
 	}
-	// Migration v4 → v5: add per-camera merge config columns
-	var mergeColExists int
-	_ = d.queryRowContext(ctx, `SELECT COUNT(*) FROM pragma_table_info('cameras') WHERE name='merge_enabled'`).Scan(&mergeColExists)
-	if mergeColExists == 0 {
-		mergeColumns := []string{
-			`ALTER TABLE cameras ADD COLUMN merge_enabled INTEGER`,
-			`ALTER TABLE cameras ADD COLUMN merge_check_interval TEXT`,
-			`ALTER TABLE cameras ADD COLUMN merge_window_size TEXT`,
-			`ALTER TABLE cameras ADD COLUMN merge_batch_limit INTEGER`,
-			`ALTER TABLE cameras ADD COLUMN merge_min_segment_age TEXT`,
-			`ALTER TABLE cameras ADD COLUMN merge_min_segments_to_merge INTEGER`,
-		}
-		for _, col := range mergeColumns {
-			_, _ = d.execContext(ctx, col)
-		}
+	if err := d.migrateColumns(ctx, "recordings",
+		columnMigration{name: "archived", definition: "INTEGER DEFAULT 0"},
+		columnMigration{name: "merge_status", definition: "TEXT NOT NULL DEFAULT 'pending'",
+			backfill: backfillRecordingMergeStatus},
+		columnMigration{name: "reconnected_at", definition: "DATETIME"},
+		columnMigration{name: "gap_reason", definition: "TEXT DEFAULT ''"},
+		columnMigration{name: "locked", definition: "INTEGER NOT NULL DEFAULT 0"},
+		columnMigration{name: "stream_id", definition: "TEXT NOT NULL DEFAULT ''",
+			backfill: backfillRecordingStreamID},
+	); err != nil {
+		return err
 	}
-	_, _ = d.execContext(ctx, "UPDATE schema_meta SET value='5' WHERE key='schema_version'")
 	_, _ = d.execContext(ctx, "CREATE INDEX IF NOT EXISTS idx_recordings_merged ON recordings(merged)")
-	// Migration v5 → v6: add ONVIF columns
-	var onvifColExists int
-	_ = d.queryRowContext(ctx, `SELECT COUNT(*) FROM pragma_table_info('cameras') WHERE name='onvif_endpoint'`).Scan(&onvifColExists)
-	if onvifColExists == 0 {
-		_, _ = d.execContext(ctx, "ALTER TABLE cameras ADD COLUMN onvif_endpoint TEXT DEFAULT ''")
-		_, _ = d.execContext(ctx, "ALTER TABLE cameras ADD COLUMN profile_token TEXT DEFAULT ''")
+	_, _ = d.execContext(ctx, "CREATE INDEX IF NOT EXISTS idx_cameras_archived ON cameras(archived)")
+	_, _ = d.execContext(ctx, "CREATE INDEX IF NOT EXISTS idx_recordings_archived ON recordings(archived)")
+	_, _ = d.execContext(ctx, "CREATE INDEX IF NOT EXISTS idx_recordings_merge_status ON recordings(merge_status)")
+	_, _ = d.execContext(ctx, "CREATE INDEX IF NOT EXISTS idx_recordings_stream_time ON recordings(stream_id, started_at)")
+	if d.driver == DriverSQLite {
+		if err := d.repairLegacyRecordingBackfills(ctx); err != nil {
+			return err
+		}
 	}
-	_, _ = d.execContext(ctx, "UPDATE schema_meta SET value='6' WHERE key='schema_version'")
-	// Migration v6 → v7: add stream_encoding column
-	var streamEncColExists int
-	_ = d.queryRowContext(ctx, `SELECT COUNT(*) FROM pragma_table_info('cameras') WHERE name='stream_encoding'`).Scan(&streamEncColExists)
-	if streamEncColExists == 0 {
-		_, _ = d.execContext(ctx, "ALTER TABLE cameras ADD COLUMN stream_encoding TEXT DEFAULT ''")
-	}
-	_, _ = d.execContext(ctx, "UPDATE schema_meta SET value='7' WHERE key='schema_version'")
-	// Migration v7 → v8: add archive columns
-	var archivedColExists int
-	_ = d.queryRowContext(ctx, `SELECT COUNT(*) FROM pragma_table_info('cameras') WHERE name='archived'`).Scan(&archivedColExists)
-	if archivedColExists == 0 {
-		_, _ = d.execContext(ctx, "ALTER TABLE cameras ADD COLUMN archived INTEGER DEFAULT 0")
-		_, _ = d.execContext(ctx, "ALTER TABLE cameras ADD COLUMN archived_at DATETIME DEFAULT NULL")
-		_, _ = d.execContext(ctx, "ALTER TABLE cameras ADD COLUMN archive_retention_days INTEGER DEFAULT 0")
-		_, _ = d.execContext(ctx, "ALTER TABLE recordings ADD COLUMN archived INTEGER DEFAULT 0")
-		_, _ = d.execContext(ctx, "CREATE INDEX IF NOT EXISTS idx_cameras_archived ON cameras(archived)")
-		_, _ = d.execContext(ctx, "CREATE INDEX IF NOT EXISTS idx_recordings_archived ON recordings(archived)")
-	}
-	_, _ = d.execContext(ctx, "UPDATE schema_meta SET value='8' WHERE key='schema_version'")
+
 	// Migration v8 → v9: feature_flags table for protocol toggles
 	featSQL := `CREATE TABLE IF NOT EXISTS feature_flags (
 		key TEXT PRIMARY KEY,
@@ -370,7 +343,6 @@ func (d *DB) Init(ctx context.Context) error {
 		('protocol.onvif', 1);`)
 	// Migration v8 → v9: compound index for ListRecordings query pattern
 	_, _ = d.execContext(ctx, "CREATE INDEX IF NOT EXISTS idx_recordings_camera_time ON recordings(camera_id, started_at, ended_at, archived)")
-	_, _ = d.execContext(ctx, "UPDATE schema_meta SET value='9' WHERE key='schema_version'")
 
 	// Migration v9 → v10: camera_health_events table
 	healthSQL := `CREATE TABLE IF NOT EXISTS camera_health_events (
@@ -387,34 +359,11 @@ func (d *DB) Init(ctx context.Context) error {
 	}
 	_, _ = d.execContext(ctx, "CREATE INDEX IF NOT EXISTS idx_health_events_camera_id ON camera_health_events(camera_id)")
 	_, _ = d.execContext(ctx, "CREATE INDEX IF NOT EXISTS idx_health_events_created_at ON camera_health_events(created_at)")
-	_, _ = d.execContext(ctx, "UPDATE schema_meta SET value='10' WHERE key='schema_version'")
 
-	// Migration v10 → v12: transcoding_tasks table (transcoding feature removed;
-	// migration retained only to keep schema_version monotonic for existing DBs).
-	_, _ = d.execContext(ctx, "UPDATE schema_meta SET value='12' WHERE key='schema_version'")
-
-	// Migration: add encoding column if missing
-	d.exec("ALTER TABLE cameras ADD COLUMN encoding TEXT NOT NULL DEFAULT ''")
-	// Migration: add rtsp_transport column if missing
-	d.exec("ALTER TABLE cameras ADD COLUMN rtsp_transport TEXT NOT NULL DEFAULT 'tcp'")
-	// Migration: normalize legacy protocol values + populate encoding
-	// Migration v12 → v13: add merge_status TEXT column to recordings
-	var mergeStatusColExists int
-	_ = d.queryRowContext(ctx, `SELECT COUNT(*) FROM pragma_table_info('recordings') WHERE name='merge_status'`).Scan(&mergeStatusColExists)
-	if mergeStatusColExists == 0 {
-		_, _ = d.execContext(ctx, `ALTER TABLE recordings ADD COLUMN merge_status TEXT NOT NULL DEFAULT 'pending'`)
-		// Backfill: merged=1 → 'merged', merged=0 → 'pending'
-		_, _ = d.execContext(ctx, `UPDATE recordings SET merge_status = 'merged' WHERE merged = 1`)
-		_, _ = d.execContext(ctx, `CREATE INDEX IF NOT EXISTS idx_recordings_merge_status ON recordings(merge_status)`)
+	// Normalize legacy combined protocol and encoding values.
+	if err := d.migrateEncodings(ctx); err != nil {
+		return err
 	}
-	_, _ = d.execContext(ctx, "UPDATE schema_meta SET value='13' WHERE key='schema_version'")
-
-	// Migration: normalize legacy protocol values + populate encoding
-	d.migrateEncodings()
-
-	// Migration v13 → v14: (transcoding_tasks framerate column — transcoding feature
-	// removed; version bump retained to keep schema_version monotonic).
-	_, _ = d.execContext(ctx, "UPDATE schema_meta SET value='14' WHERE key='schema_version'")
 
 	// Migration v14 → v15: stream_bindings table for stream-camera binding
 	streamBindingsSQL := `CREATE TABLE IF NOT EXISTS stream_bindings (
@@ -428,16 +377,6 @@ func (d *DB) Init(ctx context.Context) error {
 		return err
 	}
 	_, _ = d.execContext(ctx, "CREATE INDEX IF NOT EXISTS idx_stream_bindings_camera ON stream_bindings(camera_id)")
-	_, _ = d.execContext(ctx, "UPDATE schema_meta SET value='15' WHERE key='schema_version'")
-
-	// Migration v15 → v16: add reconnection tracking columns to recordings
-	var reconnectedAtColExists int
-	_ = d.queryRowContext(ctx, `SELECT COUNT(*) FROM pragma_table_info('recordings') WHERE name='reconnected_at'`).Scan(&reconnectedAtColExists)
-	if reconnectedAtColExists == 0 {
-		_, _ = d.execContext(ctx, `ALTER TABLE recordings ADD COLUMN reconnected_at DATETIME`)
-		_, _ = d.execContext(ctx, `ALTER TABLE recordings ADD COLUMN gap_reason TEXT DEFAULT ''`)
-	}
-	_, _ = d.execContext(ctx, "UPDATE schema_meta SET value='16' WHERE key='schema_version'")
 
 	// Migration v16 → v17: stream_history and stream_bans tables
 	streamHistorySQL := `CREATE TABLE IF NOT EXISTS stream_history (
@@ -471,15 +410,6 @@ func (d *DB) Init(ctx context.Context) error {
 		return err
 	}
 	_, _ = d.execContext(ctx, "CREATE INDEX IF NOT EXISTS idx_stream_bans_stream ON stream_bans(stream_id)")
-	_, _ = d.execContext(ctx, "UPDATE schema_meta SET value='17' WHERE key='schema_version'")
-
-	// Migration v17 → v18: per-camera extras JSON (timelapse, transcoding, etc.)
-	var extrasColExists int
-	_ = d.queryRowContext(ctx, `SELECT COUNT(*) FROM pragma_table_info('cameras') WHERE name='extras_json'`).Scan(&extrasColExists)
-	if extrasColExists == 0 {
-		_, _ = d.execContext(ctx, `ALTER TABLE cameras ADD COLUMN extras_json TEXT DEFAULT ''`)
-	}
-	_, _ = d.execContext(ctx, "UPDATE schema_meta SET value='18' WHERE key='schema_version'")
 
 	// Migration v18 → v19: unified NVR event center.
 	eventsSQL := `CREATE TABLE IF NOT EXISTS events (
@@ -505,7 +435,6 @@ func (d *DB) Init(ctx context.Context) error {
 	_, _ = d.execContext(ctx, "CREATE INDEX IF NOT EXISTS idx_events_source_type ON events(source, type)")
 	_, _ = d.execContext(ctx, "CREATE INDEX IF NOT EXISTS idx_events_status ON events(status)")
 	_, _ = d.execContext(ctx, "CREATE INDEX IF NOT EXISTS idx_events_recording ON events(recording_id)")
-	_, _ = d.execContext(ctx, "UPDATE schema_meta SET value='19' WHERE key='schema_version'")
 
 	// Migration v19 → v20: users table for RBAC
 	if err := d.CreateUserTable(ctx); err != nil {
@@ -514,25 +443,11 @@ func (d *DB) Init(ctx context.Context) error {
 	if err := d.InitUserPreferences(ctx); err != nil {
 		return err
 	}
-	_, _ = d.execContext(ctx, "UPDATE schema_meta SET value='20' WHERE key='schema_version'")
 
 	// Migration v20 → v21: platform events for cascade history
 	if err := d.initPlatformEvents(); err != nil {
 		return err
 	}
-	_, _ = d.execContext(ctx, "UPDATE schema_meta SET value='21' WHERE key='schema_version'")
-
-	// Migration v21 → v22: add profile_name column
-	var profileNameColExists int
-	_ = d.queryRowContext(ctx, `SELECT COUNT(*) FROM pragma_table_info('cameras') WHERE name='profile_name'`).Scan(&profileNameColExists)
-	if profileNameColExists == 0 {
-		_, _ = d.execContext(ctx, "ALTER TABLE cameras ADD COLUMN profile_name TEXT DEFAULT ''")
-	}
-	_, _ = d.execContext(ctx, "UPDATE schema_meta SET value='22' WHERE key='schema_version'")
-
-	// Migration v22 → v23: recording-mode column (superseded by recording_plans;
-	// the column is dropped below).
-	_, _ = d.execContext(ctx, "UPDATE schema_meta SET value='23' WHERE key='schema_version'")
 
 	// Migration v23 → v24: relay_tasks table for relay push tasks
 	relayTasksSQL := `CREATE TABLE IF NOT EXISTS relay_tasks (
@@ -572,7 +487,6 @@ func (d *DB) Init(ctx context.Context) error {
 	}
 	_, _ = d.execContext(ctx, "CREATE INDEX IF NOT EXISTS idx_relay_stats_task ON relay_task_stats(task_id)")
 	_, _ = d.execContext(ctx, "CREATE INDEX IF NOT EXISTS idx_relay_stats_time ON relay_task_stats(timestamp)")
-	_, _ = d.execContext(ctx, "UPDATE schema_meta SET value='24' WHERE key='schema_version'")
 
 	// Migration v24 → v25: operation logs for user and system audit trails.
 	operationLogsSQL := `CREATE TABLE IF NOT EXISTS operation_logs (
@@ -596,14 +510,6 @@ func (d *DB) Init(ctx context.Context) error {
 	_, _ = d.execContext(ctx, "CREATE INDEX IF NOT EXISTS idx_operation_logs_created_at ON operation_logs(created_at DESC)")
 	_, _ = d.execContext(ctx, "CREATE INDEX IF NOT EXISTS idx_operation_logs_action ON operation_logs(action)")
 	_, _ = d.execContext(ctx, "CREATE INDEX IF NOT EXISTS idx_operation_logs_username ON operation_logs(username)")
-	_, _ = d.execContext(ctx, "UPDATE schema_meta SET value='25' WHERE key='schema_version'")
-
-	var lockedColExists int
-	_ = d.queryRowContext(ctx, `SELECT COUNT(*) FROM pragma_table_info('recordings') WHERE name='locked'`).Scan(&lockedColExists)
-	if lockedColExists == 0 {
-		_, _ = d.execContext(ctx, `ALTER TABLE recordings ADD COLUMN locked INTEGER NOT NULL DEFAULT 0`)
-	}
-	_, _ = d.execContext(ctx, "UPDATE schema_meta SET value='26' WHERE key='schema_version'")
 
 	linkageSQL := `CREATE TABLE IF NOT EXISTS alarm_rules (
 		id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -620,7 +526,6 @@ func (d *DB) Init(ctx context.Context) error {
 	if _, err := d.execContext(ctx, linkageSQL); err != nil {
 		return err
 	}
-	_, _ = d.execContext(ctx, "UPDATE schema_meta SET value='27' WHERE key='schema_version'")
 
 	if err := d.migrateActivationIdentity(ctx); err != nil {
 		return err
@@ -634,21 +539,16 @@ func (d *DB) Init(ctx context.Context) error {
 	}
 	// Recording mode is owned by recording_plans; drop the legacy per-camera column.
 	var recModeColExists int
-	_ = d.queryRowContext(ctx, `SELECT COUNT(*) FROM pragma_table_info('cameras') WHERE name='recording_mode'`).Scan(&recModeColExists)
+	if d.driver == DriverSQLite {
+		if err := d.queryRowContext(ctx, `SELECT COUNT(*) FROM pragma_table_info('cameras') WHERE name='recording_mode'`).Scan(&recModeColExists); err != nil {
+			return err
+		}
+	}
 	if recModeColExists > 0 {
-		_, _ = d.execContext(ctx, `ALTER TABLE cameras DROP COLUMN recording_mode`)
+		if _, err := d.execContext(ctx, `ALTER TABLE cameras DROP COLUMN recording_mode`); err != nil {
+			return fmt.Errorf("drop legacy recording mode: %w", err)
+		}
 	}
-
-	// Migration: recordings carry the lalmax stream they came from.
-	var streamIDColExists int
-	_ = d.queryRowContext(ctx, `SELECT COUNT(*) FROM pragma_table_info('recordings') WHERE name='stream_id'`).Scan(&streamIDColExists)
-	if streamIDColExists == 0 {
-		_, _ = d.execContext(ctx, `ALTER TABLE recordings ADD COLUMN stream_id TEXT NOT NULL DEFAULT ''`)
-		// Camera-backed recordings fall back to the camera ID.
-		_, _ = d.execContext(ctx, `UPDATE recordings SET stream_id = camera_id WHERE stream_id = ''`)
-		_, _ = d.execContext(ctx, `CREATE INDEX IF NOT EXISTS idx_recordings_stream_time ON recordings(stream_id, started_at)`)
-	}
-	_, _ = d.execContext(ctx, "UPDATE schema_meta SET value='28' WHERE key='schema_version'")
 
 	// Migration v28 -> v29: external push slots created from the stream page.
 	createdStreamsSQL := `CREATE TABLE IF NOT EXISTS created_streams (
@@ -662,17 +562,12 @@ func (d *DB) Init(ctx context.Context) error {
 	if _, err := d.execContext(ctx, createdStreamsSQL); err != nil {
 		return err
 	}
-	var inputModeCol int
-	_ = d.queryRowContext(ctx, `SELECT COUNT(*) FROM pragma_table_info('created_streams') WHERE name='input_mode'`).Scan(&inputModeCol)
-	if inputModeCol == 0 {
-		if _, err := d.execContext(ctx, `ALTER TABLE created_streams ADD COLUMN input_mode TEXT NOT NULL DEFAULT 'push'`); err != nil {
-			return err
-		}
-		if _, err := d.execContext(ctx, `ALTER TABLE created_streams ADD COLUMN source_url TEXT NOT NULL DEFAULT ''`); err != nil {
-			return err
-		}
+	if err := d.migrateColumns(ctx, "created_streams",
+		columnMigration{name: "input_mode", definition: "TEXT NOT NULL DEFAULT 'push'"},
+		columnMigration{name: "source_url", definition: "TEXT NOT NULL DEFAULT ''"},
+	); err != nil {
+		return err
 	}
-	_, _ = d.execContext(ctx, "UPDATE schema_meta SET value='30' WHERE key='schema_version'")
 
 	if err := d.migrateIPTV(ctx); err != nil {
 		return err
@@ -683,22 +578,15 @@ func (d *DB) Init(ctx context.Context) error {
 	if err := d.migrateTraceSpans(ctx); err != nil {
 		return err
 	}
-	_, _ = d.execContext(ctx, "UPDATE schema_meta SET value='34' WHERE key='schema_version'")
 
 	// Migration v30 → v31: persist why a stream-history session went offline.
-	var offlineReasonColExists int
-	_ = d.queryRowContext(ctx, `SELECT COUNT(*) FROM pragma_table_info('stream_history') WHERE name='offline_reason'`).Scan(&offlineReasonColExists)
-	if offlineReasonColExists == 0 {
-		if _, err := d.execContext(ctx, `ALTER TABLE stream_history ADD COLUMN offline_reason TEXT NOT NULL DEFAULT ''`); err != nil {
-			return err
-		}
-	}
-	var offlineDetailColExists int
-	_ = d.queryRowContext(ctx, `SELECT COUNT(*) FROM pragma_table_info('stream_history') WHERE name='offline_detail'`).Scan(&offlineDetailColExists)
-	if offlineDetailColExists == 0 {
-		if _, err := d.execContext(ctx, `ALTER TABLE stream_history ADD COLUMN offline_detail TEXT NOT NULL DEFAULT ''`); err != nil {
-			return err
-		}
+	if err := d.migrateColumns(ctx, "stream_history",
+		columnMigration{name: "offline_reason", definition: "TEXT NOT NULL DEFAULT ''"},
+		columnMigration{name: "offline_detail", definition: "TEXT NOT NULL DEFAULT ''"},
+		columnMigration{name: "media_started_at", definition: "DATETIME"},
+		columnMigration{name: "media_ended_at", definition: "DATETIME"},
+	); err != nil {
+		return err
 	}
 	// Existing ended sessions predate reason tracking; label them honestly.
 	if _, err := d.execContext(ctx, `UPDATE stream_history SET offline_reason='unknown' WHERE ended_at IS NOT NULL AND offline_reason=''`); err != nil {
@@ -712,7 +600,6 @@ func (d *DB) Init(ctx context.Context) error {
 		)`); err != nil {
 		return err
 	}
-	_, _ = d.execContext(ctx, "UPDATE schema_meta SET value='31' WHERE key='schema_version'")
 
 	// Migration v31 → v32: internal customize publishers for IPTV and Emby are
 	// already represented by their user-visible HLS_PULL sessions. Remove the
@@ -722,21 +609,14 @@ func (d *DB) Init(ctx context.Context) error {
 		AND (lower(substr(stream_id, 1, 5)) = 'iptv_' OR lower(substr(stream_id, 1, 5)) = 'emby_')`); err != nil {
 		return err
 	}
-	_, _ = d.execContext(ctx, "UPDATE schema_meta SET value='32' WHERE key='schema_version'")
 
-	// Migration v32 → v33: distinguish source-session time from media activity.
-	for _, column := range []string{"media_started_at", "media_ended_at"} {
-		var exists int
-		_ = d.queryRowContext(ctx, `SELECT COUNT(*) FROM pragma_table_info('stream_history') WHERE name=?`, column).Scan(&exists)
-		if exists == 0 {
-			if _, err := d.execContext(ctx, `ALTER TABLE stream_history ADD COLUMN `+column+` DATETIME`); err != nil {
-				return err
-			}
+	if d.driver == DriverSQLite {
+		if err := d.checkUpdateSchemaTables(ctx); err != nil {
+			return err
 		}
 	}
-	_, _ = d.execContext(ctx, "UPDATE schema_meta SET value='33' WHERE key='schema_version'")
-	return nil
-
+	_, err := d.execContext(ctx, "UPDATE schema_meta SET value=? WHERE key='schema_version'", strconv.Itoa(CurrentSchemaVersion))
+	return err
 }
 func (d *DB) Close() error {
 	if d == nil {
@@ -757,32 +637,46 @@ func (d *DB) Close() error {
 	return firstErr
 }
 
-func (d *DB) migrateEncodings() {
-	rows, err := d.query("SELECT id, protocol FROM cameras WHERE encoding = ''")
+func (d *DB) migrateEncodings(ctx context.Context) error {
+	rows, err := d.queryContext(ctx, "SELECT id, protocol FROM cameras WHERE encoding = ''")
 	if err != nil {
-		return
+		return err
 	}
 	defer rows.Close()
 
+	type encodingUpdate struct {
+		id, protocol, encoding string
+		protocolChanged        bool
+	}
+	var updates []encodingUpdate
 	for rows.Next() {
 		var id, protocol string
 		if err := rows.Scan(&id, &protocol); err != nil {
-			continue
+			return err
 		}
 		proto, enc, err := model.ParseLegacyProtocol(protocol)
-		if err != nil {
-			continue
-		}
-		// Only update if protocol actually changed (was a combined format)
-		if proto != protocol {
-			d.exec("UPDATE cameras SET protocol = ?, encoding = ? WHERE id = ?", proto, enc, id)
-		} else {
-			// Same protocol (onvif or already normalized) — just set encoding if available
-			if enc != "" {
-				d.exec("UPDATE cameras SET encoding = ? WHERE id = ?", enc, id)
-			}
+		if err == nil && (proto != protocol || enc != "") {
+			updates = append(updates, encodingUpdate{id, proto, enc, proto != protocol})
 		}
 	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	for _, update := range updates {
+		if update.protocolChanged {
+			_, err = d.execContext(ctx, "UPDATE cameras SET protocol = ?, encoding = ? WHERE id = ?",
+				update.protocol, update.encoding, update.id)
+		} else {
+			_, err = d.execContext(ctx, "UPDATE cameras SET encoding = ? WHERE id = ?", update.encoding, update.id)
+		}
+		if err != nil {
+			return fmt.Errorf("normalize legacy camera encoding: %w", err)
+		}
+	}
+	return nil
 }
 
 // Backup creates a backup of the database using VACUUM INTO.
@@ -790,8 +684,7 @@ func (d *DB) Backup(ctx context.Context, destPath string) error {
 	if d.driver != DriverSQLite {
 		return d.backupAsSQLite(ctx, destPath)
 	}
-	_, err := d.execContext(ctx, "VACUUM INTO ?", destPath)
-	return err
+	return d.backupSQLite(ctx, destPath)
 }
 
 // sqliteTimeFormat is the format used to store timestamps in SQLite.

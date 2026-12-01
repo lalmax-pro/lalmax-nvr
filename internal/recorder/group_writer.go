@@ -2,6 +2,8 @@ package recorder
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"log/slog"
 	"sync"
 	"time"
@@ -76,12 +78,16 @@ type GroupWriter struct {
 	lookup  func(string) (config.CameraConfig, bool)
 	should  func(string) bool
 	accept  func(config.CameraConfig) bool
+	maintenance func() bool
 
 	mu         sync.Mutex
 	sessions   map[string]*recSession
+	draining   map[*recSession]struct{}
 	desired    map[string]bool
 	desiredSet map[string]bool
+	closed     bool
 	closeOnce  sync.Once
+	closeErr   error
 	cancel     context.CancelFunc
 }
 
@@ -108,6 +114,7 @@ func NewGroupWriter(store *storage.Manager, db RecordingDB, bus *event.EventBus,
 		segDur:     segDur,
 		groups:     lalmaxGroups{},
 		sessions:   make(map[string]*recSession),
+		draining:   make(map[*recSession]struct{}),
 		desired:    make(map[string]bool),
 		desiredSet: make(map[string]bool),
 	}
@@ -130,6 +137,12 @@ func (w *GroupWriter) SetShouldWrite(fn func(string) bool) {
 	}
 	w.mu.Lock()
 	w.should = fn
+	w.mu.Unlock()
+}
+
+func (w *GroupWriter) SetMaintenance(paused func() bool) {
+	w.mu.Lock()
+	w.maintenance = paused
 	w.mu.Unlock()
 }
 
@@ -261,7 +274,7 @@ func (w *GroupWriter) AttachCameraContext(ctx context.Context, cam config.Camera
 	)
 	defer span.End()
 	w.mu.Lock()
-	if _, exists := w.sessions[cam.ID]; exists {
+	if _, exists := w.sessions[cam.ID]; w.closed || exists || (w.maintenance != nil && w.maintenance()) {
 		w.mu.Unlock()
 		return
 	}
@@ -294,7 +307,7 @@ func (w *GroupWriter) AttachCameraContext(ctx context.Context, cam config.Camera
 	}
 	s.hub.SetCameraID(cam.ID)
 	w.mu.Lock()
-	if _, exists := w.sessions[cam.ID]; exists {
+	if _, exists := w.sessions[cam.ID]; w.closed || exists || (w.maintenance != nil && w.maintenance()) {
 		w.mu.Unlock()
 		return
 	}
@@ -306,7 +319,7 @@ func (w *GroupWriter) AttachCameraContext(ctx context.Context, cam config.Camera
 		w.mu.Unlock()
 		on = fn(cam.ID)
 		w.mu.Lock()
-		if _, exists := w.sessions[cam.ID]; exists {
+		if _, exists := w.sessions[cam.ID]; w.closed || exists || (w.maintenance != nil && w.maintenance()) {
 			w.mu.Unlock()
 			return
 		}
@@ -322,6 +335,12 @@ func (w *GroupWriter) AttachCameraContext(ctx context.Context, cam config.Camera
 		SubscriberID: s.subID,
 		Protocol:     "nvr-record",
 	}, &recSubscriber{s: s})
+	w.mu.Lock()
+	closed := w.closed
+	w.mu.Unlock()
+	if closed {
+		group.RemoveSubscriber(s.subID)
+	}
 	slog.Info("recording subscriber attached", "camera_id", cam.ID, "writing", s.writing.Load())
 }
 
@@ -341,6 +360,7 @@ func (w *GroupWriter) forget(cameraID string, removeSub bool) {
 		return
 	}
 	delete(w.sessions, cameraID)
+	w.draining[s] = struct{}{}
 	w.mu.Unlock()
 	if removeSub && s.group != nil {
 		s.group.RemoveSubscriber(s.subID)
@@ -390,6 +410,11 @@ func (w *GroupWriter) Run(ctx context.Context) {
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	w.mu.Lock()
+	if w.closed {
+		w.mu.Unlock()
+		cancel()
+		return
+	}
 	w.cancel = cancel
 	w.mu.Unlock()
 	defer w.Close()
@@ -459,35 +484,48 @@ func (w *GroupWriter) onEvent(ctx context.Context, ev media.Event) {
 
 // Close detaches every subscriber and waits briefly for segments to finish.
 func (w *GroupWriter) Close() {
+	_ = w.Drain()
+}
+
+func (w *GroupWriter) Drain() error {
 	if w == nil {
-		return
+		return nil
 	}
 	w.closeOnce.Do(func() {
 		w.mu.Lock()
+		w.closed = true
 		cancel := w.cancel
 		sessions := w.sessions
 		w.sessions = make(map[string]*recSession)
+		all := make([]*recSession, 0, len(sessions)+len(w.draining))
+		for s := range w.draining {
+			all = append(all, s)
+		}
 		w.mu.Unlock()
 		if cancel != nil {
 			cancel()
 		}
-		var dones []<-chan struct{}
 		for _, s := range sessions {
 			if s.group != nil {
 				s.group.RemoveSubscriber(s.subID)
 			}
 			s.halt()
-			dones = append(dones, s.done)
+			all = append(all, s)
 		}
 		deadline := time.After(5 * time.Second)
-		for _, done := range dones {
+		for _, s := range all {
 			select {
-			case <-done:
+			case <-s.done:
+				if s.lastFinalizeErr != nil {
+					w.closeErr = errors.Join(w.closeErr, fmt.Errorf("finalize recording for %q: %w", s.cameraID, s.lastFinalizeErr))
+				}
 			case <-deadline:
+				w.closeErr = errors.Join(w.closeErr, errors.New("group recorders did not finalize within 5 seconds"))
 				return
 			}
 		}
 	})
+	return w.closeErr
 }
 
 func (w *GroupWriter) camera(id string) (config.CameraConfig, bool) {

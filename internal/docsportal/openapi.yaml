@@ -332,6 +332,215 @@ paths:
                     type: object
                     additionalProperties:
                       $ref: "#/components/schemas/HealthCheck"
+  /api/upgrade:
+    get:
+      tags: [Upgrade]
+      summary: 软件更新能力 · Software update status
+      description: Requires a configured super administrator using HTTP Basic authentication.
+      operationId: getUpgradeStatus
+      responses:
+        "200":
+          description: Current version, environment, and optional preparation state
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [version, commit, os, arch, deployment, database, media, check_available, prepare_available, install_available, installer_ready]
+                properties:
+                  version: { type: string }
+                  commit: { type: string }
+                  os: { type: string }
+                  arch: { type: string }
+                  deployment: { type: string }
+                  database: { type: string }
+                  media: { type: string }
+                  check_available: { type: boolean }
+                  prepare_available: { type: boolean }
+                  install_available: { type: boolean }
+                  installer_ready: { type: boolean }
+                  prepare_reason: { type: string }
+                  prepared: { $ref: "#/components/schemas/UpgradeOffer" }
+                  task: { $ref: "#/components/schemas/UpgradeTask" }
+                  installation: { $ref: "#/components/schemas/UpgradeInstallation" }
+        "401": { description: Basic authentication required }
+        "403": { description: Setup or super administrator permission required }
+  /api/upgrade/check:
+    get:
+      tags: [Upgrade]
+      summary: 查询官方签名版本 · Check official signed releases
+      operationId: checkUpgradeRelease
+      parameters:
+        - in: query
+          name: channel
+          schema: { type: string, enum: [stable, prerelease], default: stable }
+        - in: query
+          name: version
+          schema: { type: string }
+          description: Optional semantic version, with or without v/V prefix.
+      responses:
+        "200":
+          description: Signed release or null when no newer signed release was found
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [release]
+                properties:
+                  release:
+                    oneOf:
+                      - $ref: "#/components/schemas/UpgradeOffer"
+                      - type: "null"
+        "400": { description: Invalid release query or official release could not be verified }
+        "503": { description: Update checks unavailable in this build }
+  /api/upgrade/download:
+    post:
+      tags: [Upgrade]
+      summary: 预下载已选版本 · Prepare a release download
+      operationId: prepareUpgradeDownload
+      parameters:
+        - $ref: "#/components/parameters/UpgradeRequestOrigin"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [tag, channel]
+              properties:
+                tag: { type: string }
+                channel: { type: string, enum: [stable, prerelease] }
+      responses:
+        "202":
+          description: Download accepted
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/UpgradeTask" }
+        "409": { description: Package preparation already running }
+        "503": { description: Package preparation unavailable }
+  /api/upgrade/upload:
+    post:
+      tags: [Upgrade]
+      summary: 验签并缓存离线包 · Prepare a signed offline package
+      operationId: prepareOfflineUpgrade
+      parameters:
+        - $ref: "#/components/parameters/UpgradeRequestOrigin"
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema: { type: string, format: binary }
+      responses:
+        "201":
+          description: Package verified and staged
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/UpgradeTask" }
+        "400": { description: Invalid or incompatible package }
+        "409": { description: Package preparation already running }
+        "413": { description: Package over the size limit }
+        "415": { description: Package must be submitted as application/octet-stream }
+        "503": { description: Package preparation unavailable }
+  /api/upgrade/tasks/{id}/cancel:
+    post:
+      tags: [Upgrade]
+      summary: 取消更新包准备 · Cancel package preparation
+      operationId: cancelUpgradePreparation
+      parameters:
+        - $ref: "#/components/parameters/UpgradeRequestOrigin"
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+      responses:
+        "204": { description: Cancellation requested }
+        "404": { description: No matching task in a cancelable state }
+  /api/upgrade/preflight:
+    post:
+      tags: [Upgrade]
+      summary: 检查安装条件 · Check installation conditions
+      description: The independent updater verifies the prepared binary, compatibility, and available space.
+      operationId: preflightUpgradeInstallation
+      parameters:
+        - $ref: "#/components/parameters/UpgradeRequestOrigin"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/UpgradePackageRef" }
+      responses:
+        "200":
+          description: Installation preflight report
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/UpgradePreflight" }
+        "400": { description: Invalid request }
+        "409": { description: A preflight check failed }
+        "503": { description: Independent updater unavailable }
+  /api/upgrade/install:
+    post:
+      tags: [Upgrade]
+      summary: 安装已确认的更新 · Install the confirmed update
+      description: Accepts an asynchronous task for the exact prepared binary. An already active task for that binary returns its existing ID.
+      operationId: installUpgrade
+      parameters:
+        - $ref: "#/components/parameters/UpgradeRequestOrigin"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [tag, digest, confirmed]
+              properties:
+                tag: { type: string }
+                digest: { type: string, pattern: "^[0-9a-f]{64}$" }
+                confirmed:
+                  type: boolean
+                  const: true
+                  description: The operator confirms installation and the recording interruption.
+      responses:
+        "202":
+          description: Installation task accepted
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/UpgradeInstallation" }
+        "400": { description: Invalid request or missing confirmation }
+        "409": { description: Package changed, installation refused, or another task is active }
+        "503": { description: Independent updater unavailable }
+  /api/upgrade/install/tasks/{id}:
+    get:
+      tags: [Upgrade]
+      summary: 查询安装任务 · Get installation task
+      operationId: getUpgradeInstallation
+      parameters:
+        - $ref: "#/components/parameters/UpgradeInstallationID"
+      responses:
+        "200":
+          description: Persisted installation or recovery state
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/UpgradeInstallation" }
+        "404": { description: Installation task not found }
+        "503": { description: Independent updater unavailable }
+  /api/upgrade/install/tasks/{id}/cancel:
+    post:
+      tags: [Upgrade]
+      summary: 取消安装任务 · Cancel installation before service stop
+      operationId: cancelUpgradeInstallation
+      parameters:
+        - $ref: "#/components/parameters/UpgradeRequestOrigin"
+        - $ref: "#/components/parameters/UpgradeInstallationID"
+      responses:
+        "200":
+          description: Installation canceled
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/UpgradeInstallation" }
+        "404": { description: Installation task not found }
+        "409": { description: Installation can no longer be canceled }
+        "503": { description: Independent updater unavailable }
   /api/auth/login:
     post:
       tags: [Auth]
@@ -2099,6 +2308,17 @@ components:
       scheme: basic
       description: "请求头 `Authorization: Basic base64(username:password)`。默认用户 `admin`。 / `Authorization: Basic base64(username:password)`. Default user is `admin`."
   parameters:
+    UpgradeRequestOrigin:
+      in: header
+      name: X-NVR-Upgrade
+      required: true
+      schema: { type: string, const: "1" }
+      description: Required with Basic authentication and same-origin browser requests.
+    UpgradeInstallationID:
+      in: path
+      name: id
+      required: true
+      schema: { type: string, pattern: "^[a-zA-Z0-9_-]{1,64}$" }
     CameraID:
       in: path
       name: id
@@ -2162,6 +2382,94 @@ components:
             $ref: "#/components/schemas/Error"
           example: { error: "not found" }
   schemas:
+    UpgradeOffer:
+      type: object
+      properties:
+        format: { type: integer }
+        tag: { type: string }
+        commit: { type: string }
+        channel: { type: string, enum: [stable, prerelease] }
+        notes: { type: string }
+        minimum_source: { type: string }
+        minimum_updater_protocol: { type: integer }
+        source_schema: { type: integer }
+        target_schema: { type: integer }
+        artifacts:
+          type: array
+          items:
+            type: object
+            properties:
+              os: { type: string }
+              arch: { type: string }
+              variant: { type: string, enum: [v1, v8.0] }
+              binary_size: { type: integer, format: int64 }
+              bundle_size: { type: integer, format: int64 }
+              sha256: { type: string }
+              download_url: { type: string, format: uri }
+        bundle_size: { type: integer, format: int64 }
+        digest:
+          type: string
+          pattern: "^[0-9a-f]{64}$"
+          description: SHA-256 of the binary selected for the running platform.
+        compatible: { type: boolean }
+        incompatibility: { type: string }
+    UpgradeTask:
+      type: object
+      required: [id, state, started_at]
+      properties:
+        id: { type: string }
+        tag: { type: string }
+        channel: { type: string }
+        state: { type: string, enum: [downloading, uploading, committing, prepared, failed, canceled] }
+        error: { type: string }
+        started_at: { type: string, format: date-time }
+        ended_at: { type: string, format: date-time }
+    UpgradePackageRef:
+      type: object
+      additionalProperties: false
+      required: [tag, digest]
+      properties:
+        tag: { type: string }
+        digest: { type: string, pattern: "^[0-9a-f]{64}$" }
+    UpgradeInstallIdentity:
+      type: object
+      properties:
+        version: { type: string }
+        commit: { type: string }
+        sha256: { type: string }
+        schema: { type: integer }
+    UpgradePreflight:
+      type: object
+      required: [source, target, required_bytes, state_free_bytes, binary_free_bytes, data_free_bytes]
+      properties:
+        source: { $ref: "#/components/schemas/UpgradeInstallIdentity" }
+        target: { $ref: "#/components/schemas/UpgradeInstallIdentity" }
+        required_bytes: { type: integer, format: int64 }
+        state_free_bytes: { type: integer, format: int64 }
+        binary_free_bytes: { type: integer, format: int64 }
+        data_free_bytes: { type: integer, format: int64 }
+    UpgradeInstallation:
+      type: object
+      required: [id, tag, digest, channel, state, created_at, updated_at, cancelable]
+      properties:
+        id: { type: string }
+        tag: { type: string }
+        digest: { type: string }
+        actor: { type: string }
+        channel: { type: string, enum: [stable, prerelease] }
+        state:
+          type: string
+          enum: [queued, preflight, stopping, backing_up, switching, starting, validating, committing, succeeded, rolling_back, rollback_starting, rolled_back, failed, canceled, recovery_required]
+        error: { type: string }
+        warning: { type: string }
+        source: { $ref: "#/components/schemas/UpgradeInstallIdentity" }
+        target: { $ref: "#/components/schemas/UpgradeInstallIdentity" }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+        finished_at: { type: string, format: date-time }
+        elapsed_ms: { type: integer, format: int64 }
+        recovered_recordings: { type: integer, minimum: 0 }
+        cancelable: { type: boolean }
     Error:
       title: 错误 · Error
       type: object

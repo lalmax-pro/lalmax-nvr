@@ -1692,6 +1692,9 @@ func (h *Handler) RestoreCreatedPulls(ctx context.Context) {
 		return
 	}
 	for _, row := range rows {
+		if ctx.Err() != nil {
+			return
+		}
 		if row.InputMode == storage.CreatedStreamLocalVideo {
 			if err := h.startLocalVideo(row); err != nil { logger.Error("restore local video failed", "stream_id", row.StreamID, "err", err) }
 			continue

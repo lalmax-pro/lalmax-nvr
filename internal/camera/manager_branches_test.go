@@ -1440,6 +1440,25 @@ func TestCam2StartStreamRecordingLifecycle(t *testing.T) {
 	require.False(t, mgr.StreamRecordingActive("plan-stream"))
 }
 
+func TestCameraMaintenanceBlocksStartsAndReportsRecorderFinalizationFailure(t *testing.T) {
+	cfg := &config.Config{
+		Storage: config.StorageConfig{SegmentDuration: "1m"},
+		Cameras: []config.CameraConfig{{ID: "cam", Enabled: true, Protocol: "rtsp", Encoding: "h264"}},
+	}
+	mgr := NewCameraManager(cfg, nil, nil, "")
+	mgr.SetMaintenance(func() bool { return true })
+	ctx := context.Background()
+	require.ErrorContains(t, mgr.StartCamera(ctx, "cam"), "paused for maintenance")
+	require.ErrorContains(t, mgr.StartStreamRecording(ctx, "stream"), "paused for maintenance")
+
+	finalizeErr := errors.New("could not commit the recording index")
+	active := &cam2Recorder{status: model.StatusRecording, stopErr: finalizeErr}
+	mgr.streamRecorders["stream"] = active
+	require.ErrorIs(t, mgr.DrainStreamRecordings(), finalizeErr)
+	require.Equal(t, 1, active.stopped)
+	require.False(t, mgr.StreamRecordingActive("stream"))
+}
+
 func TestCam2PauseResumeRecorderBranches(t *testing.T) {
 	ctx := context.Background()
 	cfg := &config.Config{

@@ -182,7 +182,6 @@ func (d *DB) migrateIPTV(ctx context.Context) error {
 	_, _ = d.execContext(ctx, `CREATE INDEX IF NOT EXISTS idx_iptv_sources_import_job ON iptv_sources(import_job_id)`)
 	_, _ = d.execContext(ctx, `CREATE INDEX IF NOT EXISTS idx_iptv_channels_source ON iptv_channels(source_id, group_name)`)
 	_, _ = d.execContext(ctx, `CREATE INDEX IF NOT EXISTS idx_iptv_import_items_job ON iptv_import_items(job_id, row_no)`)
-	_, _ = d.execContext(ctx, "UPDATE schema_meta SET value='32' WHERE key='schema_version'")
 	return nil
 }
 

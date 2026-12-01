@@ -1,0 +1,28 @@
+[Unit]
+Description=Lalmax NVR independent update executor
+Requires=lalmax-nvr-updater-recover.service
+After=lalmax-nvr-updater-recover.service
+RequiresMountsFor=/var/lib/lalmax-nvr /var/lib/lalmax-nvr-updater /opt/lalmax-nvr
+
+[Service]
+Type=simple
+User=root
+Group=lalmax-nvr
+RuntimeDirectory=lalmax-nvr-updater
+RuntimeDirectoryMode=0750
+ExecStart=/usr/local/libexec/lalmax-nvr-updater serve
+Restart=on-failure
+RestartSec=2s
+TimeoutStopSec=90s
+ProtectSystem=full
+ProtectHome=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+PrivateTmp=yes
+NoNewPrivileges=yes
+RestrictAddressFamilies=AF_UNIX
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

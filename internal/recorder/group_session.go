@@ -75,6 +75,7 @@ type recSession struct {
 	hasDts     bool
 	frames     int
 	pendingCut bool
+	lastFinalizeErr error
 }
 
 func (s *recSession) halt() {
@@ -82,7 +83,14 @@ func (s *recSession) halt() {
 }
 
 func (s *recSession) loop() {
-	defer close(s.done)
+	defer func() {
+		close(s.done)
+		if s.owner != nil {
+			s.owner.mu.Lock()
+			delete(s.owner.draining, s)
+			s.owner.mu.Unlock()
+		}
+	}()
 	for {
 		select {
 		case <-s.stop:
@@ -383,7 +391,10 @@ func (s *recSession) closeSegment() {
 		attribute.Int("nvr.recording.frame_count", s.frames),
 	)
 	var finalizeErr error
-	defer func() { observability.EndBusinessSpan(span, finalizeErr) }()
+	defer func() {
+		s.lastFinalizeErr = finalizeErr
+		observability.EndBusinessSpan(span, finalizeErr)
+	}()
 	frames := s.frames
 	tempPath := s.tempPath
 	finalPath := s.finalPath

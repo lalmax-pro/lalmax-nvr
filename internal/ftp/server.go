@@ -3,6 +3,7 @@ package ftp
 import (
 	"context"
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -11,6 +12,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	ftpserverlib "github.com/fclairamb/ftpserverlib"
@@ -35,7 +37,7 @@ type Server struct {
 	passwordHash string
 	storageMgr   *storage.Manager
 	db           storage.RecordingRepository
-	ftpServer    *ftpserverlib.FtpServer
+	life         lifecycle
 }
 
 // NewServer creates a new FTP server bound to addr with the given credentials.
@@ -56,31 +58,6 @@ func NewServerWithHash(addr, portRange, username, password, passwordHash string,
 		passwordHash: passwordHash,
 		storageMgr:   storageMgr,
 		db:           db,
-	}
-}
-
-// Start starts the FTP server. It blocks until ctx is cancelled or an error occurs.
-// On context cancellation the listener is closed for graceful shutdown.
-func (s *Server) Start(ctx context.Context) error {
-	ftpServer := ftpserverlib.NewFtpServer(s)
-	s.ftpServer = ftpServer
-
-	if err := ftpServer.Listen(); err != nil {
-		return fmt.Errorf("ftp: failed to listen on %s: %w", s.addr, err)
-	}
-
-	go func() {
-		<-ctx.Done()
-		ftpServer.Stop()
-	}()
-
-	return ftpServer.Serve()
-}
-
-// Close stops the FTP server if it is running. Safe to call multiple times.
-func (s *Server) Close() {
-	if s.ftpServer != nil {
-		_ = s.ftpServer.Stop()
 	}
 }
 
@@ -109,6 +86,9 @@ func (s *Server) GetSettings() (*ftpserverlib.Settings, error) {
 
 // ClientConnected returns the welcome message sent before authentication.
 func (s *Server) ClientConnected(cc ftpserverlib.ClientContext) (string, error) {
+	if err := s.available(); err != nil {
+		return err.Error(), err
+	}
 	return "220 Welcome to lalmax-nvr FTP Server", nil
 }
 
@@ -118,6 +98,9 @@ func (s *Server) ClientDisconnected(cc ftpserverlib.ClientContext) {}
 // AuthUser validates credentials. Only the configured username/password are accepted;
 // anonymous access is always rejected.
 func (s *Server) AuthUser(cc ftpserverlib.ClientContext, user, pass string) (ftpserverlib.ClientDriver, error) {
+	if err := s.available(); err != nil {
+		return nil, err
+	}
 	if user == "" || pass == "" {
 		return nil, fmt.Errorf("ftp: authentication requires username and password")
 	}
@@ -175,63 +158,45 @@ func (d *clientDriver) resolvePath(name string) (string, error) {
 func (d *clientDriver) Name() string { return "lalmax-nvr" }
 
 func (d *clientDriver) Create(name string) (afero.File, error) {
-	realPath, err := d.resolvePath(name)
-	if err != nil {
-		return nil, err
-	}
-	f, err := os.Create(realPath)
-	if err != nil {
-		return nil, err
-	}
-	return &fileWrapper{File: f}, nil
+	return d.OpenFile(name, os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0o666)
 }
 
 func (d *clientDriver) Mkdir(name string, perm os.FileMode) error {
-	realPath, err := d.resolvePath(name)
-	if err != nil {
-		return err
-	}
-	return os.Mkdir(realPath, perm)
+	return d.mutate(name, func(path string) error { return os.Mkdir(path, perm) })
 }
 
 func (d *clientDriver) MkdirAll(path string, perm os.FileMode) error {
-	realPath, err := d.resolvePath(path)
-	if err != nil {
-		return err
-	}
-	return os.MkdirAll(realPath, perm)
+	return d.mutate(path, func(path string) error { return os.MkdirAll(path, perm) })
 }
 
 func (d *clientDriver) Open(name string) (afero.File, error) {
-	realPath, err := d.resolvePath(name)
-	if err != nil {
-		return nil, err
-	}
-	f, err := os.Open(realPath)
-	if err != nil {
-		return nil, err
-	}
-	return &fileWrapper{File: f}, nil
+	return d.OpenFile(name, os.O_RDONLY, 0)
 }
 
 func (d *clientDriver) OpenFile(name string, flag int, perm os.FileMode) (afero.File, error) {
+	var finished func(error)
+	if flag&(os.O_WRONLY|os.O_RDWR|os.O_CREATE|os.O_TRUNC|os.O_APPEND) != 0 {
+		if err := d.server.beginWrite(); err != nil {
+			return nil, err
+		}
+		finished = d.server.endWrite
+	}
 	realPath, err := d.resolvePath(name)
-	if err != nil {
-		return nil, err
+	if err == nil {
+		var f *os.File
+		f, err = os.OpenFile(realPath, flag, perm)
+		if err == nil {
+			return &fileWrapper{File: f, finished: finished}, nil
+		}
 	}
-	f, err := os.OpenFile(realPath, flag, perm)
-	if err != nil {
-		return nil, err
+	if finished != nil {
+		finished(nil)
 	}
-	return &fileWrapper{File: f}, nil
+	return nil, err
 }
 
 func (d *clientDriver) Remove(name string) error {
-	realPath, err := d.resolvePath(name)
-	if err != nil {
-		return err
-	}
-	return os.Remove(realPath)
+	return d.mutate(name, os.Remove)
 }
 
 func (d *clientDriver) Chown(name string, uid, gid int) error {
@@ -239,23 +204,17 @@ func (d *clientDriver) Chown(name string, uid, gid int) error {
 }
 
 func (d *clientDriver) RemoveAll(path string) error {
-	realPath, err := d.resolvePath(path)
-	if err != nil {
-		return err
-	}
-	return os.RemoveAll(realPath)
+	return d.mutate(path, os.RemoveAll)
 }
 
 func (d *clientDriver) Rename(oldname, newname string) error {
-	realOld, err := d.resolvePath(oldname)
-	if err != nil {
-		return err
-	}
-	realNew, err := d.resolvePath(newname)
-	if err != nil {
-		return err
-	}
-	return os.Rename(realOld, realNew)
+	return d.mutate(oldname, func(realOld string) error {
+		realNew, err := d.resolvePath(newname)
+		if err != nil {
+			return err
+		}
+		return os.Rename(realOld, realNew)
+	})
 }
 
 func (d *clientDriver) Stat(name string) (os.FileInfo, error) {
@@ -267,19 +226,23 @@ func (d *clientDriver) Stat(name string) (os.FileInfo, error) {
 }
 
 func (d *clientDriver) Chmod(name string, mode os.FileMode) error {
-	realPath, err := d.resolvePath(name)
-	if err != nil {
-		return err
-	}
-	return os.Chmod(realPath, mode)
+	return d.mutate(name, func(path string) error { return os.Chmod(path, mode) })
 }
 
 func (d *clientDriver) Chtimes(name string, atime time.Time, mtime time.Time) error {
+	return d.mutate(name, func(path string) error { return os.Chtimes(path, atime, mtime) })
+}
+
+func (d *clientDriver) mutate(name string, do func(string) error) error {
+	if err := d.server.beginWrite(); err != nil {
+		return err
+	}
+	defer d.server.endWrite(nil)
 	realPath, err := d.resolvePath(name)
 	if err != nil {
 		return err
 	}
-	return os.Chtimes(realPath, atime, mtime)
+	return do(realPath)
 }
 
 // ---- ClientDriverExtensionFileList ----
@@ -321,6 +284,9 @@ func (d *clientDriver) ReadDir(name string) ([]os.FileInfo, error) {
 // Download (O_RDONLY): serves the file at the given path with optional seek offset.
 func (d *clientDriver) GetHandle(name string, flags int, offset int64) (ftpserverlib.FileTransfer, error) {
 	if flags == os.O_RDONLY {
+		if err := d.server.available(); err != nil {
+			return nil, err
+		}
 		return d.handleDownload(name, offset)
 	}
 	return d.handleUpload(name)
@@ -347,7 +313,7 @@ func (d *clientDriver) handleDownload(name string, offset int64) (ftpserverlib.F
 	return f, nil
 }
 
-func (d *clientDriver) handleUpload(name string) (ftpserverlib.FileTransfer, error) {
+func (d *clientDriver) handleUpload(name string) (transfer ftpserverlib.FileTransfer, err error) {
 	virtual := strings.ReplaceAll(name, "\\", "/")
 	for _, part := range strings.Split(virtual, "/") {
 		if part == ".." {
@@ -367,6 +333,14 @@ func (d *clientDriver) handleUpload(name string) (ftpserverlib.FileTransfer, err
 		ext = ".dat"
 	}
 
+	if err := d.server.beginWrite(); err != nil {
+		return nil, err
+	}
+	defer func() {
+		if transfer == nil {
+			d.server.endWrite(nil)
+		}
+	}()
 	if err := d.server.storageMgr.EnsureCameraDir(cameraID); err != nil {
 		return nil, fmt.Errorf("ftp: cannot create camera directory: %w", err)
 	}
@@ -395,31 +369,54 @@ func (d *clientDriver) handleUpload(name string) (ftpserverlib.FileTransfer, err
 // fileWrapper adapts *os.File to satisfy afero.File (adds WriteString).
 type fileWrapper struct {
 	*os.File
+	finished func(error)
+	once     sync.Once
 }
 
 func (f *fileWrapper) WriteString(s string) (int, error) {
 	return f.File.WriteString(s)
 }
 
-// uploadFileTransfer tracks write size and creates a DB recording entry on Close.
-type uploadFileTransfer struct {
-	*os.File
-	server    *Server
-	cameraID  string
-	filePath  string
-	format    model.Format
-	startedAt time.Time
-	size      int64
+func (f *fileWrapper) Close() error {
+	err := f.File.Close()
+	if f.finished != nil {
+		f.once.Do(func() { f.finished(err) })
+	}
+	return err
 }
 
-func (u *uploadFileTransfer) Write(p []byte) (n int, err error) {
-	n, err = u.File.Write(p)
-	u.size += int64(n)
-	return
+// uploadFileTransfer persists the file and its index entry before releasing
+// its write admission.
+type uploadFileTransfer struct {
+	*os.File
+	server      *Server
+	cameraID    string
+	filePath    string
+	format      model.Format
+	startedAt   time.Time
+	transferErr error
+	closeOnce   sync.Once
+	closeErr    error
 }
 
 func (u *uploadFileTransfer) Close() error {
-	if err := u.File.Close(); err != nil {
+	u.closeOnce.Do(func() {
+		u.closeErr = u.finalize()
+		u.server.endWrite(u.closeErr)
+	})
+	return u.closeErr
+}
+
+// TransferError is called by the FTP library when a transfer is interrupted.
+// Retain the bytes for operator recovery and do not index an incomplete upload.
+func (u *uploadFileTransfer) TransferError(err error) {
+	u.transferErr = err
+}
+
+func (u *uploadFileTransfer) finalize() error {
+	info, statErr := u.File.Stat()
+	syncErr := u.File.Sync()
+	if err := errors.Join(u.transferErr, statErr, syncErr, u.File.Close()); err != nil {
 		return err
 	}
 
@@ -432,7 +429,7 @@ func (u *uploadFileTransfer) Close() error {
 		StartedAt: u.startedAt,
 		EndedAt:   endedAt,
 		Duration:  endedAt.Sub(u.startedAt).Seconds(),
-		FileSize:  u.size,
+		FileSize:  info.Size(),
 		Merged:    false,
 	}
 
@@ -441,6 +438,7 @@ func (u *uploadFileTransfer) Close() error {
 		defer cancel()
 		if err := u.server.db.InsertRecording(ctx, recording); err != nil {
 			logger.Error("failed to insert recording for uploaded file", "file_path", u.filePath, "error", err)
+			return fmt.Errorf("index uploaded file: %w", err)
 		}
 	}
 

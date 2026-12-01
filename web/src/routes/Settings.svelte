@@ -168,6 +168,7 @@ let settingsTabs = $derived([
   { id: 'home-assistant', label: 'Home Assistant' },
   { id: 'database', label: t('settings.tabs.database') },
   { id: 'security', label: t('settings.tabs.security') },
+  { id: 'upgrade', label: t('upgrade.title') },
 ]);
 let databaseTargetDriver = $state<'postgres' | 'mysql' | 'sqlite'>('postgres');
 let databaseTargetDSN = $state('');
@@ -1087,7 +1088,11 @@ function getAffectedCameraCount(protocol: string): number {
         </div>
       </div>
     {:else}
-      <Tab tabs={settingsTabs} activeTab={activeSettingsTab} onchange={(id) => activeSettingsTab = id} />
+      <div class="overflow-x-auto">
+        <div class="min-w-max">
+          <Tab tabs={settingsTabs} activeTab={activeSettingsTab} onchange={(id) => activeSettingsTab = id} />
+        </div>
+      </div>
       <div class="space-y-6 mt-6">
       {#if activeSettingsTab === 'general'}
         <!-- Cleanup Policy -->
@@ -2473,6 +2478,14 @@ type="button"
           </div>
         </div>
 
+      {:else if activeSettingsTab === 'upgrade'}
+        {#await import('$lib/components/UpgradeSettings.svelte')}
+          <p role="status" class="text-sm th-text-secondary">{t('upgrade.loading')}</p>
+        {:then panel}
+          <panel.default />
+        {:catch}
+          <p role="alert" class="text-sm th-text-secondary">{t('upgrade.loadFailed')}</p>
+        {/await}
       {:else if activeSettingsTab === 'database'}
         <div class="card p-8 border th-border space-y-6">
           <div>

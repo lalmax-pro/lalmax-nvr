@@ -32,6 +32,7 @@ services:
       dockerfile: Dockerfile
     container_name: lalmax-nvr
     restart: unless-stopped
+    stop_grace_period: 45s
     ports:
       - "9090:9090"
       - "15544:15544"  # RTSP server (for ai-detector to subscribe)

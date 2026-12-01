@@ -27,6 +27,7 @@ services:
     image: ghcr.io/lalmax-pro/lalmax-nvr:latest
     container_name: lalmax-nvr
     restart: unless-stopped
+    stop_grace_period: 45s
 
     # Uncomment the line below to use host networking.
     # This is required for ONVIF WS-Discovery auto-scan to work,

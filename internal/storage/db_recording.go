@@ -211,7 +211,7 @@ func (d *DB) listRecordingsUncached(ctx context.Context, filter model.RecordingF
 		sqlstr += " WHERE " + strings.Join(where, " AND ")
 	}
 	// Build ORDER BY clause from filter (whitelisted columns only)
-	allowedSortFields := map[string]bool{"started_at": true, "duration": true, "file_size": true, "camera_id": true}
+	allowedSortFields := map[string]bool{"started_at": true, "ended_at": true, "duration": true, "file_size": true, "camera_id": true}
 	sortBy := "started_at"
 	if filter.SortBy != "" && allowedSortFields[filter.SortBy] {
 		sortBy = filter.SortBy
@@ -221,6 +221,9 @@ func (d *DB) listRecordingsUncached(ctx context.Context, filter model.RecordingF
 		sortOrder = "ASC"
 	}
 	sqlstr += " ORDER BY " + sortBy + " " + sortOrder
+	if sortBy == "ended_at" {
+		sqlstr += ", id ASC"
+	}
 	if filter.Limit > 0 {
 		sqlstr += fmt.Sprintf(" LIMIT %d", filter.Limit)
 	}
@@ -241,7 +244,7 @@ func (d *DB) listRecordingsUncached(ctx context.Context, filter model.RecordingF
 		}
 		res = append(res, r)
 	}
-	return res, nil
+	return res, rows.Err()
 }
 
 func (d *DB) CountRecordingsWithFilter(ctx context.Context, filter model.RecordingFilter) (int, error) {

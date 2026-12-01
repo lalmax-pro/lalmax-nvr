@@ -321,6 +321,7 @@ func TestCovH265_CloseSegmentStoreAndMuxerErrors(t *testing.T) {
 		require.Equal(t, 1, calls)
 		require.Len(t, recs, 1)
 		require.Zero(t, recs[0].FileSize, "final file never appeared")
+		require.ErrorIs(t, rec.Stop(), store.closeErr)
 	})
 
 	t.Run("muxer close error cleans state", func(t *testing.T) {

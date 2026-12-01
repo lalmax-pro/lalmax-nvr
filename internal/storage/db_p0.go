@@ -9,43 +9,23 @@ import (
 )
 
 func (d *DB) migrateActivationIdentity(ctx context.Context) error {
-	var activationCol int
-	_ = d.queryRowContext(ctx, `SELECT COUNT(*) FROM pragma_table_info('cameras') WHERE name='activation_state'`).Scan(&activationCol)
-	if activationCol == 0 {
-		if _, err := d.execContext(ctx, `ALTER TABLE cameras ADD COLUMN activation_state TEXT NOT NULL DEFAULT 'active'`); err != nil {
-			return err
-		}
-	}
-	var stableCol int
-	_ = d.queryRowContext(ctx, `SELECT COUNT(*) FROM pragma_table_info('cameras') WHERE name='stable_id'`).Scan(&stableCol)
-	if stableCol == 0 {
-		if _, err := d.execContext(ctx, `ALTER TABLE cameras ADD COLUMN stable_id TEXT NOT NULL DEFAULT ''`); err != nil {
-			return err
-		}
+	if err := d.migrateColumns(ctx, "cameras",
+		columnMigration{name: "activation_state", definition: "TEXT NOT NULL DEFAULT 'active'"},
+		columnMigration{name: "stable_id", definition: "TEXT NOT NULL DEFAULT ''"},
+	); err != nil {
+		return err
 	}
 	_, _ = d.execContext(ctx, `CREATE INDEX IF NOT EXISTS idx_cameras_stable_id ON cameras(stable_id)`)
 	_, _ = d.execContext(ctx, `CREATE INDEX IF NOT EXISTS idx_cameras_serial_number ON cameras(serial_number)`)
 	_, _ = d.execContext(ctx, `CREATE INDEX IF NOT EXISTS idx_cameras_onvif_endpoint ON cameras(onvif_endpoint)`)
-	_, _ = d.execContext(ctx, "UPDATE schema_meta SET value='26' WHERE key='schema_version'")
 	return nil
 }
 
 func (d *DB) migrateMergeRolling(ctx context.Context) error {
-	var col int
-	_ = d.queryRowContext(ctx, `SELECT COUNT(*) FROM pragma_table_info('cameras') WHERE name='merge_rolling_enabled'`).Scan(&col)
-	if col == 0 {
-		if _, err := d.execContext(ctx, `ALTER TABLE cameras ADD COLUMN merge_rolling_enabled INTEGER`); err != nil {
-			return err
-		}
-	}
-	_ = d.queryRowContext(ctx, `SELECT COUNT(*) FROM pragma_table_info('cameras') WHERE name='merge_rolling_debounce'`).Scan(&col)
-	if col == 0 {
-		if _, err := d.execContext(ctx, `ALTER TABLE cameras ADD COLUMN merge_rolling_debounce TEXT`); err != nil {
-			return err
-		}
-	}
-	_, _ = d.execContext(ctx, "UPDATE schema_meta SET value='27' WHERE key='schema_version'")
-	return nil
+	return d.migrateColumns(ctx, "cameras",
+		columnMigration{name: "merge_rolling_enabled", definition: "INTEGER"},
+		columnMigration{name: "merge_rolling_debounce", definition: "TEXT"},
+	)
 }
 
 // UpdateCameraActivation persists activation_state for a camera.
