@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/lalmax-pro/lalmax-nvr/internal/model"
+	"github.com/lalmax-pro/lalmax-nvr/internal/muxer"
 	"github.com/lalmax-pro/lalmax-nvr/internal/storage"
 	"github.com/stretchr/testify/require"
 )
@@ -45,9 +46,24 @@ func TestReconcileTrialRecordingsPreservesPlanOnlyMedia(t *testing.T) {
 	old := record("old", existing, since.Add(-time.Hour))
 	valid := record("valid", created, since.Add(time.Second))
 	valid.ReconnectedAt = since
+	const voiceStream = "voip_alice_audio"
+	voiceDir := filepath.Join(data, voiceStream)
+	require.NoError(t, os.MkdirAll(voiceDir, 0700))
+	voice := record("trial-voice", filepath.Join(voiceDir, "call.mp4"), since)
+	voice.CameraID, voice.StreamID, voice.Format = voiceStream, voiceStream, model.FormatOpus
+	mp4 := muxer.NewMP4Muxer(voice.FilePath)
+	track, err := mp4.AddAudioTrack(string(model.AudioOpus), nil)
+	require.NoError(t, err)
+	for i := range 20 {
+		require.NoError(t, mp4.WriteAudioSample(track, []byte{0xf8, 0xff, 0xfe}, time.Duration(i)*20*time.Millisecond, 20*time.Millisecond))
+	}
+	require.NoError(t, mp4.Close())
+	voiceInfo, err := os.Stat(voice.FilePath)
+	require.NoError(t, err)
 	snapshot := writeIndex("old.sqlite", old)
 	trial := writeIndex("trial.sqlite",
 		valid,
+		voice,
 		record("old", alternate, since),
 		record("alternate", alternate, since.Add(2*time.Second)),
 		record("alternate-duplicate", alternate, since.Add(3*time.Second)),
@@ -56,7 +72,7 @@ func TestReconcileTrialRecordingsPreservesPlanOnlyMedia(t *testing.T) {
 		record("missing", filepath.Join(stream, "missing.mp4"), since.Add(time.Second)))
 	count, err := reconcileTrialRecordings(ctx, trial, snapshot, data, since)
 	require.NoError(t, err)
-	require.Equal(t, 2, count)
+	require.Equal(t, 3, count)
 	count, err = reconcileTrialRecordings(ctx, trial, snapshot, data, since)
 	require.NoError(t, err)
 	require.Zero(t, count)
@@ -70,6 +86,13 @@ func TestReconcileTrialRecordingsPreservesPlanOnlyMedia(t *testing.T) {
 	require.Equal(t, "valid", rows[1].ID)
 	require.Equal(t, "old", rows[2].ID)
 	require.Equal(t, existing, rows[2].FilePath)
+	voiceRows, err := recovered.ListRecordings(ctx, model.RecordingFilter{StreamID: voiceStream})
+	require.NoError(t, err)
+	require.Len(t, voiceRows, 1)
+	require.Equal(t, voice.ID, voiceRows[0].ID)
+	require.Equal(t, voice.FilePath, voiceRows[0].FilePath)
+	require.Equal(t, model.FormatOpus, voiceRows[0].Format)
+	require.Equal(t, voiceInfo.Size(), voiceRows[0].FileSize)
 	var startedAt, endedAt, reconnectedAt, createdAt string
 	require.NoError(t, recovered.DB().QueryRowContext(ctx, `SELECT CAST(started_at AS TEXT),
 		CAST(ended_at AS TEXT), CAST(reconnected_at AS TEXT), datetime(created_at) FROM recordings WHERE id='valid'`).

@@ -247,6 +247,7 @@ const (
 const (
 	FormatAAC  Format = "aac"  // AAC audio
 	FormatG711 Format = "g711" // G.711 mu-law/a-law audio
+	FormatOpus Format = "opus" // Opus audio
 )
 
 // AudioCodec represents the audio codec type for AudioFrame.

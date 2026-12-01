@@ -244,7 +244,9 @@ jobs:
       - name: FFmpeg encode, ffprobe and decode
         env:
           NVR_TRANSCODE_MEDIA_TEST: '1'
-        run: go test -count=1 -timeout=5m -v ./internal/transcode -run '^TestFFmpegReal(SelfTest|CopySelfTest|G711ASelfTest|ScaleKeepsAspectAndEvenDimensions)$'
+        run: |
+          go test -count=1 -timeout=5m -v ./internal/transcode -run '^TestFFmpegReal(SelfTest|CopySelfTest|G711ASelfTest|ScaleKeepsAspectAndEvenDimensions)$'
+          go test -count=1 -timeout=5m -v ./cmd/lalmax-nvr -run '^TestOTARecordingProbeDecodesAudioOnlyOpus$'
       - name: GStreamer AAC and video-only real encode and decode
         env:
           NVR_GSTREAMER_SELFTEST: '1'

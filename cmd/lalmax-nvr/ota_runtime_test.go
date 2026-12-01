@@ -16,6 +16,7 @@ import (
 
 	"github.com/lalmax-pro/lalmax-nvr/internal/media"
 	"github.com/lalmax-pro/lalmax-nvr/internal/model"
+	"github.com/lalmax-pro/lalmax-nvr/internal/muxer"
 	"github.com/lalmax-pro/lalmax-nvr/internal/otaprobe"
 	"github.com/lalmax-pro/lalmax-nvr/internal/recorder"
 	"github.com/lalmax-pro/lalmax-nvr/internal/storage"
@@ -101,6 +102,27 @@ func TestOTARecordingProbeRequiresDecodedFrame(t *testing.T) {
 	linked := filepath.Join(o.dataDir, "linked.mp4")
 	require.NoError(t, os.Symlink(path, linked))
 	require.False(t, o.playable(ctx, model.Recording{FilePath: linked, Format: model.FormatH264}))
+}
+
+func TestOTARecordingProbeDecodesAudioOnlyOpus(t *testing.T) {
+	ffmpeg, err := exec.LookPath("ffmpeg")
+	if err != nil {
+		t.Skip("ffmpeg is unavailable")
+	}
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	path := filepath.Join(root, "recording.mp4")
+	mp4 := muxer.NewMP4Muxer(path)
+	track, err := mp4.AddAudioTrack(string(model.AudioOpus), nil)
+	require.NoError(t, err)
+	for i := range 20 {
+		require.NoError(t, mp4.WriteAudioSample(track, []byte{0xf8, 0xff, 0xfe}, time.Duration(i)*20*time.Millisecond, 20*time.Millisecond))
+	}
+	require.NoError(t, mp4.Close())
+
+	probe := &otaRuntime{dataDir: root, ffmpeg: ffmpeg}
+	require.True(t, probe.playable(t.Context(), model.Recording{FilePath: path, Format: model.FormatOpus}))
+	require.False(t, probe.playable(t.Context(), model.Recording{FilePath: path, Format: model.FormatH264}))
 }
 
 func otaTestClip(t *testing.T) (*otaRuntime, string) {

@@ -219,7 +219,8 @@ func (o *otaRuntime) playable(ctx context.Context, recording model.Recording) bo
 	defer cancel()
 	args := []string{"-hide_banner", "-nostdin", "-v", "error", "-xerror", "-progress", "pipe:1",
 		"-protocol_whitelist", "file,pipe", "-threads", "1", "-f", "mov", "-i", file}
-	audio := recording.Format == model.FormatAAC || recording.Format == model.FormatG711
+	audio := recording.Format == model.FormatAAC || recording.Format == model.FormatG711 ||
+		recording.Format == model.FormatOpus
 	if audio {
 		args = append(args, "-map", "0:a:0", "-t", "0.25")
 	} else {

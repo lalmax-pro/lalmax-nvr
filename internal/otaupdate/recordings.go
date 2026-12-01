@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/lalmax-pro/lalmax-nvr/internal/model"
 )
 
 const trialRecordingColumns = "id, camera_id, stream_id, file_path, format, started_at, ended_at, duration, file_size, frame_count, merged, created_at, archived, merge_status, reconnected_at, gap_reason, locked"
@@ -137,10 +139,10 @@ func trialMediaSize(root *os.Root, dataDir, path, format string) (int64, bool) {
 	if err != nil {
 		return 0, false
 	}
-	switch format {
-	case "mjpeg":
+	switch model.Format(format) {
+	case model.FormatMJPEG:
 		return 0, file.IsDir() && filepath.Ext(name) == ""
-	case "h264", "h265", "aac", "g711":
+	case model.FormatH264, model.FormatH265, model.FormatAAC, model.FormatG711, model.FormatOpus:
 		return file.Size(), file.Mode().IsRegular() && file.Size() > 0 && filepath.Ext(name) == ".mp4"
 	default:
 		return 0, false
