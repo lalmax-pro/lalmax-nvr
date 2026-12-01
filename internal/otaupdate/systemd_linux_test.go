@@ -93,15 +93,17 @@ func TestInspectServingBypassesOnlyInstallGates(t *testing.T) {
 	}
 	invocation := strings.Repeat("a", 32)
 	pid := os.Getpid()
-	var decoderReady, maintenance atomic.Bool
+	var decoderReady, maintenance, databaseTransition atomic.Bool
 	server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet || r.URL.Path != "/v1/inspect" {
 			http.NotFound(w, r)
 			return
 		}
 		_ = json.NewEncoder(w).Encode(otaprobe.Status{
-			InvocationID: invocation, PID: pid, Ready: true, StorageWritable: true,
+			InvocationID: invocation, PID: pid,
+			Ready: !databaseTransition.Load(), StorageWritable: !databaseTransition.Load(),
 			MediaProbeReady: decoderReady.Load(), Maintenance: maintenance.Load(),
+			DatabaseTransition: databaseTransition.Load(),
 		})
 	})}
 	t.Cleanup(func() {
@@ -134,6 +136,19 @@ func TestInspectServingBypassesOnlyInstallGates(t *testing.T) {
 	maintenance.Store(true)
 	if _, err := service.InspectServing(ctx); err == nil || !strings.Contains(err.Error(), "not ready") {
 		t.Fatalf("serving inspection should reject source maintenance: %v", err)
+	}
+
+	maintenance.Store(false)
+	databaseTransition.Store(true)
+	if _, err := service.Inspect(ctx); !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), "database migration") {
+		t.Fatalf("preflight should reject a database transition: %v", err)
+	}
+	if _, err := service.InspectServing(ctx); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("before stop a migrating source still requires executable identity verification: %v", err)
+	}
+	maintenance.Store(true)
+	if _, err := service.InspectServing(ctx); err == nil || !strings.Contains(err.Error(), "not ready") {
+		t.Fatalf("database transition must not bypass the maintenance check: %v", err)
 	}
 }
 

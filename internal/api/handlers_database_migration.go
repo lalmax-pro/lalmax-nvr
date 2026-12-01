@@ -128,7 +128,22 @@ func (h *Handler) handleTestDatabaseMigrationTarget(w http.ResponseWriter, r *ht
 	})
 }
 
+// SetDatabaseMigrationGuard coordinates native database migration with application maintenance.
+func (h *Handler) SetDatabaseMigrationGuard(begin func() (func(bool), error)) {
+	h.beginDatabaseMigration = begin
+}
+
 func (h *Handler) handleRunDatabaseMigration(w http.ResponseWriter, r *http.Request) {
+	migrated := false
+	if h.beginDatabaseMigration != nil {
+		finish, err := h.beginDatabaseMigration()
+		if err != nil {
+			writeError(w, http.StatusConflict, err.Error())
+			return
+		}
+		defer func() { finish(migrated) }()
+	}
+
 	target := h.config.Storage.MigrationTarget
 	if target == nil || strings.TrimSpace(target.DSN) == "" {
 		writeError(w, http.StatusBadRequest, "configure and test a migration destination first")
@@ -177,6 +192,7 @@ func (h *Handler) handleRunDatabaseMigration(w http.ResponseWriter, r *http.Requ
 		writeError(w, http.StatusConflict, "database migration failed; the current database remains active")
 		return
 	}
+	migrated = true
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status": "migrated", "active_driver": string(summary.DestinationDriver),
 		"total_rows": summary.TotalRows, "rows_copied": summary.RowsCopied,

@@ -530,10 +530,10 @@ func (u *Updater) install(ctx context.Context, tx *transaction) error {
 	}
 	if err != nil {
 		cause := fmt.Errorf("prepare the source service for shutdown: %w", err)
-		// Leave the unchanged source running when it is serving outside
-		// trial or maintenance, even if an upgrade-only gate now fails.
+		// Leave the original invocation alone when it is serving or has
+		// switched databases outside OTA maintenance.
 		current, inspectErr := u.service.InspectServing(stopCtx)
-		if inspectErr == nil && current == tx.Instance && ctx.Err() == nil {
+		if inspectErr == nil && current.sameSourceBeforeStop(tx.Instance) && ctx.Err() == nil {
 			return u.failPreflight(tx, cause)
 		}
 		return cause
@@ -741,7 +741,8 @@ func (u *Updater) recoverLocked(ctx context.Context, start bool, reason string) 
 	}
 	// The stop command is issued only after the shutdown baseline was
 	// persisted. A daemon crash before that boundary must not interrupt the
-	// exact source invocation if it is still serving outside maintenance.
+	// exact source invocation if it is still serving or switching databases
+	// outside OTA maintenance.
 	if start && tx.State == StateStopping && !tx.Armed && tx.Baseline == nil {
 		inspectCtx, done := context.WithTimeout(ctx, serviceTimeout)
 		current, inspectErr := u.service.InspectServing(inspectCtx)
@@ -749,7 +750,7 @@ func (u *Updater) recoverLocked(ctx context.Context, start bool, reason string) 
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if inspectErr == nil && current == tx.Instance {
+		if inspectErr == nil && current.sameSourceBeforeStop(tx.Instance) {
 			if err := u.noTrialMarker(); err != nil {
 				return u.requireRecovery(tx, err)
 			}

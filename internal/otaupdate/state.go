@@ -57,6 +57,18 @@ type Instance struct {
 	InvocationID, Config, DataDir, Database, Media string
 	MediaConfig, EncryptionKey                     string
 	PID                                            int
+	databaseTransition                             bool
+}
+
+// sameSourceBeforeStop compares the original process and executable. A live
+// database transition can change the schema and driver while it is still
+// the same invocation and has never entered OTA maintenance.
+func (i Instance) sameSourceBeforeStop(source Instance) bool {
+	if i.databaseTransition {
+		i.databaseTransition = false
+		i.Database, i.Schema = source.Database, source.Schema
+	}
+	return i == source
 }
 
 type Recording struct {

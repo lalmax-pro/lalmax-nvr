@@ -142,10 +142,13 @@ func (s *LinuxService) inspectSource(ctx context.Context, forInstall bool) (Inst
 	if err != nil {
 		return Instance{}, err
 	}
+	if forInstall && status.DatabaseTransition {
+		return Instance{}, fmt.Errorf("%w: database migration prevents an application update", ErrInvalid)
+	}
 	if forInstall && !status.MediaProbeReady {
 		return Instance{}, fmt.Errorf("%w: the recording decoder is not ready", ErrInvalid)
 	}
-	if !status.Ready || !status.StorageWritable || status.Trial || status.Maintenance {
+	if status.Trial || status.Maintenance || (!status.DatabaseTransition && (!status.Ready || !status.StorageWritable)) {
 		return Instance{}, errors.New("the running NVR is not ready for an update")
 	}
 	if forInstall {
@@ -162,7 +165,7 @@ func (s *LinuxService) inspectSource(ctx context.Context, forInstall bool) (Inst
 		Identity: Identity{Version: status.Version, Commit: status.Commit, SHA256: digest, Schema: status.Schema},
 		PID:      u.pid, InvocationID: status.InvocationID, Config: status.Config, DataDir: status.DataDir,
 		Database: status.Database, Media: status.Media, MediaConfig: status.MediaConfig,
-		EncryptionKey: status.EncryptionKey,
+		EncryptionKey: status.EncryptionKey, databaseTransition: status.DatabaseTransition,
 	}, nil
 }
 

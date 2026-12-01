@@ -38,7 +38,11 @@ type otaRuntime struct {
 	dependenciesReady                                     atomic.Bool
 	maintenanceUntil                                      atomic.Int64
 
-	mu       sync.Mutex
+	mu        sync.Mutex
+	migrating bool
+	migrated  bool
+
+	stopMu   sync.Mutex
 	prepared otaprobe.StopRequest
 	baseline otaprobe.Baseline
 }
@@ -198,24 +202,37 @@ func (a *App) inspectOTA(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
 	defer cancel()
 	o := a.ota
+
+	o.mu.Lock()
+	status := otaprobe.Status{
+		Version: appVersion, Commit: buildCommit(), InvocationID: o.invocation,
+		PID: os.Getpid(), Config: o.config, DataDir: o.dataDir,
+		Database: "unsupported", Media: o.mediaMode, MediaConfig: o.mediaConfig, EncryptionKey: o.encryptionKey,
+		StartedAt: o.startedAt, Maintenance: o.inMaintenance(), Trial: o.inTrial(), MediaProbeReady: o.dependenciesReady.Load(),
+		DatabaseTransition: o.migrating || o.migrated,
+	}
+	if status.DatabaseTransition {
+		o.mu.Unlock()
+		otaJSON(w, status)
+		return
+	}
+	// A migration must not start and acquire the database lock while these
+	// health reads are in progress.
 	schema, schemaErr := a.db.UpdateSchemaVersion(ctx)
-	ready := schemaErr == nil && !a.stopping.Load() && a.apiHandler != nil && a.apiHandler.IsReady(ctx) &&
+	status.Ready = schemaErr == nil && !a.stopping.Load() && a.apiHandler != nil && a.apiHandler.IsReady(ctx) &&
 		a.mediaEngine != nil && a.mediaEngine.Ready(ctx) == nil
-	database := "sqlite"
-	if schemaErr != nil {
-		database = "unsupported"
+	o.mu.Unlock()
+
+	status.Schema = schema
+	if schemaErr == nil {
+		status.Database = "sqlite"
 	}
 	if o.configuredDatabase != "" && o.configuredDatabase != "sqlite" {
-		database = o.configuredDatabase
-		ready = false
+		status.Database = o.configuredDatabase
+		status.Ready = false
 	}
-	otaJSON(w, otaprobe.Status{
-		Version: appVersion, Commit: buildCommit(), InvocationID: o.invocation,
-		PID: os.Getpid(), Schema: schema, Config: o.config, DataDir: o.dataDir,
-		Database: database, Media: o.mediaMode, MediaConfig: o.mediaConfig, EncryptionKey: o.encryptionKey,
-		StartedAt: o.startedAt, Ready: ready, StorageWritable: ready && otaWriteProbe(o.dataDir),
-		Maintenance: o.inMaintenance(), Trial: o.inTrial(), MediaProbeReady: o.dependenciesReady.Load(),
-	})
+	status.StorageWritable = status.Ready && otaWriteProbe(o.dataDir)
+	otaJSON(w, status)
 }
 
 func otaWriteProbe(dir string) bool {
@@ -242,6 +259,44 @@ func otaDecode(w http.ResponseWriter, r *http.Request, value any, limit int64) b
 	return dec.Decode(value) == nil && dec.Decode(new(any)) == io.EOF
 }
 
+func (a *App) beginDatabaseMigration() (func(bool), error) {
+	o := a.ota
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if a.stopping.Load() || o.inTrial() || o.inMaintenance() {
+		return nil, errors.New("database migration is unavailable during OTA maintenance")
+	}
+	if o.migrating {
+		return nil, errors.New("database migration is already running")
+	}
+	o.migrating = true
+	return func(succeeded bool) {
+		o.mu.Lock()
+		o.migrating = false
+		o.migrated = o.migrated || succeeded
+		o.mu.Unlock()
+	}, nil
+}
+
+func (a *App) beginOTAMaintenance(ctx context.Context) error {
+	o := a.ota
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.migrating {
+		return errors.New("database migration is already running")
+	}
+	if o.migrated || (o.configuredDatabase != "" && o.configuredDatabase != "sqlite") {
+		return errors.New("OTA requires an initialized local SQLite database")
+	}
+	schemaCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	if _, err := a.db.UpdateSchemaVersion(schemaCtx); err != nil {
+		return errors.New("OTA requires an initialized local SQLite database")
+	}
+	o.maintenanceUntil.Store(time.Now().Add(stopPreparationLifetime).UnixNano())
+	return nil
+}
+
 func (a *App) prepareOTAStop(w http.ResponseWriter, r *http.Request) {
 	o := a.ota
 	var input otaprobe.StopRequest
@@ -249,8 +304,8 @@ func (a *App) prepareOTAStop(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid stop challenge", http.StatusBadRequest)
 		return
 	}
-	o.mu.Lock()
-	defer o.mu.Unlock()
+	o.stopMu.Lock()
+	defer o.stopMu.Unlock()
 	if a.stopping.Load() || o.inTrial() {
 		http.Error(w, "service is already stopping or validating a trial version", http.StatusConflict)
 		return
@@ -267,9 +322,12 @@ func (a *App) prepareOTAStop(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "recording decode or configured transcode dependencies are unavailable", http.StatusServiceUnavailable)
 		return
 	}
-	o.maintenanceUntil.Store(time.Now().Add(stopPreparationLifetime).UnixNano())
 	ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
 	defer cancel()
+	if err := a.beginOTAMaintenance(ctx); err != nil {
+		http.Error(w, err.Error(), http.StatusConflict)
+		return
+	}
 	if err := a.checkOTADependencies(ctx); err != nil {
 		o.dependenciesReady.Store(false)
 		o.maintenanceUntil.Store(0)
@@ -294,8 +352,8 @@ func (o *otaRuntime) attestStop() error {
 	if o == nil {
 		return nil
 	}
-	o.mu.Lock()
-	defer o.mu.Unlock()
+	o.stopMu.Lock()
+	defer o.stopMu.Unlock()
 	if o.prepared.TaskID == "" || !o.inMaintenance() {
 		return nil
 	}

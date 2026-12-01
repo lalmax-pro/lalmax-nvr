@@ -2,13 +2,17 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
 
 	"github.com/lalmax-pro/lalmax-nvr/internal/config"
+	"github.com/lalmax-pro/lalmax-nvr/internal/storage"
 	"github.com/stretchr/testify/require"
 )
 
@@ -32,6 +36,61 @@ func TestRunDatabaseMigrationRequiresConfiguredTarget(t *testing.T) {
 	response := httptest.NewRecorder()
 	h.handleRunDatabaseMigration(response, httptest.NewRequest("POST", "/api/settings/database-migration/run", nil))
 	require.Equal(t, 400, response.Code)
+}
+
+type databaseMigrationGuardStore struct {
+	storage.APIRepository
+	migrate func() (storage.MigrationSummary, error)
+}
+
+func (s databaseMigrationGuardStore) MigrateTo(context.Context, storage.DatabaseDriver, string, func() error) (storage.MigrationSummary, error) {
+	return s.migrate()
+}
+
+func TestRunDatabaseMigrationUsesMaintenanceAdmission(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		admit       bool
+		migrationOK bool
+		wantStatus  int
+	}{
+		{name: "blocked", wantStatus: http.StatusConflict},
+		{name: "failed", admit: true, wantStatus: http.StatusConflict},
+		{name: "completed", admit: true, migrationOK: true, wantStatus: http.StatusOK},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := &config.Config{Storage: config.StorageConfig{MigrationTarget: &config.DatabaseTargetConfig{
+				Driver: "postgres", DSN: "test-dsn",
+			}}}
+			var admitted, called bool
+			var outcomes []bool
+			h := &Handler{config: cfg, db: databaseMigrationGuardStore{migrate: func() (storage.MigrationSummary, error) {
+				require.True(t, admitted)
+				called = true
+				if !tc.migrationOK {
+					return storage.MigrationSummary{}, errors.New("migration failed")
+				}
+				return storage.MigrationSummary{DestinationDriver: storage.DriverPostgres}, nil
+			}}}
+			h.SetDatabaseMigrationGuard(func() (func(bool), error) {
+				if !tc.admit {
+					return nil, errors.New("database migration is unavailable during OTA maintenance")
+				}
+				admitted = true
+				return func(ok bool) { outcomes = append(outcomes, ok) }, nil
+			})
+			response := httptest.NewRecorder()
+			h.handleRunDatabaseMigration(response, httptest.NewRequest(http.MethodPost, "/api/settings/database-migration/run", nil))
+			require.Equal(t, tc.wantStatus, response.Code)
+			require.Equal(t, tc.admit, called)
+			if tc.admit {
+				require.Equal(t, []bool{tc.migrationOK}, outcomes)
+			} else {
+				require.Empty(t, outcomes)
+				require.Contains(t, response.Body.String(), "OTA maintenance")
+			}
+		})
+	}
 }
 
 func TestDatabaseMigrationTargetEndpointConnectsToDocker(t *testing.T) {

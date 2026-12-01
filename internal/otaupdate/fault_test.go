@@ -160,6 +160,60 @@ func TestPreparationFailureRetainsOnlyVerifiedSource(t *testing.T) {
 	}
 }
 
+func TestDatabaseTransitionBeforeStopPreservesOriginalProcess(t *testing.T) {
+	for _, interrupted := range []bool{false, true} {
+		t.Run(fmt.Sprintf("updater interrupted %t", interrupted), func(t *testing.T) {
+			f := setupFixture(t)
+			original := f.service.current
+			job := f.submit(t)
+			f.service.prepareErr = errors.New("database migration is already running")
+			f.service.inspectServing = func(context.Context) error {
+				f.service.current.Schema = 0
+				f.service.current.Database = "unsupported"
+				f.service.current.databaseTransition = true
+				return nil
+			}
+			if interrupted {
+				f.checkpoint(t, job, StateStopping)
+				resumed, err := New(f.u.paths, f.service, f.u.arch, []ed25519.PublicKey{f.pub})
+				require.NoError(t, err)
+				require.NoError(t, resumed.RecoverLive(t.Context()))
+				require.Empty(t, f.service.callOrder)
+				result := f.status(t, job.ID, StateFailed)
+				require.Contains(t, result.Error, "Updater interrupted during stopping")
+			} else {
+				require.NoError(t, f.u.RunPending(t.Context()))
+				require.Equal(t, []string{"prepare-stop"}, f.service.callOrder)
+				result := f.status(t, job.ID, StateFailed)
+				require.Contains(t, result.Error, f.service.prepareErr.Error())
+			}
+			require.Equal(t, original.PID, f.service.current.PID)
+			require.Equal(t, original.InvocationID, f.service.current.InvocationID)
+			require.Equal(t, original.SHA256, f.service.current.SHA256)
+			require.True(t, f.service.current.databaseTransition)
+			require.NoFileExists(t, f.u.paths.TrialFile)
+			require.NoError(t, f.u.CheckStart())
+		})
+	}
+}
+
+func TestDatabaseTransitionMustStillMatchOriginalSource(t *testing.T) {
+	source := Instance{Identity: Identity{Version: "v1.2.43", Commit: "original", SHA256: "original-binary", Schema: 35},
+		PID: 100, InvocationID: "invocation", Database: "sqlite"}
+	transition := source
+	transition.Database, transition.Schema, transition.databaseTransition = "postgres", 0, true
+	require.True(t, transition.sameSourceBeforeStop(source))
+
+	changedProcess := transition
+	changedProcess.InvocationID = "other"
+	require.False(t, changedProcess.sameSourceBeforeStop(source))
+	changedProgram := transition
+	changedProgram.SHA256 = "new-binary"
+	require.False(t, changedProgram.sameSourceBeforeStop(source))
+	transition.databaseTransition = false
+	require.False(t, transition.sameSourceBeforeStop(source))
+}
+
 func TestLiveRecoveryRetainsServingSourceBeforeStop(t *testing.T) {
 	for _, tc := range []struct {
 		name            string

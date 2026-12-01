@@ -998,6 +998,9 @@ func (a *App) buildRouter() http.Handler {
 	cloudProxy := api.NewLocalXiaomiAuth(cfg)
 	handler := api.NewHandler(a.db, a.store, a.authMW, cfg, a.camMgr, a.configPath, a.mergeMgr, cloudProxy)
 	handler.SetUpgradeManager(a.upgradeManager())
+	if a.ota != nil {
+		handler.SetDatabaseMigrationGuard(a.beginDatabaseMigration)
+	}
 	if a.sfuRuntime != nil {
 		handler.SetSFUBridgeRegistry(a.sfuRuntime.registry)
 		handler.SetSFURoomManager(a.sfuRuntime.roomAdmin)

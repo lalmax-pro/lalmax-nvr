@@ -337,10 +337,10 @@ func (d *DB) Init(ctx context.Context) error {
 	}
 	// Insert default protocol toggles if they don't exist
 	_, _ = d.execContext(ctx, `INSERT OR IGNORE INTO feature_flags (key, value) VALUES
-		('protocol.xiaomi', 1),
-		('protocol.rtsp', 1),
-		('protocol.http', 1),
-		('protocol.onvif', 1);`)
+		('protocol.xiaomi', TRUE),
+		('protocol.rtsp', TRUE),
+		('protocol.http', TRUE),
+		('protocol.onvif', TRUE);`)
 	// Migration v8 → v9: compound index for ListRecordings query pattern
 	_, _ = d.execContext(ctx, "CREATE INDEX IF NOT EXISTS idx_recordings_camera_time ON recordings(camera_id, started_at, ended_at, archived)")
 

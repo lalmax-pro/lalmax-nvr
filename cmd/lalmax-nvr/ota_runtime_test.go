@@ -68,6 +68,126 @@ func TestOTATrialRestrictsWritesUntilCommit(t *testing.T) {
 	require.True(t, runtime.allowRequest(request))
 }
 
+func newTestOTAStopApp(t *testing.T, initSchema bool) *App {
+	t.Helper()
+	db, err := storage.New(filepath.Join(t.TempDir(), "lalmax-nvr.db"))
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, db.Close()) })
+	if initSchema {
+		require.NoError(t, db.Init(t.Context()))
+	}
+	o := &otaRuntime{invocation: "test-invocation", startedAt: time.Now(), mediaMode: "embedded"}
+	o.dependenciesReady.Store(true)
+	return &App{ota: o, db: db}
+}
+
+func requestOTAStop(t *testing.T, app *App) *httptest.ResponseRecorder {
+	t.Helper()
+	input, err := json.Marshal(otaprobe.StopRequest{
+		InvocationID: app.ota.invocation, TaskID: "test-stop-challenge",
+	})
+	require.NoError(t, err)
+	reply := httptest.NewRecorder()
+	app.otaRoutes().ServeHTTP(reply, httptest.NewRequestWithContext(t.Context(),
+		http.MethodPost, "/v1/prepare-stop", bytes.NewReader(input)))
+	return reply
+}
+
+func TestOTAStopAndDatabaseMigrationAdmission(t *testing.T) {
+	app := newTestOTAStopApp(t, true)
+	app.ota.ffmpeg = filepath.Join(t.TempDir(), "ffmpeg")
+	require.NoError(t, os.WriteFile(app.ota.ffmpeg, []byte("#!/bin/sh\nprintf ' V h264\\n V hevc\\n'\n"), 0755))
+
+	finish, err := app.beginDatabaseMigration()
+	require.NoError(t, err)
+	_, err = app.beginDatabaseMigration()
+	require.ErrorContains(t, err, "database migration is already running")
+	reply := requestOTAStop(t, app)
+	require.Equal(t, http.StatusConflict, reply.Code)
+	require.Contains(t, reply.Body.String(), "database migration is already running")
+	require.False(t, app.ota.inMaintenance())
+	require.Empty(t, app.ota.prepared.TaskID)
+
+	finish(false)
+	reply = requestOTAStop(t, app)
+	require.Equal(t, http.StatusOK, reply.Code, reply.Body.String())
+	require.True(t, app.ota.inMaintenance())
+	require.NotEmpty(t, app.ota.prepared.TaskID)
+
+	_, err = app.beginDatabaseMigration()
+	require.ErrorContains(t, err, "database migration is unavailable during OTA maintenance")
+	app.ota.maintenanceUntil.Store(time.Now().Add(-time.Second).UnixNano())
+	app.ota.trial.Store(true)
+	_, err = app.beginDatabaseMigration()
+	require.ErrorContains(t, err, "database migration is unavailable during OTA maintenance")
+	app.ota.trial.Store(false)
+	finish, err = app.beginDatabaseMigration()
+	require.NoError(t, err)
+	finish(false)
+}
+
+func TestOTAPrepareStopRejectsIncompatibleDatabase(t *testing.T) {
+	for _, driver := range []string{"custom-sqlite", "postgres", "mysql", "uninitialized sqlite"} {
+		t.Run(driver, func(t *testing.T) {
+			initialized := driver != "uninitialized sqlite"
+			app := newTestOTAStopApp(t, initialized)
+			if initialized {
+				app.ota.configuredDatabase = driver
+			}
+			reply := requestOTAStop(t, app)
+			require.Equal(t, http.StatusConflict, reply.Code)
+			require.Contains(t, reply.Body.String(), "OTA requires an initialized local SQLite database")
+			require.False(t, app.ota.inMaintenance())
+			require.Empty(t, app.ota.prepared.TaskID)
+		})
+	}
+}
+
+func TestOTAInspectReportsLiveDatabaseTransition(t *testing.T) {
+	app := newTestOTAStopApp(t, true)
+	db := app.db
+	app.db = nil
+	inspect := func() otaprobe.Status {
+		reply := httptest.NewRecorder()
+		app.otaRoutes().ServeHTTP(reply, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/inspect", nil))
+		require.Equal(t, http.StatusOK, reply.Code)
+		var status otaprobe.Status
+		require.NoError(t, json.Unmarshal(reply.Body.Bytes(), &status))
+		require.Equal(t, app.ota.invocation, status.InvocationID)
+		require.Equal(t, os.Getpid(), status.PID)
+		require.Equal(t, appVersion, status.Version)
+		require.False(t, status.Maintenance)
+		require.False(t, status.Trial)
+		return status
+	}
+
+	finish, err := app.beginDatabaseMigration()
+	require.NoError(t, err)
+	status := inspect()
+	require.True(t, status.DatabaseTransition)
+	require.False(t, status.Ready)
+	require.False(t, status.StorageWritable)
+	finish(false)
+
+	app.db = db
+	status = inspect()
+	require.False(t, status.DatabaseTransition)
+	require.Equal(t, storage.CurrentSchemaVersion, status.Schema)
+
+	finish, err = app.beginDatabaseMigration()
+	require.NoError(t, err)
+	finish(true)
+	app.db = nil
+	status = inspect()
+	require.True(t, status.DatabaseTransition)
+	require.False(t, status.Ready)
+	require.False(t, status.StorageWritable)
+	reply := requestOTAStop(t, app)
+	require.Equal(t, http.StatusConflict, reply.Code)
+	require.Contains(t, reply.Body.String(), "OTA requires an initialized local SQLite database")
+	require.False(t, app.ota.inMaintenance())
+}
+
 func TestOTAShutdownReceiptMatchesLiveChallenge(t *testing.T) {
 	cache := t.TempDir()
 	runtime := &otaRuntime{cache: cache, invocation: "invocation-1"}

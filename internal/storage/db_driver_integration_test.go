@@ -59,6 +59,27 @@ func TestExternalDriverSchemaInitialization(t *testing.T) {
 			require.NoError(t, err)
 			t.Cleanup(func() { require.NoError(t, db.Close()) })
 			require.NoError(t, db.Init(ctx))
+			t.Run("default protocol flags", func(t *testing.T) {
+				expected := map[string]bool{
+					"protocol.xiaomi": true,
+					"protocol.rtsp":   true,
+					"protocol.http":   true,
+					"protocol.onvif":  true,
+				}
+				flags, err := db.GetFeatureFlags(ctx)
+				require.NoError(t, err)
+				require.Subset(t, flags, expected)
+
+				t.Cleanup(func() {
+					require.NoError(t, db.SetFeatureFlag(ctx, "protocol.xiaomi", true))
+				})
+				require.NoError(t, db.SetFeatureFlag(ctx, "protocol.xiaomi", false))
+				require.NoError(t, db.Init(ctx))
+				flags, err = db.GetFeatureFlags(ctx)
+				require.NoError(t, err)
+				expected["protocol.xiaomi"] = false
+				require.Subset(t, flags, expected)
+			})
 			runCameraRecordingRepositoryContract(t, db, db)
 			runFeatureAndVoIPRepositoryContract(t, db)
 			runGeneratedIDRepositoryContract(t, db)

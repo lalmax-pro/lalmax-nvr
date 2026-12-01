@@ -209,6 +209,8 @@ type Handler struct {
 	jt808Server       jt808Signaling
 	snapshotMgr       *camera.SnapshotManager
 	relayMgr          *relay.Manager
+	// beginDatabaseMigration coordinates the storage cutover with OTA maintenance.
+	beginDatabaseMigration func() (func(bool), error)
 	// readyzDiskUsage overrides disk probing for /api/readyz (tests only).
 	readyzDiskUsage func() (total, used int64, err error)
 	// goroutineCount is a test seam for the process-wide health metric.

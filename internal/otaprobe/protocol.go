@@ -23,6 +23,8 @@ type Status struct {
 	Maintenance     bool      `json:"maintenance"`
 	Trial           bool      `json:"trial"`
 	MediaProbeReady bool      `json:"media_probe_ready"`
+
+	DatabaseTransition bool `json:"database_transition,omitempty"`
 }
 
 type StopRequest struct {
