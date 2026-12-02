@@ -18,6 +18,7 @@ import { getAiBackendConfig } from '$lib/api/ai';
   let {
     cameraId,
     cameraName,
+    showNameBar = true,
     expanded = false,
     tabVisible = true,
     wsPath = '',
@@ -25,6 +26,7 @@ import { getAiBackendConfig } from '$lib/api/ai';
   }: {
     cameraId: string;
     cameraName: string;
+    showNameBar?: boolean;
     expanded?: boolean;
     tabVisible?: boolean;
     wsPath?: string;
@@ -772,29 +774,33 @@ onDestroy(() => {
     title={dotTitle}
   ></span>
 
-  <!-- Camera name + status bar (bottom) -->
-  <div
-    class="absolute bottom-0 left-0 right-0 bg-gradient-to-t from-black/70 to-transparent px-3 py-2 z-10"
-  >
-    <div class="flex items-center gap-2">
-      <span class="text-white text-sm font-medium truncate">{cameraName || cameraId}</span>
-      <span class="text-white/50 text-xs">WebCodecs</span>
-      {#if audioAvailable}
-        <button
-          onclick={toggleAudio}
-          class="ml-auto p-1 rounded text-white/70 hover:text-white hover:bg-white/10 transition-colors"
-          title={audioMuted ? 'Unmute' : 'Mute'}
-          aria-label={audioMuted ? 'Unmute audio' : 'Mute audio'}
-        >
-          {#if audioMuted}
-            <VolumeX size={16} />
-          {:else}
-            <Volume2 size={16} />
-          {/if}
-        </button>
-      {/if}
+  {#if showNameBar || audioAvailable}
+    <!-- Camera name and audio controls -->
+    <div
+      class="absolute z-10 {showNameBar ? 'bottom-0 left-0 right-0 bg-gradient-to-t from-black/70 to-transparent px-3 py-2' : 'bottom-10 right-2 bg-black/50 rounded'}"
+    >
+      <div class="flex items-center gap-2">
+        {#if showNameBar}
+          <span class="text-white text-sm font-medium truncate">{cameraName || cameraId}</span>
+          <span class="text-white/50 text-xs">WebCodecs</span>
+        {/if}
+        {#if audioAvailable}
+          <button
+            onclick={toggleAudio}
+            class="ml-auto p-1 rounded text-white/70 hover:text-white hover:bg-white/10 transition-colors"
+            title={audioMuted ? 'Unmute' : 'Mute'}
+            aria-label={audioMuted ? 'Unmute audio' : 'Mute audio'}
+          >
+            {#if audioMuted}
+              <VolumeX size={16} />
+            {:else}
+              <Volume2 size={16} />
+            {/if}
+          </button>
+        {/if}
+      </div>
     </div>
-  </div>
+  {/if}
 
   <!-- Expand/Shrink button (top-right) -->
   {#if expanded}

@@ -1411,6 +1411,7 @@
                 <VideoPlayer
                   cameraId={stream.stream_id}
                   cameraName={title}
+                  showNameBar={false}
                   streamUrl={mediaURL}
                   cameraProtocol="stream"
                   protocol={defaultProtocol}
@@ -1421,14 +1422,16 @@
                 <WebRTCPlayer
                   cameraId={stream.stream_id}
                   cameraName={title}
+                  showNameBar={false}
                   whepUrl={mediaURL}
-                                    expanded={expandedCameraId === stream.stream_id}
+                  expanded={expandedCameraId === stream.stream_id}
                   {tabVisible}
                 />
               {:else if mode === 'flv' || mode === 'ws-flv'}
                 <FlvPlayer
                   cameraId={stream.stream_id}
                   cameraName={title}
+                  showNameBar={false}
                   streamUrl={mediaURL}
                   protocol={mode === 'ws-flv' ? 'ws-flv' : 'flv'}
                   expanded={expandedCameraId === stream.stream_id}
@@ -1440,6 +1443,7 @@
                   <WasmPlayer
                     cameraId={stream.stream_id}
                     cameraName={title}
+                    showNameBar={false}
                     wsPath={mediaURL}
                     expanded={expandedCameraId === stream.stream_id}
                     {tabVisible}
