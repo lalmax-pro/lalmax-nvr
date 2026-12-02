@@ -1634,7 +1634,7 @@
                         {@const playRequested = channel.play_requested === true}
                         {@const canStopPlay = isChannelPlaying || playRequested}
                         {@const mediaPlaying = device.is_online && isChannelPlaying && channel.media_active === true}
-                        {@const cleanupLabel = gb28181CleanupLabel(channel.stop_state)}
+                        {@const cleanupLabel = gb28181CleanupLabel(channel.stop_state, !device.is_online && channel.media_stopped === true)}
                         {@const isChannelPaused = channelCamera && (channelCamera.recording_paused || pausedCameras.has(channelCamera.id))}
                         
                         <div class="bg-white dark:bg-gray-800 rounded-lg border th-border overflow-hidden">
