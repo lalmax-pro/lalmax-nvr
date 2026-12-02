@@ -78,6 +78,11 @@ func (session *SubSession) WriteRtpPacket(packet rtprtcp.RtpPacket) {
 	session.baseOutSession.WriteRtpPacket(packet)
 }
 
+// Disconnect closes the command connection; the command loop owns final cleanup.
+func (session *SubSession) Disconnect() {
+	_ = session.cmdSession.Dispose()
+}
+
 func (session *SubSession) Dispose() error {
 	Log.Infof("[%s] lifecycle dispose rtsp SubSession. session=%p", session.UniqueKey(), session)
 	e1 := session.baseOutSession.Dispose()

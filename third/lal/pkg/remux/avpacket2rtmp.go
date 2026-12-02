@@ -152,6 +152,10 @@ func (r *AvPacket2RtmpRemuxer) FeedAvPacket(pkt base.AvPacket) {
 	case base.AvPacketPtAvc:
 		fallthrough
 	case base.AvPacketPtHevc:
+		if r.videoType != pkt.PayloadType {
+			r.clearVideoSeqHeader()
+			r.videoType = pkt.PayloadType
+		}
 		var nals [][]byte
 		var err error
 		if r.option.VideoFormat == base.AvPacketStreamVideoFormatAvcc {

@@ -276,6 +276,7 @@ func TestAppStartAndGracefulShutdown(t *testing.T) {
 	// directory, so keep them out of the repository.
 	t.Chdir(t.TempDir())
 	cfg, cfgPath := testConfig(t)
+	isolateEmbeddedMedia(t, cfg)
 	addr := freeTCPAddr(t)
 	cfg.Server.Listen = addr
 	// The FTP listener's dependency races on start/stop; it is unrelated to the

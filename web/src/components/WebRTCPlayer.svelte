@@ -441,7 +441,12 @@ let destroyed = false;
           videoEl.srcObject = current;
         }
         videoEl.play().catch(() => {});
-        if (event.track.kind === 'video') watchFirstVideoFrame(peerConnection, epoch);
+        if (event.track.kind === 'video') {
+          watchFirstVideoFrame(peerConnection, epoch);
+          event.track.addEventListener('ended', () => {
+            if (isCurrent(peerConnection)) scheduleReconnect();
+          }, { once: true });
+        }
       };
 
       // Handle connection state changes
@@ -476,6 +481,7 @@ let destroyed = false;
             scheduleReconnect();
             break;
           case 'closed':
+            scheduleReconnect();
             break;
         }
       };
