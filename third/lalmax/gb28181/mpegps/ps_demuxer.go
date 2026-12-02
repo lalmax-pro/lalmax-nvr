@@ -24,6 +24,13 @@ func newPsStream(sid uint8, cid PsStreamType) *psStream {
 	}
 }
 func (p *psStream) setCid(cid PsStreamType) {
+	if p.cid == cid {
+		return
+	}
+	if p.cid == PsStreamH264 || p.cid == PsStreamH265 {
+		p.clearBuf()
+		p.pts, p.dts = 0, 0
+	}
 	p.cid = cid
 }
 
@@ -283,6 +290,17 @@ func (psDemuxer *PsDemuxer) demuxH26x(stream *psStream, pes *PesPacket) error {
 // Emit the buffered PTS group without changing the per-NAL output used by
 // the remuxer. Only the optional callback receives the RTP boundary hint.
 func (psDemuxer *PsDemuxer) emitVideoNALs(stream *psStream) {
+	// Some PS senders switch elementary video without writing another PSM.
+	// Decide on the assembled PTS group before parsing any NAL with the old
+	// codec. A complete parameter-set + random-access group is required;
+	// slices, AUD, or a single apparent parameter set are not enough.
+	if codec, first := videoRandomAccessCodec(stream.streamBuf); codec != PsStreamUnknow && codec != stream.cid {
+		nazalog.Infof("GB28181 PS video codec changed in-band: stream_id=%#x from=%#x to=%#x", stream.sid, stream.cid, codec)
+		stream.cid = codec
+		// If the source reused the previous PTS, don't relabel any old
+		// NALs that preceded the new parameter sets in this group.
+		stream.streamBuf = stream.streamBuf[first:]
+	}
 	lastRTPNalu := -1
 	if psDemuxer.OnVideoNalu != nil {
 		lastRTPNalu = lastVideoRTPNalu(stream.streamBuf, stream.cid)
@@ -305,6 +323,74 @@ func (psDemuxer *PsDemuxer) emitVideoNALs(stream *psStream) {
 		}
 		start = end
 		sc = sc2
+	}
+}
+
+func videoRandomAccessCodec(buf []byte) (PsStreamType, int) {
+	const (
+		avcSPS = 1 << iota
+		avcPPS
+		avcIDR
+		hevcVPS
+		hevcSPS
+		hevcPPS
+		hevcIRAP
+	)
+	const avcSets = avcSPS | avcPPS
+	const hevcSets = hevcVPS | hevcSPS | hevcPPS
+	flags := 0
+	avcStart, hevcStart := -1, -1
+	start, sc := FindStartCode(buf, 0)
+	for start >= 0 {
+		header := start + int(sc)
+		next, nextSC := FindStartCode(buf, header)
+		end := next
+		if end < 0 {
+			end = len(buf)
+		}
+		nalu := buf[header:end]
+		if len(nalu) >= 2 && nalu[0]&0x80 == 0 {
+			if nalu[0]&0x60 != 0 {
+				switch avc.ParseNaluType(nalu[0]) {
+				case avc.NaluTypeSps, avc.NaluTypePps:
+					if avcStart < 0 {
+						avcStart = start
+					}
+					if avc.ParseNaluType(nalu[0]) == avc.NaluTypeSps {
+						flags |= avcSPS
+					} else {
+						flags |= avcPPS
+					}
+				case avc.NaluTypeIdrSlice:
+					if flags&avcSets == avcSets {
+						flags |= avcIDR
+					}
+				}
+			}
+			// Only base-layer HEVC with a valid temporal_id_plus1 qualifies.
+			if len(nalu) >= 3 && nalu[0]&1 == 0 && nalu[1]&0xf8 == 0 && nalu[1]&7 != 0 {
+				switch kind := hevc.ParseNaluType(nalu[0]); kind {
+				case hevc.NaluTypeVps, hevc.NaluTypeSps, hevc.NaluTypePps:
+					if hevcStart < 0 {
+						hevcStart = start
+					}
+					flags |= hevcVPS << (kind - hevc.NaluTypeVps)
+				default:
+					if kind >= 16 && kind <= 21 && flags&hevcSets == hevcSets {
+						flags |= hevcIRAP
+					}
+				}
+			}
+		}
+		start, sc = next, nextSC
+	}
+	switch flags & (avcIDR | hevcIRAP) {
+	case avcIDR:
+		return PsStreamH264, avcStart
+	case hevcIRAP:
+		return PsStreamH265, hevcStart
+	default:
+		return PsStreamUnknow, 0
 	}
 }
 
