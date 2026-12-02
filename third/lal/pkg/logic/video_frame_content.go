@@ -27,3 +27,17 @@ func isEncodedVideoFrame(msg base.RtmpMsg) bool {
 	// Older non-AVC/HEVC codecs have no AVC packet-type framing.
 	return len(p) > 1
 }
+
+func (group *Group) recordVideoFrame(dts uint32, unixSec int64) {
+	if group.rtspPubSession != nil || (group.pullProxy != nil && group.pullProxy.rtspSession != nil) {
+		// An RTSP access unit can arrive as several remuxed video messages
+		// with the same timestamp. Count it once, but note every arrival.
+		if group.hasRTSPVideoDTS && group.lastRTSPVideoDTS == dts {
+			group.inVideoFpsRecords.NoteVideoFrame(unixSec)
+			return
+		}
+		group.lastRTSPVideoDTS = dts
+		group.hasRTSPVideoDTS = true
+	}
+	group.inVideoFpsRecords.Add(unixSec, 1)
+}

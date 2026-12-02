@@ -16,6 +16,7 @@
   } from '$lib/api';  import type { NvrEvent } from '$lib/api';
   import type { Camera, ProtocolInfo, StreamInfo } from '$lib/api';
   import { isGB28181PlayProvisioning } from '$lib/api/gb28181';
+  import { getStreamStatus } from '$lib/api/streams';
   import { t } from '$lib/i18n';
   import { loadGBChannelNames, gbDisplayName, cameraDisplayName, type ChannelNames } from '$lib/gb-channel-names';
   import { showToast } from '$lib/toast';
@@ -547,13 +548,14 @@
         // Keep each existing row and its playback URLs stable. Replacing every
         // object here invalidates the dashboard's derived wall sources on
         // every poll and can make player components reconnect unnecessarily.
+        const nextStatus = getStreamStatus(nextActive && !incoming.active ? current : incoming);
         if (current.active !== nextActive) current.active = nextActive;
+        if (current.status !== nextStatus) current.status = nextStatus;
         return current;
       });
 
       // Only replace the collection when streams were actually added/removed.
-      // For a normal status poll, changing `active` above is the only reactive
-      // update, so live players with an unchanged status remain untouched.
+      // Update status in place so unchanged players remain mounted.
       if (listChanged) allStreams = nextStreams;
     } catch (e) {
       console.warn('Failed to refresh stream status for the dashboard:', e);
@@ -572,10 +574,8 @@
 
   function wallSourceStatus(source: WallSource): { label: string; badgeClass: string } {
     const stream = source.stream || (source.camera ? streamForCamera(source.camera) : undefined);
-    if (!stream) return { label: t('health.status.unknown'), badgeClass: 'badge-neutral' };
-    return stream.active
-      ? { label: t('dashboard.healthOnline'), badgeClass: 'badge-success' }
-      : { label: t('dashboard.streamOffline'), badgeClass: 'badge-warning' };
+    const { text, class: badgeClass } = getStreamStatusBadge(stream);
+    return { label: text, badgeClass };
   }
 
   interface CameraProtocolDetail {
@@ -659,8 +659,11 @@
 
   function getStreamStatusBadge(stream: StreamInfo | undefined): { class: string; icon: any; text: string } {
     if (!stream) return { class: 'badge-neutral', icon: CirclePause, text: t('health.status.unknown') };
-    if (stream.active) return { class: 'badge-success', icon: CircleCheck, text: t('dashboard.healthOnline') };
-    return { class: 'badge-warning', icon: WifiOff, text: t('dashboard.streamOffline') };
+    const status = getStreamStatus(stream);
+    const text = t(`streams.status.${status}`);
+    if (status === 'online') return { class: 'badge-success', icon: CircleCheck, text };
+    if (status === 'offline') return { class: 'badge-error', icon: WifiOff, text };
+    return { class: 'badge-neutral', icon: CirclePause, text };
   }
 
   function isHlsSupported(camera: Camera): boolean {
@@ -955,6 +958,20 @@
   });
 </script>
 
+{#snippet inactiveStream(stream: StreamInfo)}
+  <div class="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-black/85 px-4 text-center">
+    {#if getStreamStatus(stream) === 'waiting'}
+      <CirclePause size={26} class="text-white/60" />
+      <p class="text-sm font-medium text-white">{t('streams.streamInactive')}</p>
+      <p class="text-xs text-white/60">{t('streams.streamInactiveHint')}</p>
+    {:else}
+      <WifiOff size={26} class="text-amber-400" />
+      <p class="text-sm font-medium text-white">{t('streams.streamOffline')}</p>
+      <p class="text-xs text-white/60">{t('dashboard.streamOfflineAutoRestore')}</p>
+    {/if}
+  </div>
+{/snippet}
+
 <div class="min-h-screen th-bg-primary">
   <main class="mx-auto px-3 sm:px-4 lg:px-6 py-4 sm:py-6" style="max-width: 100%;">
 
@@ -1159,11 +1176,7 @@
               ondblclick={() => handleCellDblClick(camera)}
             >
             {#if cameraStream && !cameraStream.active}
-              <div class="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-black/85 px-4 text-center">
-                <WifiOff size={26} class="text-amber-400" />
-                <p class="text-sm font-medium text-white">{t('dashboard.streamOfflineWaiting')}</p>
-                <p class="text-xs text-white/60">{t('dashboard.streamOfflineAutoRestore')}</p>
-              </div>
+              {@render inactiveStream(cameraStream)}
             {:else if mode === 'snapshot'}
               <!-- Snapshot thumbnail mode (HTTP_JPEG cameras) -->
               {#if snapshotLoading[camera.id] && !snapshotUrls[camera.id]}
@@ -1388,6 +1401,7 @@
             {@const mode = videoMode()}
             {@const title = streamTitle(stream)}
             {@const mediaURL = streamPageURL(stream, mode)}
+            {@const status = getStreamStatusBadge(stream)}
             <!-- svelte-ignore a11y_click_events_have_key_events -->
             <!-- svelte-ignore a11y_no_static_element_interactions -->
             <div
@@ -1402,11 +1416,7 @@
               ondblclick={() => { if (expandedCameraId === stream.stream_id) shrinkToGrid(); }}
             >
               {#if !stream.active}
-                <div class="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-black/85 px-4 text-center">
-                  <WifiOff size={26} class="text-amber-400" />
-                  <p class="text-sm font-medium text-white">{t('dashboard.streamOfflineWaiting')}</p>
-                  <p class="text-xs text-white/60">{t('dashboard.streamOfflineAutoRestore')}</p>
-                </div>
+                {@render inactiveStream(stream)}
               {:else if mode === 'hls'}
                 <VideoPlayer
                   cameraId={stream.stream_id}
@@ -1475,8 +1485,8 @@
               {/if}
               <div class="absolute bottom-0 left-0 right-0 bg-gradient-to-t from-black/70 to-transparent px-3 py-2 pointer-events-none">
                 <div class="flex items-center gap-2">
-                  <span class="badge {stream.active ? 'badge-success' : 'badge-neutral'} text-[10px] px-1.5 py-0.5">
-                    {stream.active ? t('dashboard.live') : t('dashboard.healthOffline')}
+                  <span class="badge {status.class} text-[10px] px-1.5 py-0.5">
+                    {status.text}
                   </span>
                   <span class="text-white text-sm font-medium truncate">{title}</span>
                 </div>

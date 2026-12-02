@@ -2,7 +2,7 @@
   import { onMount, onDestroy } from 'svelte';
   import { getHomeAssistantSettings, saveHomeAssistantSettings } from '$lib/api/home-assistant';
   import type { HomeAssistantSettings } from '$lib/api/home-assistant';
-  import { listStreams } from '$lib/api/streams';
+  import { getStreamStatus, listStreams } from '$lib/api/streams';
   import { listTranscodeJobs } from '$lib/api/transcoding';
   import type { TranscodeJob } from '$lib/api/transcoding';
   import type { StreamInfo } from '$lib/api/streams';
@@ -40,10 +40,11 @@
   let original = $state('');
   const controller = new AbortController();
   let selected = $derived(new Set(settings?.streams.map(s => s.stream_id) ?? []));
+  type StreamRow = StreamInfo & { missingFromCatalog?: boolean };
   let rows = $derived.by(() => {
-    const byID = new Map(streams.map(s => [s.stream_id, s]));
+    const byID = new Map<string, StreamRow>(streams.map(s => [s.stream_id, s]));
     for (const p of settings?.streams ?? []) {
-      if (!byID.has(p.stream_id)) byID.set(p.stream_id, { stream_id: p.stream_id, name: p.name, active: false } as StreamInfo);
+      if (!byID.has(p.stream_id)) byID.set(p.stream_id, { stream_id: p.stream_id, name: p.name, active: false, missingFromCatalog: true } as StreamRow);
     }
     const search = query.toLowerCase();
     return [...byID.values()].filter(s => `${s.stream_id} ${s.name || s.camera_name || ''}`.toLowerCase().includes(search));
@@ -129,10 +130,11 @@
         <button type="button" class="btn btn-secondary btn-sm" onclick={loadVariants}>{t('ha.loadTranscodeOutputs')}</button>
         <div class="max-h-96 overflow-auto border th-border rounded-lg divide-y th-border">
           {#each rows as stream (stream.stream_id)}
+            {@const status = stream.missingFromCatalog ? undefined : getStreamStatus(stream)}
             <label class="flex items-center gap-3 p-3 text-sm th-text-primary">
               <input type="checkbox" aria-label={stream.name || stream.camera_name || stream.stream_id} checked={selected.has(stream.stream_id)} onchange={(e) => select([stream], e.currentTarget.checked)} />
               <span class="min-w-0 flex-1"><span class="block truncate">{stream.name || stream.camera_name || stream.stream_id}</span><span class="text-xs th-text-tertiary break-all">{stream.stream_id}</span></span>
-              <span class="badge {stream.active ? 'badge-success' : 'badge-neutral'}">{stream.active ? t('streams.active') : t('streams.idle')}</span>
+              <span class="badge" class:badge-success={status === 'online'} class:badge-error={status === 'offline'} class:badge-neutral={status === 'waiting' || !status}>{t(status ? `streams.status.${status}` : 'streams.idle')}</span>
               <span class="th-text-tertiary">{stream.video_codec || ''}</span>
             </label>
             {#if selected.has(stream.stream_id) && variantsLoaded}

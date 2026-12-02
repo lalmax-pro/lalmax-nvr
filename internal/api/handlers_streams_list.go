@@ -55,6 +55,14 @@ type streamListResponse struct {
 	Offset  int             `json:"offset"`
 }
 
+type streamStatus string
+
+const (
+	streamOnline  streamStatus = "online"
+	streamOffline streamStatus = "offline"
+	streamWaiting streamStatus = "waiting"
+)
+
 type streamSummary struct {
 	Engine         string                `json:"engine"`
 	StreamID       string                `json:"stream_id"`
@@ -66,6 +74,7 @@ type streamSummary struct {
 	CameraName     string                `json:"camera_name,omitempty"`
 	SourceType     string                `json:"source_type"`
 	Active         bool                  `json:"active"`
+	Status         streamStatus          `json:"status"`
 	GB28181Playing bool                  `json:"gb28181_playing,omitempty"`
 	Publisher      *cameraSessionStatus  `json:"publisher,omitempty"`
 	Subscribers    []cameraSessionStatus `json:"subscribers,omitempty"`
@@ -122,8 +131,8 @@ func (h *Handler) handleListStreams(w http.ResponseWriter, r *http.Request) {
 
 	items := h.buildMergedStreamList(r.Context(), streams, cameraRows, bindingByStreamID, cameraByID, h.ownStreamByCamera(r.Context()))
 
-	search, managedFilter, limit, offset := parseStreamListParams(r)
-	filtered := filterStreamSummaries(items, search, managedFilter)
+	search, managedFilter, activeFilter, statusFilter, limit, offset := parseStreamListParams(r)
+	filtered := filterStreamSummaries(items, search, managedFilter, activeFilter, statusFilter)
 	page, total := paginateStreamSummaries(filtered, limit, offset)
 
 	writeJSON(w, http.StatusOK, streamListResponse{
@@ -134,11 +143,18 @@ func (h *Handler) handleListStreams(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func parseStreamListParams(r *http.Request) (search string, managedFilter *bool, limit, offset int) {
+func parseStreamListParams(r *http.Request) (search string, managedFilter, activeFilter *bool, statusFilter streamStatus, limit, offset int) {
 	search = strings.TrimSpace(r.URL.Query().Get("q"))
 	if v := strings.TrimSpace(r.URL.Query().Get("managed")); v != "" {
 		managed := v == "true" || v == "1"
 		managedFilter = &managed
+	}
+	if active, err := strconv.ParseBool(strings.TrimSpace(r.URL.Query().Get("active"))); err == nil {
+		activeFilter = &active
+	}
+	switch status := streamStatus(strings.TrimSpace(r.URL.Query().Get("status"))); status {
+	case streamOnline, streamOffline, streamWaiting:
+		statusFilter = status
 	}
 
 	limit = streamListDefaultLimit
@@ -156,7 +172,7 @@ func parseStreamListParams(r *http.Request) (search string, managedFilter *bool,
 			offset = n
 		}
 	}
-	return search, managedFilter, limit, offset
+	return search, managedFilter, activeFilter, statusFilter, limit, offset
 }
 
 func streamDisplayName(item streamSummary) string {
@@ -277,7 +293,6 @@ func (h *Handler) streamSummaryFromMediaInfo(
 		item.CameraName = cameraName
 	}
 	h.attachStreamURLs(ctx, &item)
-	h.applyGB28181PlayingState(&item)
 	return item
 }
 
@@ -292,6 +307,43 @@ func (h *Handler) applyGB28181PlayingState(item *streamSummary) {
 	item.Active = true
 	if item.SourceType == "camera" {
 		item.SourceType = "gb28181"
+	}
+}
+
+// resolveStreamStatus distinguishes a live media group from signaling alone.
+// Return true if prior session history is still needed to classify the stream.
+func (h *Handler) resolveStreamStatus(item *streamSummary) bool {
+	mediaActive := item.Active
+	h.applyGB28181PlayingState(item)
+	switch {
+	case item.GB28181Playing && (!mediaActive || item.Publisher == nil || !hasGB28181Video(item.InFPS, item.LastFrameTime)):
+		item.Status = streamWaiting
+	case mediaActive:
+		item.Status = streamOnline
+	case item.Status == streamOffline:
+		// A recent history snapshot already proves this stream was seen.
+	default:
+		item.Status = streamWaiting
+		return true
+	}
+	return false
+}
+
+func (h *Handler) streamsWithHistory(ctx context.Context, streamIDs []string) map[string]bool {
+	if h.db == nil || len(streamIDs) == 0 {
+		return nil
+	}
+	observed, err := h.db.FindStreamsWithHistory(ctx, streamIDs)
+	if err != nil {
+		logger.Warn("check prior stream sessions failed", "err", err)
+		return nil
+	}
+	return observed
+}
+
+func (h *Handler) resolveOneStreamStatus(ctx context.Context, item *streamSummary) {
+	if h.resolveStreamStatus(item) && h.streamsWithHistory(ctx, []string{item.StreamID})[item.StreamID] {
+		item.Status = streamOffline
 	}
 }
 
@@ -362,16 +414,14 @@ func (h *Handler) buildMergedStreamList(
 			if appName == "" {
 				appName = "live"
 			}
-			lastSeen := snap.StartedAt
-			if snap.EndedAt != nil {
-				lastSeen = *snap.EndedAt
-			}
+			lastSeen := streamLastActivity(snap.StartedAt, snap.EndedAt)
 			byID[snap.StreamID] = streamSummary{
 				Engine:        "lalmax",
 				StreamID:      snap.StreamID,
 				AppName:       appName,
 				SourceType:    inferStreamSourceTypeForID(snap.StreamID, snap.Protocol),
 				Active:        false,
+				Status:        streamOffline,
 				LastFrameTime: timePointer(lastSeen),
 			}
 			item := byID[snap.StreamID]
@@ -395,15 +445,32 @@ func (h *Handler) buildMergedStreamList(
 	}
 
 	items := make([]streamSummary, 0, len(byID))
+	var unresolvedIDs []string
 	for _, item := range byID {
+		if h.resolveStreamStatus(&item) {
+			unresolvedIDs = append(unresolvedIDs, item.StreamID)
+		}
 		items = append(items, item)
+	}
+	observed := h.streamsWithHistory(ctx, unresolvedIDs)
+	for i := range items {
+		if observed[items[i].StreamID] {
+			items[i].Status = streamOffline
+		}
 	}
 	sortStreamSummaries(items)
 	return items
 }
 
-func filterStreamSummaries(items []streamSummary, search string, managedFilter *bool) []streamSummary {
-	if search == "" && managedFilter == nil {
+func streamLastActivity(started time.Time, ended *time.Time) time.Time {
+	if ended != nil && ended.After(started) {
+		return *ended
+	}
+	return started
+}
+
+func filterStreamSummaries(items []streamSummary, search string, managedFilter, activeFilter *bool, statusFilter streamStatus) []streamSummary {
+	if search == "" && managedFilter == nil && activeFilter == nil && statusFilter == "" {
 		return items
 	}
 
@@ -411,6 +478,12 @@ func filterStreamSummaries(items []streamSummary, search string, managedFilter *
 	filtered := make([]streamSummary, 0, len(items))
 	for _, item := range items {
 		if managedFilter != nil && item.Managed != *managedFilter {
+			continue
+		}
+		if activeFilter != nil && item.Active != *activeFilter {
+			continue
+		}
+		if statusFilter != "" && item.Status != statusFilter {
 			continue
 		}
 		if q != "" && !streamSummaryMatchesSearch(item, q) {
@@ -833,6 +906,7 @@ func (h *Handler) summaryFromCreated(ctx context.Context, created storage.Create
 		AppName:    appName,
 		SourceType: "push",
 		Active:     false,
+		Status:     streamWaiting,
 	}
 	if created.InputMode == storage.CreatedStreamLocalVideo {
 		item.SourceType = "local_video"
@@ -937,10 +1011,14 @@ func (h *Handler) streamSummaryForID(ctx context.Context, streamID string) (stre
 		} else {
 			applyCreatedStream(&item, map[string]storage.CreatedStream{streamID: derefCreated(created)})
 		}
+		h.resolveOneStreamStatus(ctx, &item)
 		return item, true, nil
 	}
 
 	item, ok := h.buildIdleStreamSummary(ctx, streamID)
+	if ok {
+		h.resolveOneStreamStatus(ctx, &item)
+	}
 	return item, ok, nil
 }
 
@@ -1065,7 +1143,6 @@ func (h *Handler) buildIdleStreamSummary(ctx context.Context, streamID string) (
 				Active:         false,
 			}
 			h.attachStreamURLs(ctx, &item)
-			h.applyGB28181PlayingState(&item)
 			return item, true
 		}
 	}
@@ -1091,16 +1168,13 @@ func (h *Handler) buildIdleStreamSummary(ctx context.Context, streamID string) (
 		return streamSummary{}, false
 	}
 	latest := histories[0]
-	if time.Since(latest.StartedAt) > streamIdleHistoryMaxAge {
-		return streamSummary{}, false
+	lastSeen := streamLastActivity(latest.StartedAt, latest.EndedAt)
+	if time.Since(lastSeen) > streamIdleHistoryMaxAge {
+		return h.buildGB28181IdleStreamSummary(ctx, streamID)
 	}
 	appName := latest.AppName
 	if appName == "" {
 		appName = "live"
-	}
-	lastSeen := latest.StartedAt
-	if latest.EndedAt != nil {
-		lastSeen = *latest.EndedAt
 	}
 	item := streamSummary{
 		Engine:        "lalmax",
@@ -1108,10 +1182,10 @@ func (h *Handler) buildIdleStreamSummary(ctx context.Context, streamID string) (
 		AppName:       appName,
 		SourceType:    inferStreamSourceTypeForID(latest.StreamID, latest.Protocol),
 		Active:        false,
+		Status:        streamOffline,
 		LastFrameTime: timePointer(lastSeen),
 	}
 	h.attachStreamURLs(ctx, &item)
-	h.applyGB28181PlayingState(&item)
 	return item, true
 }
 
@@ -1133,7 +1207,6 @@ func (h *Handler) buildGB28181IdleStreamSummary(ctx context.Context, streamID st
 		item.CameraID = cam.ID
 		item.CameraName = cam.Name
 	}
-	h.applyGB28181PlayingState(&item)
 	return item, true
 }
 

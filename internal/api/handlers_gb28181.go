@@ -198,11 +198,18 @@ func (h *Handler) handleGB28181Play(w http.ResponseWriter, r *http.Request) {
 }
 
 func gbMediaReady(info *media.StreamInfo) bool {
-	if info == nil || !info.Active || info.Publisher == nil {
+	return info != nil && info.Active && info.Publisher != nil && hasGB28181Video(info.InFPS, timePointer(info.LastFrameTime))
+}
+
+func hasGB28181Video(fps float64, lastFrame *time.Time) bool {
+	if fps > 0 {
+		return true
+	}
+	if lastFrame == nil {
 		return false
 	}
-	age := time.Since(info.LastFrameTime)
-	return info.InFPS > 0 || (!info.LastFrameTime.IsZero() && age >= 0 && age <= 15*time.Second)
+	age := time.Since(*lastFrame)
+	return age >= 0 && age <= 15*time.Second
 }
 
 func (h *Handler) resolveGB28181PlayStream(ctx context.Context, channelCameraID, requestedStreamID string) (string, error) {

@@ -411,7 +411,7 @@ export type {
   StabilityDataResponse,
 } from './health';
 
-export { getCameraFlow, getFlowStreams } from './flow';
+export { getCameraFlow, getStreamFlow, getFlowStreams } from './flow';
 export type { CameraFlow } from './flow';
 
 // AI Detection — localStorage-backed settings + backend API (Webhook mode only)

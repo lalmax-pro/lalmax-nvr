@@ -425,6 +425,7 @@ func (group *Group) delIn() {
 	// A replacement publisher must not inherit stale frame evidence from
 	// the previous session. delIn is invoked while group.mutex is held.
 	group.inVideoFpsRecords.Clear()
+	group.hasRTSPVideoDTS = false
 	group.stat.LastVideoFrameUnixSec = 0
     group.flvAudioAnnounced = false
     group.flvVideoAnnounced = false

@@ -6,7 +6,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/lalmax-pro/lalmax-nvr/internal/media"
 	"github.com/lalmax-pro/lalmax-nvr/internal/model"
 )
 
@@ -28,12 +27,6 @@ type streamRing struct {
 	head     int   // next write position
 	count    int   // number of valid entries (≤ cap)
 	lastSeen int64 // Unix seconds of most recent sample (for TTL eviction)
-}
-
-// prevBytes tracks the previous ReadBytesSum for bitrate calculation.
-type prevBytes struct {
-	read  uint64
-	write uint64
 }
 
 func (r *streamRing) append(s model.StreamMetricSample) {
@@ -65,13 +58,11 @@ func (r *streamRing) since(cutoff int64) []model.StreamMetricSample {
 type streamMetricsHistory struct {
 	mu      sync.RWMutex
 	streams map[string]*streamRing
-	prevMap map[string]*prevBytes // track previous bytes for bitrate calculation
 }
 
 func newStreamMetricsHistory() *streamMetricsHistory {
 	return &streamMetricsHistory{
 		streams: make(map[string]*streamRing),
-		prevMap: make(map[string]*prevBytes),
 	}
 }
 
@@ -140,8 +131,12 @@ func (h *Handler) sampleStreamMetrics(ctx context.Context) {
 	}
 
 	now := time.Now().Unix()
-	h.sampleTrafficHistory(streams, now)
+	trafficRows := h.sampleTrafficHistory(streams, now)
 	for _, s := range streams {
+		traffic, visible := trafficRows[s.StreamID]
+		if !visible {
+			continue
+		}
 		isActive := s.Active
 		if !isActive && h.gb28181Svr != nil {
 			isActive = h.gb28181Svr.IsStreamPlaying(s.StreamID)
@@ -150,51 +145,21 @@ func (h *Handler) sampleStreamMetrics(ctx context.Context) {
 			continue
 		}
 		bitrate := 0
-		totalReadBytes := uint64(0)
-		if s.Publisher != nil {
-			bitrate = s.Publisher.BitrateKbits
-			totalReadBytes = s.Publisher.ReadBytesSum
-			if bitrate == 0 {
-				bitrate = s.Publisher.ReadBitrateKbits
-			}
+		inKbps := traffic.InKbps
+		if traffic.Publishers == 0 {
+			inKbps = nil
 		}
-		// Fall back to max subscriber bitrate.
-		externalSubs := 0
-		for _, sub := range s.Subscribers {
-			if media.IsInternalRecorderSession(sub.Protocol, sub.SessionID) {
-				continue
-			}
-			externalSubs++
-			if bitrate == 0 {
-				br := sub.ReadBitrateKbits
-				if br == 0 {
-					br = sub.WriteBitrateKbits
-				}
-				if br > bitrate {
-					bitrate = br
-				}
-				if sub.ReadBytesSum > totalReadBytes {
-					totalReadBytes = sub.ReadBytesSum
-				}
-			}
-		}
-		// If lal reports 0 bitrate but we have bytes, calculate from delta.
-		if bitrate == 0 && totalReadBytes > 0 {
-			h.streamMetrics.mu.Lock()
-			prev, ok := h.streamMetrics.prevMap[s.StreamID]
-			if ok && totalReadBytes > prev.read {
-				deltaBytes := totalReadBytes - prev.read
-				// streamMetricInterval is 5s → bitrate in kbps
-				bitrate = int(deltaBytes * 8 / 1024 / uint64(streamMetricInterval/time.Second))
-			}
-			h.streamMetrics.prevMap[s.StreamID] = &prevBytes{read: totalReadBytes}
-			h.streamMetrics.mu.Unlock()
+		if inKbps != nil {
+			bitrate = int(*inKbps)
 		}
 		h.streamMetrics.record(s.StreamID, model.StreamMetricSample{
 			Timestamp:    now,
 			InFPS:        s.InFPS,
 			BitrateKbits: bitrate,
-			Subscribers:  externalSubs,
+			InKbps:       inKbps,
+			OutKbps:      traffic.OutKbps,
+			Subscribers:  traffic.Subscribers,
+			UnknownOut:   traffic.UnknownOut,
 		})
 	}
 

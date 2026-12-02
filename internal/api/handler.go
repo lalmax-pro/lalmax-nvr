@@ -297,6 +297,7 @@ func NewHandler(db storage.APIRepository, store *storage.Manager, authMW func(ht
 		cloudProxy:       cloudProxy,
 		sysMetrics:       newSysMetricsHistory(),
 		streamMetrics:    newStreamMetricsHistory(),
+		trafficHistory:   &trafficHistory{},
 		apiObserver:      observability.NewHTTPObserver(observability.NewAggregator()),
 		onvifDiscover:    onvif.Discover,
 		onvifProbeDevice: onvif.ProbeDevice,
@@ -583,6 +584,7 @@ func (h *Handler) Routes() http.Handler {
 		r.With(middleware.RequireOperatePermission()).Delete("/api/recording-plans/{id}", h.handleDeleteRecordingPlan)
 		r.Get("/api/streams", h.handleListStreams)
 		r.Get("/api/metrics/traffic/history", h.handleTrafficHistory)
+		r.Get("/api/metrics/traffic/current", h.handleTrafficCurrent)
 		r.With(middleware.RequireOperatePermission()).Get("/api/transcoding/capabilities", h.handleTranscodeCapabilities)
 		r.With(middleware.RequireOperatePermission()).Post("/api/transcoding/capabilities/probe", h.handleTranscodeProbe)
 		r.With(middleware.RequireOperatePermission()).Get("/api/transcoding/profiles", h.handleTranscodeProfiles)
@@ -625,6 +627,7 @@ func (h *Handler) Routes() http.Handler {
 		r.With(middleware.RequireOperatePermission()).Post("/api/streams", h.handleCreateStream)
 		r.With(middleware.RequireOperatePermission()).Post("/api/streams/local-video", h.handleCreateLocalVideo)
 		r.Get("/api/streams/{stream_id}", h.handleGetStream)
+		r.Get("/api/streams/{stream_id}/flow", h.handleStreamFlow)
 		r.With(middleware.RequireOperatePermission()).Put("/api/streams/{stream_id}", h.handleUpdateStream)
 		r.Get("/api/streams/{stream_id}/stream/ws", h.handleStreamWS)
 		r.Get("/api/streams/{stream_id}/stream.m4s", h.handleFMP4Stream)

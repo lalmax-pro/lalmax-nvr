@@ -11,6 +11,7 @@
     listStreams
   } from '$lib/api';
   import type { RelayTask, RelayTaskStats, StatsHistory, StreamInfo } from '$lib/api';
+  import { getStreamStatus } from '$lib/api/streams';
   import { t } from '$lib/i18n';
   import { listTranscodeJobs } from '$lib/api/transcoding';
   import type { TranscodeJob } from '$lib/api/transcoding';
@@ -84,7 +85,7 @@
 
   function streamOptionLabel(stream: StreamInfo): string {
     const name = stream.name && stream.name !== stream.stream_id ? `${stream.name} · ` : '';
-    const status = t(stream.active ? 'streams.active' : 'streams.idle');
+    const status = t(`streams.status.${getStreamStatus(stream)}`);
     return `${name}${stream.stream_id} · ${sourceTypeLabel(stream.source_type)} · ${status}`;
   }
 
