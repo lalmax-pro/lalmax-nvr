@@ -4,7 +4,7 @@ import { toasts } from '$lib/toast';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import Devices from '../routes/Devices.svelte';
 import {
-  listCameras, listGB28181Devices, playGB28181Stream, startCamera, stopCamera, stopGB28181Stream,
+  deleteGB28181Device, listCameras, listGB28181Devices, playGB28181Stream, startCamera, stopCamera, stopGB28181Stream,
   type Camera, type GB28181Channel,
 } from '$lib/api';
 
@@ -12,6 +12,7 @@ vi.mock('$lib/api', async (importOriginal) => ({
   ...await importOriginal<typeof import('$lib/api')>(),
   listCameras: vi.fn(),
   listGB28181Devices: vi.fn(),
+  deleteGB28181Device: vi.fn().mockResolvedValue(undefined),
   playGB28181Stream: vi.fn(),
   stopGB28181Stream: vi.fn(),
   startCamera: vi.fn().mockResolvedValue(undefined),
@@ -26,6 +27,7 @@ vi.mock('$lib/api', async (importOriginal) => ({
 let playing: boolean;
 let online: boolean;
 let mediaActive: boolean | undefined;
+let mediaStopped: boolean | undefined;
 let playRequested: boolean;
 let stopState: GB28181Channel['stop_state'];
 let cleanupRetryable: boolean;
@@ -35,6 +37,7 @@ beforeEach(() => {
   playing = true;
   online = true;
   mediaActive = undefined;
+  mediaStopped = undefined;
   playRequested = false;
   stopState = undefined;
   cleanupRetryable = false;
@@ -44,7 +47,7 @@ beforeEach(() => {
   vi.mocked(listGB28181Devices).mockImplementation(async () => ({
     devices: [{
       device_id: 'device', is_online: online, address: 'local',
-      channels: [{ channel_id: 'channel', is_playing: playing, media_active: mediaActive ?? playing, play_requested: playRequested, stop_state: stopState, cleanup_pending: cleanupRetryable }],
+      channels: [{ channel_id: 'channel', is_playing: playing, media_active: mediaActive ?? playing, media_stopped: mediaStopped, play_requested: playRequested, stop_state: stopState, cleanup_pending: cleanupRetryable }],
     }],
   }));
   vi.mocked(stopGB28181Stream).mockImplementation(async () => {
@@ -151,6 +154,22 @@ it('shows pending SIP cleanup after Stop and blocks play without changing record
   expect((view.getByTitle('开始推流') as HTMLButtonElement).disabled).toBe(true);
   expect((view.getByTitle('重启推流') as HTMLButtonElement).disabled).toBe(true);
   expect(playGB28181Stream).not.toHaveBeenCalled();
+});
+
+it.each([false, true])('reports offline receiver state separately from pending BYE (stopped=%s)', async (stopped) => {
+  online = false;
+  playing = false;
+  mediaStopped = stopped;
+  stopState = 'stop_pending';
+  cleanupRetryable = true;
+  vi.stubGlobal('confirm', vi.fn(() => true));
+  const view = render(Devices, { initialTab: 'gb28181' });
+  expect(await view.findByText(stopped ? '本地已停流' : '停止中')).toBeTruthy();
+  expect((view.getByTitle('开始推流') as HTMLButtonElement).disabled).toBe(true);
+  if (stopped) {
+    await fireEvent.click(view.getByRole('button', { name: '移除离线设备' }));
+    await waitFor(() => expect(deleteGB28181Device).toHaveBeenCalledWith('device'));
+  }
 });
 
 it('sends an explicit Stop even when the device directory cannot be fetched', async () => {

@@ -676,6 +676,7 @@ func (s *Server) ListDevices() []map[string]interface{} {
 			chInfo["stop_state"] = state.State
 			chInfo["dialog_closed"] = state.DialogClosed
 			chInfo["cleanup_pending"] = state.Retryable
+			chInfo["media_stopped"] = state.MediaStopped
 			if found && state.MediaStopped {
 				chInfo["media_active"] = false
 			}
