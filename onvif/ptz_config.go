@@ -4,6 +4,10 @@ import (
 	"context"
 	"encoding/xml"
 	"fmt"
+	"math"
+	"regexp"
+	"strconv"
+	"strings"
 )
 
 // PTZ Node and Configuration queries.
@@ -42,25 +46,27 @@ type PTZSpeed struct {
 
 // PTZConfigurationOptions represents PTZ configuration options.
 type PTZConfigurationOptions struct {
-	Spaces PTZSpaces `json:"spaces"`
-	PTZTimeout Range `json:"ptz_timeout"`
+	Spaces     PTZSpaces `json:"spaces"`
+	PTZTimeout Range     `json:"ptz_timeout"` // Bounds in seconds.
 }
 
 // PTZSpaces represents PTZ spaces.
 type PTZSpaces struct {
-	AbsolutePanTiltPositionSpace []PTZSpace `json:"absolute_pantilt_space,omitempty"`
-	AbsoluteZoomPositionSpace    []PTZSpace `json:"absolute_zoom_space,omitempty"`
+	AbsolutePanTiltPositionSpace    []PTZSpace `json:"absolute_pantilt_space,omitempty"`
+	AbsoluteZoomPositionSpace       []PTZSpace `json:"absolute_zoom_space,omitempty"`
 	RelativePanTiltTranslationSpace []PTZSpace `json:"relative_pantilt_space,omitempty"`
 	RelativeZoomTranslationSpace    []PTZSpace `json:"relative_zoom_space,omitempty"`
 	ContinuousPanTiltVelocitySpace  []PTZSpace `json:"continuous_pantilt_space,omitempty"`
 	ContinuousZoomVelocitySpace     []PTZSpace `json:"continuous_zoom_space,omitempty"`
+	PanTiltSpeedSpace               []PTZSpace `json:"pantilt_speed_space,omitempty"`
+	ZoomSpeedSpace                  []PTZSpace `json:"zoom_speed_space,omitempty"`
 }
 
 // PTZSpace represents a PTZ space.
 type PTZSpace struct {
-	URI    string     `json:"uri"`
-	XRange Range      `json:"x_range"`
-	YRange Range      `json:"y_range,omitempty"`
+	URI    string `json:"uri"`
+	XRange Range  `json:"x_range"`
+	YRange Range  `json:"y_range,omitempty"`
 }
 
 // GetPTZNodes retrieves PTZ nodes from the device.
@@ -71,7 +77,7 @@ func (s *PTZService) GetPTZNodes(ctx context.Context) ([]PTZNode, error) {
 
 	body := `<GetNodes xmlns="http://www.onvif.org/ver20/ptz/wsdl"/>`
 
-	resp, err := s.client.soap.Send(&SOAPRequest{
+	resp, err := s.client.soap.SendContext(ctx, &SOAPRequest{
 		ServiceURL: s.client.endpoints.PTZ.String(),
 		Body:       body,
 	})
@@ -116,7 +122,7 @@ func (s *PTZService) GetPTZConfigurations(ctx context.Context) ([]PTZConfigurati
 
 	body := `<GetConfigurations xmlns="http://www.onvif.org/ver20/ptz/wsdl"/>`
 
-	resp, err := s.client.soap.Send(&SOAPRequest{
+	resp, err := s.client.soap.SendContext(ctx, &SOAPRequest{
 		ServiceURL: s.client.endpoints.PTZ.String(),
 		Body:       body,
 	})
@@ -167,9 +173,9 @@ func (s *PTZService) GetPTZConfigurationOptions(ctx context.Context, configToken
 
 	body := fmt.Sprintf(`<GetConfigurationOptions xmlns="http://www.onvif.org/ver20/ptz/wsdl">
   <ConfigurationToken>%s</ConfigurationToken>
-</GetConfigurationOptions>`, configToken)
+</GetConfigurationOptions>`, escapeXML(configToken))
 
-	resp, err := s.client.soap.Send(&SOAPRequest{
+	resp, err := s.client.soap.SendContext(ctx, &SOAPRequest{
 		ServiceURL: s.client.endpoints.PTZ.String(),
 		Body:       body,
 	})
@@ -177,87 +183,64 @@ func (s *PTZService) GetPTZConfigurationOptions(ctx context.Context, configToken
 		return nil, fmt.Errorf("onvif: GetPTZConfigurationOptions failed: %w", err)
 	}
 
+	type configurationOptions struct {
+		Spaces     PTZSpaces
+		PTZTimeout struct {
+			Min string
+			Max string
+		}
+	}
 	var result struct {
-		XMLName xml.Name `xml:"GetConfigurationOptionsResponse"`
-		Options struct {
-			Spaces struct {
-				AbsolutePanTiltPositionSpace []struct {
-					URI    string `xml:"URI"`
-					XRange struct {
-						Min float64 `xml:"Min"`
-						Max float64 `xml:"Max"`
-					} `xml:"XRange"`
-					YRange struct {
-						Min float64 `xml:"Min"`
-						Max float64 `xml:"Max"`
-					} `xml:"YRange"`
-				} `xml:"AbsolutePanTiltPositionSpace"`
-				AbsoluteZoomPositionSpace []struct {
-					URI    string `xml:"URI"`
-					XRange struct {
-						Min float64 `xml:"Min"`
-						Max float64 `xml:"Max"`
-					} `xml:"XRange"`
-				} `xml:"AbsoluteZoomPositionSpace"`
-				ContinuousPanTiltVelocitySpace []struct {
-					URI    string `xml:"URI"`
-					XRange struct {
-						Min float64 `xml:"Min"`
-						Max float64 `xml:"Max"`
-					} `xml:"XRange"`
-					YRange struct {
-						Min float64 `xml:"Min"`
-						Max float64 `xml:"Max"`
-					} `xml:"YRange"`
-				} `xml:"ContinuousPanTiltVelocitySpace"`
-				ContinuousZoomVelocitySpace []struct {
-					URI    string `xml:"URI"`
-					XRange struct {
-						Min float64 `xml:"Min"`
-						Max float64 `xml:"Max"`
-					} `xml:"XRange"`
-				} `xml:"ContinuousZoomVelocitySpace"`
-			} `xml:"Spaces"`
-			PTZTimeout struct {
-				Min string `xml:"Min"`
-				Max string `xml:"Max"`
-			} `xml:"PTZTimeout"`
-		} `xml:"Options"`
+		XMLName                 xml.Name              `xml:"GetConfigurationOptionsResponse"`
+		PTZConfigurationOptions *configurationOptions `xml:"PTZConfigurationOptions"`
+		Options                 *configurationOptions `xml:"Options"`
 	}
 	if err := ParseResponseBody(resp.Body, &result); err != nil {
 		return nil, err
 	}
 
-	options := &PTZConfigurationOptions{}
+	options := result.PTZConfigurationOptions
+	if options == nil {
+		options = result.Options // Some devices use Options instead of PTZConfigurationOptions.
+	}
+	if options == nil {
+		return nil, fmt.Errorf("onvif: GetConfigurationOptions response missing PTZ configuration options")
+	}
+	return &PTZConfigurationOptions{
+		Spaces: options.Spaces,
+		PTZTimeout: Range{
+			Min: ptzTimeoutSeconds(options.PTZTimeout.Min),
+			Max: ptzTimeoutSeconds(options.PTZTimeout.Max),
+		},
+	}, nil
+}
 
-	for _, s := range result.Options.Spaces.AbsolutePanTiltPositionSpace {
-		options.Spaces.AbsolutePanTiltPositionSpace = append(options.Spaces.AbsolutePanTiltPositionSpace, PTZSpace{
-			URI:    s.URI,
-			XRange: Range{Min: s.XRange.Min, Max: s.XRange.Max},
-			YRange: Range{Min: s.YRange.Min, Max: s.YRange.Max},
-		})
-	}
-	for _, s := range result.Options.Spaces.AbsoluteZoomPositionSpace {
-		options.Spaces.AbsoluteZoomPositionSpace = append(options.Spaces.AbsoluteZoomPositionSpace, PTZSpace{
-			URI:    s.URI,
-			XRange: Range{Min: s.XRange.Min, Max: s.XRange.Max},
-		})
-	}
-	for _, s := range result.Options.Spaces.ContinuousPanTiltVelocitySpace {
-		options.Spaces.ContinuousPanTiltVelocitySpace = append(options.Spaces.ContinuousPanTiltVelocitySpace, PTZSpace{
-			URI:    s.URI,
-			XRange: Range{Min: s.XRange.Min, Max: s.XRange.Max},
-			YRange: Range{Min: s.YRange.Min, Max: s.YRange.Max},
-		})
-	}
-	for _, s := range result.Options.Spaces.ContinuousZoomVelocitySpace {
-		options.Spaces.ContinuousZoomVelocitySpace = append(options.Spaces.ContinuousZoomVelocitySpace, PTZSpace{
-			URI:    s.URI,
-			XRange: Range{Min: s.XRange.Min, Max: s.XRange.Max},
-		})
-	}
+var ptzTimeoutDuration = regexp.MustCompile(`^P(?:([0-9]+)D)?(?:T(?:([0-9]+)H)?(?:([0-9]+)M)?(?:([0-9]+(?:\.[0-9]*)?|\.[0-9]+)S)?)?$`)
 
-	return options, nil
+// PTZ timeouts are elapsed durations. Ignore unknown or calendar-dependent
+// bounds so that they do not prevent reading the movement spaces.
+func ptzTimeoutSeconds(value string) float64 {
+	value = strings.TrimSpace(value)
+	parts := ptzTimeoutDuration.FindStringSubmatch(value)
+	if parts == nil || strings.HasSuffix(value, "T") {
+		return 0
+	}
+	var seconds float64
+	for i, unit := range []float64{86400, 3600, 60, 1} {
+		part := parts[i+1]
+		if part == "" {
+			continue
+		}
+		n, err := strconv.ParseFloat(part, 64)
+		if err != nil {
+			return 0
+		}
+		seconds += n * unit
+	}
+	if math.IsInf(seconds, 0) {
+		return 0
+	}
+	return seconds
 }
 
 // PTZSendAuxiliaryCommand sends an auxiliary command to the PTZ device.
@@ -271,7 +254,7 @@ func (s *PTZService) PTZSendAuxiliaryCommand(ctx context.Context, profileToken, 
   <AuxiliaryData>%s</AuxiliaryData>
 </PTZSendAuxiliaryCommand>`, profileToken, auxiliaryData)
 
-	resp, err := s.client.soap.Send(&SOAPRequest{
+	resp, err := s.client.soap.SendContext(ctx, &SOAPRequest{
 		ServiceURL: s.client.endpoints.PTZ.String(),
 		Body:       body,
 	})

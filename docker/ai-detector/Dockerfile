@@ -26,6 +26,7 @@ RUN pip config set global.index-url https://pypi.tuna.tsinghua.edu.cn/simple && 
 
 # Copy application code
 COPY *.py .
+COPY REBUCCA-LICENSE.txt .
 
 # Download YOLOv8 model (will be cached after first download)
 RUN python -c "from ultralytics import YOLO; YOLO('yolov8n.pt')"

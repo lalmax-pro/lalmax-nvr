@@ -89,7 +89,7 @@ func TestSFURecordingPreservesVideoGapOnPreviousSample(t *testing.T) {
 	}{
 		{testSPS, 0}, {testPPS, 0}, {testIDR, 0}, {testP, 20 * time.Millisecond}, {testP, 120 * time.Millisecond}, {testP, 140 * time.Millisecond},
 	} {
-		rec.frameCh <- h264QueuedFrame{data: annexB(item.nal), pts: item.pts, sourceTime: true}
+		rec.frameCh <- h264QueuedFrame{nalus: [][]byte{item.nal}, pts: item.pts, sourceTime: true}
 	}
 	close(rec.frameCh)
 	rec.writeFrames(make(chan struct{}))

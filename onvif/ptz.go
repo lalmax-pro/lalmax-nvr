@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/xml"
 	"fmt"
+	"strings"
 )
 
 // PTZService handles PTZ operations.
@@ -26,7 +27,7 @@ func (s *PTZService) GetStatus(ctx context.Context, profileToken string) (*PTZSt
   <ProfileToken>%s</ProfileToken>
 </GetStatus>`, profileToken)
 
-	resp, err := s.client.soap.Send(&SOAPRequest{
+	resp, err := s.client.soap.SendContext(ctx, &SOAPRequest{
 		ServiceURL: s.client.endpoints.PTZ.String(),
 		Body:       body,
 	})
@@ -34,45 +35,54 @@ func (s *PTZService) GetStatus(ctx context.Context, profileToken string) (*PTZSt
 		return nil, fmt.Errorf("onvif: GetStatus failed: %w", err)
 	}
 
+	type statusResponse struct {
+		Position struct {
+			PanTilt struct {
+				X float64 `xml:"x,attr"`
+				Y float64 `xml:"y,attr"`
+			} `xml:"PanTilt"`
+			Zoom struct {
+				X float64 `xml:"x,attr"`
+			} `xml:"Zoom"`
+		} `xml:"Position"`
+		MoveStatus struct {
+			PanTilt string `xml:"PanTilt"`
+			Zoom    string `xml:"Zoom"`
+		} `xml:"MoveStatus"`
+		Error string `xml:"Error"`
+	}
 	var result struct {
-		XMLName xml.Name `xml:"GetStatusResponse"`
-		Status  struct {
-			Position struct {
-				PanTilt struct {
-					X float64 `xml:"x,attr"`
-					Y float64 `xml:"y,attr"`
-				} `xml:"PanTilt"`
-				Zoom struct {
-					X float64 `xml:"x,attr"`
-				} `xml:"Zoom"`
-			} `xml:"Position"`
-			MoveStatus struct {
-				PanTilt string `xml:"PanTilt"`
-				Zoom    string `xml:"Zoom"`
-			} `xml:"MoveStatus"`
-			Error string `xml:"Error"`
-		} `xml:"Status"`
+		XMLName   xml.Name        `xml:"GetStatusResponse"`
+		PTZStatus *statusResponse `xml:"PTZStatus"`
+		Status    *statusResponse `xml:"Status"`
 	}
 
 	if err := ParseResponseBody(resp.Body, &result); err != nil {
 		return nil, err
 	}
 
-	status := &PTZStatus{
-		Position: PTZPosition{
-			PanTilt: Vector2D{
-				X: result.Status.Position.PanTilt.X,
-				Y: result.Status.Position.PanTilt.Y,
-			},
-			Zoom: Vector1D{
-				X: result.Status.Position.Zoom.X,
-			},
-		},
-		Moving: result.Status.MoveStatus.PanTilt == "MOVING" || result.Status.MoveStatus.Zoom == "MOVING",
-		Error:  result.Status.Error,
+	status := result.PTZStatus
+	if status == nil {
+		status = result.Status // Some devices use Status instead of PTZStatus.
+	}
+	if status == nil {
+		return nil, fmt.Errorf("onvif: GetStatus response missing PTZ status")
 	}
 
-	return status, nil
+	return &PTZStatus{
+		Position: PTZPosition{
+			PanTilt: Vector2D{
+				X: status.Position.PanTilt.X,
+				Y: status.Position.PanTilt.Y,
+			},
+			Zoom: Vector1D{
+				X: status.Position.Zoom.X,
+			},
+		},
+		Moving: strings.EqualFold(strings.TrimSpace(status.MoveStatus.PanTilt), "MOVING") ||
+			strings.EqualFold(strings.TrimSpace(status.MoveStatus.Zoom), "MOVING"),
+		Error: status.Error,
+	}, nil
 }
 
 // ContinuousMove starts continuous PTZ movement.
@@ -89,7 +99,7 @@ func (s *PTZService) ContinuousMove(ctx context.Context, profileToken string, ve
   </Velocity>
 </ContinuousMove>`, profileToken, velocity.PanTilt.X, velocity.PanTilt.Y, velocity.Zoom.X)
 
-	_, err := s.client.soap.Send(&SOAPRequest{
+	_, err := s.client.soap.SendContext(ctx, &SOAPRequest{
 		ServiceURL: s.client.endpoints.PTZ.String(),
 		Body:       body,
 	})
@@ -112,7 +122,7 @@ func (s *PTZService) Stop(ctx context.Context, profileToken string, stopPanTilt,
   <Zoom>%t</Zoom>
 </Stop>`, profileToken, stopPanTilt, stopZoom)
 
-	_, err := s.client.soap.Send(&SOAPRequest{
+	_, err := s.client.soap.SendContext(ctx, &SOAPRequest{
 		ServiceURL: s.client.endpoints.PTZ.String(),
 		Body:       body,
 	})
@@ -137,7 +147,7 @@ func (s *PTZService) AbsoluteMove(ctx context.Context, profileToken string, posi
   </Position>
 </AbsoluteMove>`, profileToken, position.PanTilt.X, position.PanTilt.Y, position.Zoom.X)
 
-	_, err := s.client.soap.Send(&SOAPRequest{
+	_, err := s.client.soap.SendContext(ctx, &SOAPRequest{
 		ServiceURL: s.client.endpoints.PTZ.String(),
 		Body:       body,
 	})
@@ -162,7 +172,7 @@ func (s *PTZService) RelativeMove(ctx context.Context, profileToken string, disp
   </Translation>
 </RelativeMove>`, profileToken, displacement.PanTilt.X, displacement.PanTilt.Y, displacement.Zoom.X)
 
-	_, err := s.client.soap.Send(&SOAPRequest{
+	_, err := s.client.soap.SendContext(ctx, &SOAPRequest{
 		ServiceURL: s.client.endpoints.PTZ.String(),
 		Body:       body,
 	})
@@ -183,7 +193,7 @@ func (s *PTZService) GetPresets(ctx context.Context, profileToken string) ([]PTZ
   <ProfileToken>%s</ProfileToken>
 </GetPresets>`, profileToken)
 
-	resp, err := s.client.soap.Send(&SOAPRequest{
+	resp, err := s.client.soap.SendContext(ctx, &SOAPRequest{
 		ServiceURL: s.client.endpoints.PTZ.String(),
 		Body:       body,
 	})
@@ -243,7 +253,7 @@ func (s *PTZService) GotoPreset(ctx context.Context, profileToken, presetToken s
   <PresetToken>%s</PresetToken>
 </GotoPreset>`, profileToken, presetToken)
 
-	_, err := s.client.soap.Send(&SOAPRequest{
+	_, err := s.client.soap.SendContext(ctx, &SOAPRequest{
 		ServiceURL: s.client.endpoints.PTZ.String(),
 		Body:       body,
 	})
@@ -265,7 +275,7 @@ func (s *PTZService) SetPreset(ctx context.Context, profileToken, presetName str
   <PresetName>%s</PresetName>
 </SetPreset>`, profileToken, presetName)
 
-	resp, err := s.client.soap.Send(&SOAPRequest{
+	resp, err := s.client.soap.SendContext(ctx, &SOAPRequest{
 		ServiceURL: s.client.endpoints.PTZ.String(),
 		Body:       body,
 	})
@@ -296,7 +306,7 @@ func (s *PTZService) RemovePreset(ctx context.Context, profileToken, presetToken
   <PresetToken>%s</PresetToken>
 </RemovePreset>`, profileToken, presetToken)
 
-	_, err := s.client.soap.Send(&SOAPRequest{
+	_, err := s.client.soap.SendContext(ctx, &SOAPRequest{
 		ServiceURL: s.client.endpoints.PTZ.String(),
 		Body:       body,
 	})
@@ -317,7 +327,7 @@ func (s *PTZService) GotoHomePosition(ctx context.Context, profileToken string) 
   <ProfileToken>%s</ProfileToken>
 </GotoHomePosition>`, profileToken)
 
-	_, err := s.client.soap.Send(&SOAPRequest{
+	_, err := s.client.soap.SendContext(ctx, &SOAPRequest{
 		ServiceURL: s.client.endpoints.PTZ.String(),
 		Body:       body,
 	})
@@ -338,7 +348,7 @@ func (s *PTZService) SetHomePosition(ctx context.Context, profileToken string) e
   <ProfileToken>%s</ProfileToken>
 </SetHomePosition>`, profileToken)
 
-	_, err := s.client.soap.Send(&SOAPRequest{
+	_, err := s.client.soap.SendContext(ctx, &SOAPRequest{
 		ServiceURL: s.client.endpoints.PTZ.String(),
 		Body:       body,
 	})

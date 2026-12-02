@@ -41,6 +41,7 @@ services:
       - ./data:/data
     environment:
       - NVR_DATA_DIR=/data
+      - NVR_AI_ALARM_TOKEN=${NVR_AI_ALARM_TOKEN:-}
 
   ai-detector:
     build:
@@ -51,17 +52,26 @@ services:
       - lalmax-nvr
     environment:
       - NVR_URL=http://lalmax-nvr:9090
-      - NVR_AUTH=YWRtaW46YWRtaW4xMjM=
-      - YOLO_MODEL=yolov8s.pt
-      - CONFIDENCE=0.15
+      - NVR_AUTH=${NVR_AUTH:-YWRtaW46YWRtaW4xMjM=}
+      - NVR_AI_RULES_FILE=/etc/lalmax-nvr/ai-rules.json
+      - NVR_AI_ALARM_TOKEN=${NVR_AI_ALARM_TOKEN:-}
+      - NVR_RTSP_HOST=${NVR_RTSP_HOST:-lalmax-nvr}
+      - NVR_RTSP_PLAYBACK_TOKENS=${NVR_RTSP_PLAYBACK_TOKENS:-}
+      - RTSP_USER=${RTSP_USER:-}
+      - RTSP_PASSWORD=${RTSP_PASSWORD:-}
+      - YOLO_MODEL=${NVR_AI_YOLO_MODEL:-yolov8s.pt}
+      - CONFIDENCE=${NVR_AI_CONFIDENCE:-0.15}
+      - NMS_THRESHOLD=${NVR_AI_NMS_THRESHOLD:-0.4}
       - MOTION_ONLY=true
       - MOTION_THRESHOLD=25
       - MOTION_MIN_AREA=500
-      - FRAME_SKIP=5
+      - FRAME_SKIP=${NVR_AI_FRAME_SKIP:-5}
       - SYNC_INTERVAL=30
       - RTSP_PORT=15544
       - ENABLE_TRACKING=true
       - PORT=8080
+    volumes:
+      - ${NVR_AI_RULES_PATH:-./config/ai-rules.example.json}:/etc/lalmax-nvr/ai-rules.json:ro
     ports:
       - "8080:8080"  # Health check endpoint
     restart: unless-stopped

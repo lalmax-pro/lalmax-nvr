@@ -1,11 +1,11 @@
 <script lang="ts">
   import { onMount, untrack } from 'svelte';
-  import { listEvents, acknowledgeEvent, listCameras, listAlarmRules, createAlarmRule, deleteAlarmRule, subscribeNvrEvents } from '$lib/api';
+  import { listEvents, getEventSnapshot, acknowledgeEvent, listCameras, listAlarmRules, createAlarmRule, deleteAlarmRule, subscribeNvrEvents } from '$lib/api';
   import type { Camera, EventsResponse, NvrEvent, AlarmRule } from '$lib/api';
   import { formatDate } from '$lib/format';
   import { t } from '$lib/i18n';
   import { loadGBChannelNames, cameraDisplayName, type ChannelNames } from '$lib/gb-channel-names';
-  import { Activity, AlertCircle, Check, ExternalLink, RefreshCw } from 'lucide-svelte';
+  import { Activity, AlertCircle, Camera as CameraIcon, Check, ExternalLink, RefreshCw, X } from 'lucide-svelte';
   import Pagination from '../components/Pagination.svelte';
 
   let { initialCameraId = '' }: { initialCameraId?: string } = $props();
@@ -29,6 +29,11 @@
   let ruleAction = $state<'record' | 'webhook' | 'goto_preset'>('record');
   let ruleTarget = $state('');
   let ruleSource = $state('');
+  let snapshotDialog: HTMLDialogElement;
+  let snapshotEvent = $state.raw<NvrEvent | null>(null);
+  let snapshotUrl = $state('');
+  let snapshotFailed = $state(false);
+  let snapshotRequest: AbortController | undefined;
 
   const sources = [
     { value: '', label: () => t('events.filters.allSources') },
@@ -67,6 +72,7 @@
       case 'freeze_detected': return t('health.eventTypes.freezeDetected');
       case 'freeze_recovered': return t('health.eventTypes.freezeRecovered');
       case 'recorder_reconnected': return t('events.types.recorderReconnected');
+      case 'ai_intrusion': return t('events.types.aiIntrusion');
       default: return type;
     }
   }
@@ -90,6 +96,52 @@
   function openRecording(event: NvrEvent) {
     if (!event.recording_id) return;
     window.location.hash = `#/recordings/${encodeURIComponent(event.recording_id)}`;
+  }
+
+  function snapshotZone(event: NvrEvent): string {
+    try {
+      const zone = JSON.parse(event.metadata)?.zone_id;
+      return typeof zone === 'string' ? zone : '';
+    } catch {
+      return '';
+    }
+  }
+
+  function releaseSnapshot() {
+    snapshotRequest?.abort();
+    snapshotRequest = undefined;
+    if (snapshotUrl) URL.revokeObjectURL(snapshotUrl);
+    snapshotUrl = '';
+  }
+
+  function clearSnapshot() {
+    releaseSnapshot();
+    snapshotEvent = null;
+    snapshotFailed = false;
+  }
+
+  async function loadSnapshot(event: NvrEvent) {
+    releaseSnapshot();
+    snapshotFailed = false;
+    const request = new AbortController();
+    snapshotRequest = request;
+    try {
+      const image = await getEventSnapshot(event.id, request.signal);
+      if (!request.signal.aborted) snapshotUrl = URL.createObjectURL(image);
+    } catch {
+      if (!request.signal.aborted) snapshotFailed = true;
+    }
+  }
+
+  function openSnapshot(event: NvrEvent) {
+    snapshotEvent = event;
+    snapshotDialog.showModal();
+    void loadSnapshot(event);
+  }
+
+  function handleSnapshotError() {
+    releaseSnapshot();
+    snapshotFailed = true;
   }
 
   async function ack(event: NvrEvent) {
@@ -209,6 +261,7 @@
   onMount(() => {
     void loadCameras();
     loadRules();
+    return releaseSnapshot;
   });
 </script>
 
@@ -347,6 +400,17 @@
                   <td class="th-text-secondary text-sm max-w-[280px] truncate" title={event.message}>{event.message || '-'}</td>
                   <td>
                     <div class="flex items-center gap-2">
+                      {#if event.has_snapshot}
+                        <button
+                          type="button"
+                          class="btn btn-ghost btn-sm icon-btn"
+                          title={t('events.viewSnapshot')}
+                          aria-label={t('events.viewSnapshot')}
+                          onclick={() => openSnapshot(event)}
+                        >
+                          <CameraIcon size={16} />
+                        </button>
+                      {/if}
                       <button
                         class="btn btn-ghost btn-sm icon-btn"
                         title={t('events.ack')}
@@ -394,6 +458,50 @@
   </main>
 </div>
 
+<dialog
+  bind:this={snapshotDialog}
+  class="snapshot-dialog card border th-border th-bg-elevated th-text-primary"
+  aria-labelledby="event-snapshot-title"
+  onclose={clearSnapshot}
+>
+  <div class="flex items-start justify-between gap-4 p-4 sm:p-5">
+    <div class="min-w-0">
+      <h2 id="event-snapshot-title" class="text-lg font-semibold">{t('events.snapshotTitle')}</h2>
+      {#if snapshotEvent}
+        {@const zone = snapshotZone(snapshotEvent)}
+        <p class="mt-1 text-sm th-text-secondary break-words">
+          {typeLabel(snapshotEvent.type)} · {getCameraName(snapshotEvent.camera_id)} · {formatDate(snapshotEvent.started_at)}
+          {#if zone} · {t('events.snapshotZone', { zone })}{/if}
+        </p>
+      {/if}
+    </div>
+    <button
+      type="button"
+      class="btn btn-ghost btn-sm icon-btn shrink-0"
+      aria-label={t('events.closeSnapshot')}
+      onclick={() => snapshotDialog.close()}
+    >
+      <X size={18} />
+    </button>
+  </div>
+  {#if snapshotEvent}
+    <div class="border-t th-border th-bg-secondary">
+      {#if snapshotFailed}
+        <div class="p-6 text-center">
+          <p role="alert" class="mb-3 th-text-secondary">{t('events.snapshotUnavailable')}</p>
+          <button type="button" class="btn btn-secondary btn-sm" onclick={() => snapshotEvent && loadSnapshot(snapshotEvent)}>
+            {t('common.retry')}
+          </button>
+        </div>
+      {:else if snapshotUrl}
+        <img src={snapshotUrl} alt={t('events.snapshotTitle')} class="snapshot-image" onerror={handleSnapshotError} />
+      {:else}
+        <p role="status" class="p-6 text-center th-text-secondary">{t('common.loading')}</p>
+      {/if}
+    </div>
+  {/if}
+</dialog>
+
 <style>
   .icon-btn {
     width: 2rem;
@@ -402,5 +510,24 @@
     display: inline-flex;
     align-items: center;
     justify-content: center;
+  }
+
+  .snapshot-dialog {
+    width: min(48rem, calc(100% - 2rem));
+    max-height: calc(100dvh - 2rem);
+    margin: auto;
+    padding: 0;
+    overflow: auto;
+  }
+
+  .snapshot-dialog::backdrop {
+    background: rgb(0 0 0 / 65%);
+  }
+
+  .snapshot-image {
+    display: block;
+    width: 100%;
+    max-height: 70dvh;
+    object-fit: contain;
   }
 </style>

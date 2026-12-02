@@ -34,7 +34,7 @@
   import WebRTCPlayer from '../components/WebRTCPlayer.svelte';
   import FlvPlayer from '../components/FlvPlayer.svelte';
   import CopyableStreamURL from '$lib/components/CopyableStreamURL.svelte';
-  import { listStreamTranscodeVariants, listTranscodeJobs, transcodePreviewFLVURL, acquireTranscodeDemandLease, renewTranscodeDemandLease, releaseTranscodeDemandLease, type TranscodeJob, type TranscodeDemandLease, type TranscodeVariant } from '$lib/api/transcoding';
+  import { listStreamTranscodeVariants, transcodePreviewFLVURL, acquireTranscodeDemandLease, renewTranscodeDemandLease, releaseTranscodeDemandLease, type TranscodeDemandLease, type TranscodeVariant } from '$lib/api/transcoding';
 
   let { streamId = '' }: { streamId?: string } = $props();
 
@@ -68,7 +68,6 @@
   let configuredDefaultProtocol = $state<string>('wasm');
   let userPickedProtocol = $state(false);
   let selectedVariantJobID = $state(''); // empty = original media stream
-  let transcodeJobs = $state<TranscodeJob[]>([]);
   let currentDemandLease = $state<TranscodeDemandLease | null>(null);
   let demandRenewTimer: number | undefined;
   let demandPollTimer: number | undefined;
@@ -181,6 +180,12 @@
     }
   }
 
+  function derivedStateLabel(state: string): string {
+    const key = `transcode.variantState.${state}`;
+    const label = t(key);
+    return label === key ? state : label;
+  }
+
   async function loadDerivedVariants() {
     const request = ++derivedRequest;
     try {
@@ -193,16 +198,7 @@
       // A disabled/unavailable transcode service must never block original playback.
       // If the user already selected a variant, retain selection and fail closed.
       derivedVariants = [];
-      derivedVariantsError = e instanceof Error ? e.message : '无法读取派生流';
-    }
-  }
-
-  async function loadTranscodeJobs() {
-    try {
-      const result = await listTranscodeJobs();
-      transcodeJobs = result.jobs ?? [];
-    } catch {
-      transcodeJobs = [];
+      derivedVariantsError = e instanceof Error ? e.message : t('transcode.outputLoadFailed');
     }
   }
 
@@ -214,21 +210,20 @@
     currentDemandLease = null;
     selectedVariantJobID = jobID;
     derivedVariantsError = '';
-    if (oldLease) void releaseTranscodeDemandLease(oldLease.token).catch(() => {});
+    if (oldLease) void releaseTranscodeDemandLease(streamId, oldLease.token).catch(() => {});
     if (!jobID) return;
-    if (!transcodeJobs.length) await loadTranscodeJobs();
-    const job = transcodeJobs.find(j => j.id === jobID);
+    const job = derivedVariants.find(variant => variant.job_id === jobID);
     if (job?.run_policy === 'on_demand') {
       try {
-        const result = await acquireTranscodeDemandLease(job.id, job.generation);
+        const result = await acquireTranscodeDemandLease(streamId, job.job_id, job.generation);
         if (outputSelectionSerial !== serial) {
-          void releaseTranscodeDemandLease(result.lease.token).catch(() => {});
+          void releaseTranscodeDemandLease(streamId, result.lease.token).catch(() => {});
           return;
         }
         currentDemandLease = result.lease;
       } catch (e) {
         if (outputSelectionSerial === serial) {
-          derivedVariantsError = e instanceof Error ? e.message : '按需派生流申请失败';
+          derivedVariantsError = e instanceof Error ? e.message : t('transcode.demandFailed');
         }
       }
     }
@@ -239,12 +234,12 @@
     const lease = currentDemandLease;
     if (!lease || selectedVariantJobID !== lease.job_id) return;
     try {
-      const next = await renewTranscodeDemandLease(lease.token);
+      const next = await renewTranscodeDemandLease(streamId, lease.token);
       if (currentDemandLease?.token === lease.token) currentDemandLease = next;
     } catch {
       if (currentDemandLease?.token === lease.token) {
         currentDemandLease = null;
-        derivedVariantsError = '按需租约失效，请重新选择派生输出';
+        derivedVariantsError = t('transcode.demandExpired');
       }
     }
   }
@@ -663,7 +658,6 @@
     }
     loadStream();
     void loadDerivedVariants();
-    void loadTranscodeJobs();
     demandPollTimer = window.setInterval(() => {
       if (selectedVariantJobID && !document.hidden) void loadDerivedVariants();
     }, 2000);
@@ -686,7 +680,7 @@
     ++outputSelectionSerial;
     if (demandPollTimer) window.clearInterval(demandPollTimer);
     if (demandRenewTimer) window.clearInterval(demandRenewTimer);
-    if (currentDemandLease) void releaseTranscodeDemandLease(currentDemandLease.token).catch(() => {});
+    if (currentDemandLease) void releaseTranscodeDemandLease(streamId, currentDemandLease.token).catch(() => {});
     currentDemandLease = null;
     stopEvents?.();
     if (refreshTimer) {
@@ -806,22 +800,21 @@
               {t('streams.player')}
             </h2>
             {#if derivedVariants.length > 0 || selectedVariantJobID}
-              <label class="input-label" for="stream-derived-output">播放输出</label>
+              <label class="input-label" for="stream-derived-output">{t('transcode.playbackOutput')}</label>
               <select
                 id="stream-derived-output"
                 class="form-input"
-                aria-label="选择原始流或派生流"
                 value={selectedVariantJobID}
                 onchange={e => void selectPlaybackOutput(e.currentTarget.value)}
               >
-                <option value="">原始流</option>
+                <option value="">{t('transcode.originalOutput')}</option>
                 {#each derivedVariants as variant (variant.job_id)}
                   <option value={variant.job_id}>
-                    派生流 {variant.profile_id} · {variant.job_id} ({variant.state})
+                    {t('transcode.derivedOutputOption', { profile: variant.profile_id, job: variant.job_id, state: derivedStateLabel(variant.state) })}
                   </option>
                 {/each}
                 {#if selectedVariantJobID && !selectedVariant}
-                  <option value={selectedVariantJobID}>已选择的派生流（不可用）</option>
+                  <option value={selectedVariantJobID}>{t('transcode.selectedOutputUnavailable')}</option>
                 {/if}
               </select>
             {/if}
@@ -850,11 +843,11 @@
 
           {#if selectedVariantJobID}
             <div class="player-container">
-              {#if selectedVariant?.state === 'running' && (!transcodeJobs.some(j => j.id === selectedVariantJobID && j.run_policy === 'on_demand') || currentDemandLease)}
+              {#if selectedVariant?.state === 'running' && (selectedVariant.run_policy !== 'on_demand' || currentDemandLease)}
                 {#key stream.stream_id + ':' + selectedVariantJobID}
                   <FlvPlayer
                     cameraId={encodedStreamId}
-                    cameraName={displayName + ' · 派生流'}
+                    cameraName={displayName + ' · ' + t('transcode.derivedStream')}
                     streamUrl={transcodePreviewFLVURL(stream.stream_id, selectedVariantJobID)}
                     allowSnapshotFallback={false}
                     protocol="flv"
@@ -864,8 +857,8 @@
               {:else}
                 <div class="player-inactive" role="status">
                   <WifiOff size={40} />
-                  <p>派生输出尚未就绪：{derivedVariantsError || selectedVariant?.error_code || selectedVariant?.state || '不可用'}</p>
-                  <p class="hint">不会自动切回原始流。可在系统设置的转码任务中启动或检查此输出。</p>
+                  <p>{t('transcode.outputNotReady', { reason: derivedVariantsError || selectedVariant?.error_code || (selectedVariant ? derivedStateLabel(selectedVariant.state) : t('transcode.outputUnavailable')) })}</p>
+                  <p class="hint">{t('transcode.outputNotReadyHint')}</p>
                 </div>
               {/if}
             </div>

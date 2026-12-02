@@ -200,24 +200,24 @@
   let xiaomiSDDayRecordings = $derived(xiaomiSDRecordings.filter(recording => dateInputValue(new Date(recording.start * 1000)) === xiaomiSDDate));
 
   const tabs = [
-    { id: 'onvif' as DeviceType, label: 'ONVIF 设备', icon: 'camera' },
-    { id: 'gb28181' as DeviceType, label: 'GB28181 设备', icon: 'monitor' },
-    { id: 'xiaomi' as DeviceType, label: '小米设备', icon: 'smartphone' },
-    { id: 'push' as DeviceType, label: '推流设备', icon: 'radio' },
-    { id: 'archives' as DeviceType, label: '归档管理', icon: 'archive' },
+    { id: 'onvif' as DeviceType, labelKey: 'devices.tabOnvif', icon: 'camera' },
+    { id: 'gb28181' as DeviceType, labelKey: 'devices.tabGb28181', icon: 'monitor' },
+    { id: 'xiaomi' as DeviceType, labelKey: 'devices.tabXiaomi', icon: 'smartphone' },
+    { id: 'push' as DeviceType, labelKey: 'devices.tabPush', icon: 'radio' },
+    { id: 'archives' as DeviceType, labelKey: 'devices.tabArchives', icon: 'archive' },
   ];
 
   const onvifSubTabs = [
-    { id: 'devices' as ONVIFSubTab, label: '设备列表', icon: CameraIcon },
-    { id: 'recordings' as ONVIFSubTab, label: '设备录像', icon: Film },
+    { id: 'devices' as ONVIFSubTab, labelKey: 'devices.tabList', icon: CameraIcon },
+    { id: 'recordings' as ONVIFSubTab, labelKey: 'devices.tabRecordings', icon: Film },
   ];
 
   const gb28181SubTabs = [
-    { id: 'devices' as GB28181SubTab, label: '设备列表', icon: Monitor },
-    { id: 'records' as GB28181SubTab, label: '设备录像', icon: Film },
-    { id: 'alarms' as GB28181SubTab, label: '报警记录', icon: AlertTriangle },
-    { id: 'platforms' as GB28181SubTab, label: '级联管理', icon: Link },
-    { id: 'platform_events' as GB28181SubTab, label: '级联历史', icon: Clock },
+    { id: 'devices' as GB28181SubTab, labelKey: 'devices.tabList', icon: Monitor },
+    { id: 'records' as GB28181SubTab, labelKey: 'devices.tabRecordings', icon: Film },
+    { id: 'alarms' as GB28181SubTab, labelKey: 'devices.tabAlarms', icon: AlertTriangle },
+    { id: 'platforms' as GB28181SubTab, labelKey: 'devices.tabPlatforms', icon: Link },
+    { id: 'platform_events' as GB28181SubTab, labelKey: 'devices.tabPlatformEvents', icon: Clock },
   ];
 
   // Check if current tab supports discovery
@@ -1346,8 +1346,8 @@
     <!-- Header -->
     <div class="flex items-center justify-between mb-6">
       <div>
-        <h1 class="text-2xl font-bold th-text-primary">设备管理</h1>
-        <p class="text-sm th-text-secondary mt-1">管理所有类型的视频设备</p>
+        <h1 class="text-2xl font-bold th-text-primary">{t('nav.devices')}</h1>
+        <p class="text-sm th-text-secondary mt-1">{t('devices.subtitle')}</p>
       </div>
       <div class="flex items-center gap-2">
         {#if canDiscover}
@@ -1356,7 +1356,7 @@
             class="btn btn-primary flex items-center gap-2"
           >
             <Search class="w-4 h-4" />
-            {showDiscovery ? '关闭扫描' : '扫描设备'}
+            {showDiscovery ? t('devices.closeScan') : t('devices.scan')}
           </button>
         {/if}
         <button
@@ -1364,7 +1364,7 @@
           class="btn btn-primary flex items-center gap-2"
         >
           <CameraIcon class="w-4 h-4" />
-          添加摄像头
+          {t('cameras.addCamera')}
         </button>
         <button
           onclick={loadDevices}
@@ -1372,7 +1372,7 @@
           disabled={loading}
         >
           <RefreshCw class="w-4 h-4 {loading ? 'animate-spin' : ''}" />
-          刷新
+          {t('common.refresh')}
         </button>
       </div>
     </div>
@@ -1389,7 +1389,7 @@
               : 'th-text-secondary hover:th-text-primary'}"
         >
           <TabIcon class="w-4 h-4" />
-          {tab.label}
+          {t(tab.labelKey)}
         </button>
       {/each}
     </div>
@@ -1470,7 +1470,7 @@
             onclick={() => handleONVIFSubTabChange(subTab.id)}
           >
             <Icon size={16} />
-            {subTab.label}
+            {t(subTab.labelKey)}
           </button>
         {/each}
       </div>
@@ -1480,13 +1480,13 @@
         {#if onvifLoading}
           <div class="flex items-center justify-center py-12">
             <RefreshCw class="w-6 h-6 animate-spin th-text-secondary" />
-            <span class="ml-2 th-text-secondary">加载中...</span>
+            <span class="ml-2 th-text-secondary">{t('common.loading')}</span>
           </div>
         {:else if onvifCameras.length === 0}
           <div class="flex flex-col items-center justify-center py-12 th-bg-secondary rounded-lg">
             <CameraIcon class="w-12 h-12 th-text-tertiary mb-4" />
-            <p class="text-lg th-text-secondary">暂无 ONVIF 设备</p>
-            <p class="text-sm th-text-tertiary mt-1">点击上方「扫描设备」按钮发现局域网中的 ONVIF 摄像头</p>
+            <p class="text-lg th-text-secondary">{t('devices.noOnvif')}</p>
+            <p class="text-sm th-text-tertiary mt-1">{t('devices.scanOnvifHint')}</p>
           </div>
         {:else}
           <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
@@ -1525,7 +1525,7 @@
             onclick={() => handleGB28181SubTabChange(subTab.id)}
           >
             <Icon size={16} />
-            {subTab.label}
+            {t(subTab.labelKey)}
           </button>
         {/each}
       </div>
@@ -1535,7 +1535,7 @@
         {#if gb28181Loading}
           <div class="flex items-center justify-center py-12">
             <RefreshCw class="w-6 h-6 animate-spin th-text-secondary" />
-            <span class="ml-2 th-text-secondary">加载中...</span>
+            <span class="ml-2 th-text-secondary">{t('common.loading')}</span>
           </div>
         {:else if gb28181Devices.length === 0}
           <div class="flex flex-col items-center justify-center py-12 th-bg-secondary rounded-lg">
@@ -2247,7 +2247,7 @@
       {#if xiaomiCamerasLoading}
         <div class="flex items-center justify-center py-12">
           <RefreshCw class="w-6 h-6 animate-spin th-text-secondary" />
-          <span class="ml-2 th-text-secondary">加载中...</span>
+          <span class="ml-2 th-text-secondary">{t('common.loading')}</span>
         </div>
       {:else if xiaomiCameras.length === 0}
         <div class="flex flex-col items-center justify-center py-12 th-bg-secondary rounded-lg">
@@ -2379,7 +2379,7 @@
       {#if pushLoading}
         <div class="flex items-center justify-center py-12">
           <RefreshCw class="w-6 h-6 animate-spin th-text-secondary" />
-          <span class="ml-2 th-text-secondary">加载中...</span>
+          <span class="ml-2 th-text-secondary">{t('common.loading')}</span>
         </div>
       {:else if pushStreams.length === 0 && pushCameras.length === 0}
         <div class="flex flex-col items-center justify-center py-12 th-bg-secondary rounded-lg">

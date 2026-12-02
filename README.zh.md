@@ -9,7 +9,7 @@
 [![Docker](https://img.shields.io/badge/Docker-2496ED?style=flat&logo=docker&logoColor=white)](https://www.docker.com/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow?style=flat)](LICENSE)
 
-基于 [lalmax](https://github.com/q191201771/lal) 媒体引擎构建的轻量级网络视频录像机。单文件部署，零依赖。
+基于 [lal](https://github.com/q191201771/lal) / [lalmax](https://github.com/q191201771/lalmax) 媒体引擎构建的轻量级网络视频录像机。核心服务支持单文件部署、无需 CGO；可选转码与媒体处理可按需使用 FFmpeg / GStreamer。
 
 这个项目最初受到 MiBeeNVR 的启发，后续已经演进为一个面向 `lal` / `lalmax` 媒体体系的专属 NVR 项目。
 
@@ -29,27 +29,92 @@ H.264/H.265 播放取决于终端编码支持；H.265 WebRTC 需要 V1.0.2 之�
 
 ## 截图
 
-![登录页](docs/images/login-light-zh.png)
-![监控大屏](docs/images/dashboard-light-zh.jpg)
-![仪表盘](docs/images/stats-light-zh.png)
-![设备管理](docs/images/devices-light-zh.png)
-![实时预览](docs/images/live-light-zh.jpg)
-![录像回放](docs/images/recordings-light-zh.jpg)
-![事件](docs/images/events-light-zh.png)
-![流管理](docs/images/streams-light-zh.png)
-![用户管理](docs/images/users-light-zh.png)
-![设置页](docs/images/settings-light-zh.png)
+以下为浅色主题界面截图，摄像头和录像均使用演示数据。
+
+<table>
+  <tr>
+    <td align="center" width="50%">
+      <a href="docs/images/login-light-zh.png"><img src="docs/images/login-light-zh.png" alt="登录页" width="100%"></a>
+      <br><strong>登录页</strong>
+    </td>
+    <td align="center" width="50%">
+      <a href="docs/images/dashboard-light-zh.jpg"><img src="docs/images/dashboard-light-zh.jpg" alt="监控大屏" width="100%"></a>
+      <br><strong>监控大屏</strong>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
+      <a href="docs/images/ai-detection-live.png"><img src="docs/images/ai-detection-live.png" alt="实时 AI 检测中的目标框、帧内人数与类别统计" width="100%"></a>
+      <br><strong>实时 AI 检测</strong>
+    </td>
+    <td align="center" width="50%">
+      <a href="docs/images/ai-multimodal-analysis.png"><img src="docs/images/ai-multimodal-analysis.png" alt="行人画面的大模型分析结果与未判定的风险等级" width="100%"></a>
+      <br><strong>大模型分析</strong>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
+      <a href="docs/images/stats-light-zh.png"><img src="docs/images/stats-light-zh.png" alt="仪表盘" width="100%"></a>
+      <br><strong>仪表盘</strong>
+    </td>
+    <td align="center" width="50%">
+      <a href="docs/images/devices-light-zh.png"><img src="docs/images/devices-light-zh.png" alt="设备管理" width="100%"></a>
+      <br><strong>设备管理</strong>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
+      <a href="docs/images/live-light-zh.jpg"><img src="docs/images/live-light-zh.jpg" alt="实时预览" width="100%"></a>
+      <br><strong>实时预览</strong>
+    </td>
+    <td align="center" width="50%">
+      <a href="docs/images/recordings-light-zh.jpg"><img src="docs/images/recordings-light-zh.jpg" alt="录像回放" width="100%"></a>
+      <br><strong>录像回放</strong>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
+      <a href="docs/images/events-light-zh.png"><img src="docs/images/events-light-zh.png" alt="事件" width="100%"></a>
+      <br><strong>事件</strong>
+    </td>
+    <td align="center" width="50%">
+      <a href="docs/images/streams-light-zh.png"><img src="docs/images/streams-light-zh.png" alt="流管理" width="100%"></a>
+      <br><strong>流管理</strong>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
+      <a href="docs/images/users-light-zh.png"><img src="docs/images/users-light-zh.png" alt="用户管理" width="100%"></a>
+      <br><strong>用户管理</strong>
+    </td>
+    <td align="center" width="50%">
+      <a href="docs/images/settings-light-zh.png"><img src="docs/images/settings-light-zh.png" alt="设置页" width="100%"></a>
+      <br><strong>设置页</strong>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
+      <a href="docs/images/transcoding-capabilities-light-zh.png"><img src="docs/images/transcoding-capabilities-light-zh.png" alt="FFmpeg 能力检测" width="100%"></a>
+      <br><strong>FFmpeg 能力检测</strong>
+    </td>
+    <td align="center" width="50%">
+      <a href="docs/images/transcoding-light-zh.jpg"><img src="docs/images/transcoding-light-zh.jpg" alt="转码派生流预览" width="100%"></a>
+      <br><strong>转码派生流预览</strong>
+    </td>
+  </tr>
+</table>
 
 ## 架构
 
-lalmax-nvr 是叠在内嵌 [lalmax](https://github.com/q191201771/lal) 引擎上的业务 NVR。每路摄像头只收 **一次**。
+lalmax-nvr 默认使用内嵌的 [lalmax](https://github.com/q191201771/lalmax) 媒体引擎。进入 lalmax 的媒体流可通过同一个流组供直播和录像复用。
 
 ```mermaid
 flowchart LR
-  Cam[摄像头 RTSP / ONVIF] -->|拉流| Group[lalmax group]
+  Cam[RTSP / ONVIF / 小米摄像头] -->|拉流| Group[lalmax group]
   GB[GB28181] -->|INVITE 后 RTP 推流| Group
   JT[JT1078] -->|TCP/UDP :1078| Group
   Push[RTMP / SRT / WHIP / RTSP 推流] --> Group
+  Sources[IPTV / Emby] -->|接入| Group
 
   Phone[SIP 电话 / 可视门禁] -->|REGISTER / INVITE| VoIPSIP[VoIP SIP 信令]
   VoIPSIP <-->|注册 / 主动外呼| PBX[上级 SIP PBX]
@@ -63,17 +128,18 @@ flowchart LR
   Group --> Live[HLS / FLV / WebRTC / fMP4 / RTSP]
   Group -->|AddSubscriber| Rec[组写入器]
   Plan[录像计划] -->|写盘开关| Rec
-  Rec --> Disk[(MP4 + SQLite / PostgreSQL / MySQL)]
-  VoIPSIP -->|通话记录| Disk
-  Disk --> VOD[连续 VOD]
+  Rec --> Disk[(录像文件)]
+  Rec -->|录像索引| DB[(SQLite / PostgreSQL / MySQL)]
+  VoIPSIP -->|通话记录| DB
+  Disk --> VOD[单文件回放 / 连续 VOD]
+  DB --> VOD
 ```
 
-- **lalmax** — 收流、转协议、直播分发（含 `rtsp://host:15544/live/{id}`）
-- **NVR** — 相机、ONVIF/GB28181、订阅 lalmax group 的**组写入器**（写盘跟着流上的计划）、滚动小时合并、健康、Web UI
-- **`media.mode: embedded`** — 引擎同进程，录像可以对 lalmax group `AddSubscriber`。`http` 连外部 lalmax，仍走 record task
-- MJPEG / HTTP JPEG / 延时摄影仍由各自的采集器写盘（lalmax 限制）
+- **NVR 服务**负责摄像头生命周期、ONVIF 发现、GB28181 与 JT808 信令、录像计划、片段合并、监控和 Web 界面。
+- **录像路径**在内嵌模式下通过组订阅录制符合条件的 H.264/H.265 流。外部 lalmax（`media.mode: http`）和自适应计划使用录像任务。MJPEG、HTTP JPEG 和延时摄影由各自的采集器处理。
+- **集成能力**包括 SIP VoIP、可选的 SFU 会议，以及在 Home Assistant 中访问已发布的摄像头、事件和录像。IPTV 频道可先通过 HLS 代理在浏览器预览，需要发布或录像时再接入 lalmax。
 
-完整图、端口与模块表见 **[架构](docs/zh/architecture.md)**。文档目录：**[docs/zh](docs/zh/README.md)**。
+[详细架构和端口](docs/zh/architecture.md) · [录制流程](docs/zh/recording-flow.md) · [VoIP](docs/zh/voip.md) · [Home Assistant](docs/zh/home-assistant.md) · [数据库指南](docs/zh/database-migration.md)
 
 ## 流媒体协议
 
@@ -108,14 +174,37 @@ G.711 包括 A-law（PCMA）和 µ-law（PCMU）。表中未列出的音频不�
 - **片段合并**：周期补齐，加上 **滚动合并** 写入当前 UTC 小时文件
 - **ONVIF**：WS-Discovery / Hello、云台、成像、流地址、编码检测、IP 自愈、可选子码流
 - **流管理**：运行时流清单、摄像头绑定、可选 **登记为设备**（不会开始录像）
-- **媒体接入**：统一配置摄像头、直播地址、IPTV、Emby 和编码器推流，并查看来源概况；Jellyfin、Plex 和本地文件暂未支持（[总览](docs/zh/media-sources.md) · [IPTV 指南](docs/zh/iptv.md) · [Emby 指南](docs/zh/emby.md)）
+- **媒体接入**：统一配置摄像头、直播地址、IPTV、Emby 和编码器推流，并查看来源概况；流管理另提供独立的本地上传视频（`local_video`）路径。Jellyfin、Plex 和通用 NAS 媒体库暂未支持（[总览](docs/zh/media-sources.md) · [IPTV 指南](docs/zh/iptv.md) · [Emby 指南](docs/zh/emby.md)）
 - **DLNA**：可选的 UPnP MediaServer — 在局域网中发现 NVR，并在电视或其他 DLNA 播放器上浏览实时流和录像；在 `lalmax-nvr.yaml` 中配置 `dlna.enabled` 和独立 HTTP 端口（默认 `8200`）
 - **Web 界面**：深色/浅色主题、响应式、中英文切换、Chart.js 图表
+- **AI 区域入侵**由可独立部署的 `ai-detector` 执行。检测器读取 lalmax RTSP，检测人员进入指定区域，并在事件中心归档触发截图。[配置指南](docs/zh/ai-setup-guide.md#独立-ai-区域布控)
 - **Home Assistant**：选择发布已有流，提供摄像头实体、检测事件与自动化、录像回放、云台及可选 WebRTC，支持通过 HACS 安装 HA 集成（[接入指南](docs/zh/home-assistant.md)）
-- **智能家居与文件访问**：MQTT 触发录像、WebDAV 浏览存储文件；FTP 当前存在[哈希密码认证限制](docs/zh/ftp-integration.md)
+- **智能家居与文件访问**：MQTT 触发录像、WebDAV 浏览存储文件；[FTP 支持全局账号的 bcrypt 哈希认证](docs/zh/ftp-integration.md)，但明文协议和写权限仅限可信网络
 - **健康监控**：多层摄像头健康检测、自动修复、质量评分
-- **单文件部署**：零依赖、内嵌前端、`CGO_ENABLED=0`
+- **核心服务单文件部署**：内嵌前端、`CGO_ENABLED=0`；可选转码、快照与媒体检测可使用 FFmpeg / GStreamer 工具
 - **小米摄像头**：CS2 P2P 协议、云端认证（社区驱动）
+
+<details>
+  <summary>区域入侵报警与截图</summary>
+
+  ![NVR 事件中心中的区域入侵报警列表](docs/images/ai-events-zh.png)
+
+  ![NVR 事件中心中的区域入侵报警及触发截图](docs/images/ai-intrusion-zh.png)
+
+</details>
+
+<details>
+  <summary>AI 检测历史、目标框与移动端展示</summary>
+
+  ![AI 检测页的最新画面、帧内人数和近期记录](docs/images/ai-detection-history.png)
+
+  ![AI 检测图片中的目标框、置信度和追踪 ID](docs/images/ai-detection-webhook.png)
+
+  <img src="docs/images/ai-detection-mobile.png" alt="移动端 AI 检测画面和帧内人数" width="390">
+
+</details>
+
+AI 截图使用 Taurus Media Technik 提供的固定机位行人视频，素材采用 CC0 1.0。[行人测试视频](https://commons.wikimedia.org/wiki/File:Video_Codec_Test_pedestrian_area_1080p25.y4m.webm)
 
 ## 快速开始
 
@@ -174,19 +263,21 @@ media:
 
 ## 文档
 
-完整目录：**[docs/zh/README.md](docs/zh/README.md)**。
+完整目录：**[技术规范与知识库](docs/zh/README.md)** · **[GitHub Wiki](https://github.com/lalmax-pro/lalmax-nvr/wiki)**（[建设与发布说明](docs/GITHUB_WIKI.md)）。
 
 | 文档 | 说明 |
 |------|------|
 | [架构](docs/zh/architecture.md) | 分层、接入（拉流、国标推流、JT1078）、VOD、端口、模块 |
+| [媒体与流规范](docs/zh/media-sources.md) | 来源模型、流标识、推拉流与播放契约 |
 | [录像计划](docs/zh/recording-plans.md) · [录制流程](docs/zh/recording-flow.md) | 一条流何时写盘，以及组写入器如何订阅 |
 | [快速入门](docs/zh/getting-started.md) | 安装、第一个摄像头 |
-| [配置说明](docs/zh/configuration.md) | YAML 参考 |
-| [API 文档](docs/zh/api-reference.md) | REST API |
+| [配置规范](docs/zh/configuration.md) | 加载顺序、默认值、字段约束与敏感信息 |
+| [API 与 OpenAPI](docs/zh/api-reference.md) | 认证、权限、错误与资源导航 |
+| [安全规范](docs/zh/security.md) · [开发与验证](docs/zh/development.md) | 认证边界、最小暴露、代码修改与验收规则 |
 | [GB28181](docs/zh/gb28181-guide.md) | 国标设备、回放、对讲 |
 | [VoIP 呼叫与对讲](docs/zh/voip.md) | SIP 终端、PBX、网页外呼、WebRTC 双向对讲和通话记录 |
 | [实时转码](docs/zh/transcoding-deployment.md) · [转码架构](docs/zh/transcoding-design.md) | FFmpeg / GStreamer、任务启停和派生输出 |
-| [JT1078 / JT808](docs/zh/configuration.md#jt1078-推流配置) | `:1078` 媒体收流，以及可选的 `:808` 信令 |
+| [JT1078 / JT808](docs/zh/configuration.md#jt1078--jt808实验性) | `:1078` 媒体收流，以及可选的 `:808` 信令 |
 | [ONVIF](docs/zh/onvif-guide.md) | 发现、云台 |
 | [摄像头指南](docs/zh/camera-guide.md) | RTSP / HTTP 接入 |
 | [Home Assistant / HACS](docs/zh/home-assistant.md) | 安装、流发布、事件、录像、云台与 WebRTC |
@@ -201,6 +292,7 @@ cmd/lalmax-nvr/        # 程序入口
 internal/              # 核心模块
   ai/                  # AI 推理
   api/                 # REST API + 流代理
+  auth/                # HTTP 与媒体协议的共享鉴权策略
   autodiscover/        # ONVIF WS-Discovery / Hello
   ban/                 # 流封禁管理
   camera/              # 摄像头生命周期管理
@@ -209,16 +301,15 @@ internal/              # 核心模块
   config/              # YAML 配置
   dlna/                # UPnP MediaServer（局域网发现、直播与录像浏览）
   docsportal/          # 内嵌 API 文档（`/docs/`）
+  emby/                # Emby 媒体库浏览与流接入
   event/               # 事件总线
   ftp/                 # FTP 服务
   gb28181/             # GB28181 SIP 服务（设备管理、级联、回放、对讲）
-  voip/                # SIP VoIP 信令、注册、呼叫及 WebRTC 对讲接入
   health/              # 摄像头健康监控
   iptv/                # M3U 导入、HLS 代理与频道发布
   jt808/               # JT/T 808 信令（注册鉴权、直播、回放、检索、上传、云台）
   linkage/             # 告警规则联动（录像、云台、Webhook）
   media/               # lalmax 引擎适配器
-  relay/               # 流中继
   merge/               # 周期合并 + 滚动小时桶
   metrics/             # Prometheus 指标
   middleware/          # HTTP 中间件
@@ -229,11 +320,16 @@ internal/              # 核心模块
   onvif/               # ONVIF 客户端适配器（NVR 侧）
   recorder/            # lalmax 组写入器、record task、MJPEG/HTTP-JPEG 采集器
   rediscovery/         # 按序列号重新发现 ONVIF 设备 IP
+  relay/               # 流中继
+  sfubridge/           # 桥接 SFU 媒体轨道与 lal 媒体组
+  sfumeetui/           # 内嵌 SFU Meet 网页资源
   storage/             # SQLite / PostgreSQL / MySQL + 文件管理
   streamhistory/       # 流历史记录
+  transcode/           # 转码模板、任务与派生流
   ui/                  # 内嵌 SPA 静态文件
   upload/              # 文件上传处理
   vod/                 # 连续 VOD（HLS fMP4）
+  voip/                # SIP VoIP 信令、注册、呼叫及 WebRTC 对讲接入
   webdav/              # WebDAV 服务
   wsstream/            # WebSocket 流管理器（WebCodecs）
   xiaomi/              # 小米摄像头支持
@@ -242,24 +338,29 @@ third/
   lal/                 # lal 媒体库（vendored）
   lalmax/              # lalmax 扩展（vendored）
     jt1078/            # JT/T 1078 TCP/UDP 收流
+    sfu/               # WebRTC SFU 媒体与信令
 tools/
   jtsim/               # JT808 终端模拟器，同时推 JT1078
+  sfu-meet/            # 本地 SFU Meet 演示服务
 web/                   # Svelte 5 前端
 site/                  # 产品官网
+custom_components/
+  lalmax_nvr/          # 通过 HACS 分发的 Home Assistant 集成
 config/                # config.example.yaml（复制为 lalmax-nvr.yaml）
 scripts/               # 构建和管理脚本
 docker/                # Docker 构建资源
 tests/                 # 集成测试
-docs/                  # 文档（中文/英文）
+docs/                  # 技术规范、专题指南与 GitHub Wiki 源文件（中文/英文）
 ```
 
-> HLS、LL-HLS、HTTP-FLV、WS-FLV、WebRTC、fMP4、RTSP、RTMP 等播放协议，以及 RTMP/SRT/WHIP 接入，均由内嵌的 lalmax 引擎提供，不单独存在于 `internal/` 包中。JT1078 媒体在 `third/lalmax/jt1078`，JT808 信令在 `internal/jt808`。WebCodecs 在 `internal/wsstream`。
+> HLS、LL-HLS、HTTP-FLV、WS-FLV、WebRTC、fMP4、RTSP、RTMP 等播放协议，以及 RTMP/SRT/WHIP 接入，均由内嵌的 lalmax 引擎提供。JT1078 收流位于 `third/lalmax/jt1078`，JT808 信令位于 `internal/jt808`。浏览器的 WebCodecs 播放器位于 `web/`，通过 `internal/wsstream` 提供的 WebSocket 通道接收媒体数据。
 
 ## 贡献
 
 1. 提交前运行 `go vet ./...`
-2. 新功能附带测试
-3. 清晰的提交信息
+2. 文档变更运行 `python3 scripts/check_docs.py`
+3. 新功能附带测试
+4. 清晰的提交信息
 
 ## 许可证
 

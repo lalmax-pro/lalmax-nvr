@@ -20,16 +20,22 @@ services:
       dockerfile: Dockerfile
     environment:
       # NVR connection
-      - NVR_URL=http://host.docker.internal:9090
+      - NVR_URL=${NVR_URL:-http://host.docker.internal:9090}
       # NVR auth (base64 encoded "username:password")
       # Generate with: echo -n "admin:admin123" | base64
-      - NVR_AUTH=YWRtaW46YWRtaW4xMjM=
+      - NVR_AUTH=${NVR_AUTH:-YWRtaW46YWRtaW4xMjM=}
+      - NVR_AI_RULES_FILE=/etc/lalmax-nvr/ai-rules.json
+      - NVR_AI_ALARM_TOKEN=${NVR_AI_ALARM_TOKEN:-}
+      - NVR_RTSP_HOST=${NVR_RTSP_HOST:-host.docker.internal}
+      - NVR_RTSP_PLAYBACK_TOKENS=${NVR_RTSP_PLAYBACK_TOKENS:-}
+      - RTSP_USER=${RTSP_USER:-}
+      - RTSP_PASSWORD=${RTSP_PASSWORD:-}
       # YOLO configuration
-      - YOLO_MODEL=yolov8n.pt
-      - CONFIDENCE=0.5
-      - NMS_THRESHOLD=0.4
+      - YOLO_MODEL=${NVR_AI_YOLO_MODEL:-yolov8n.pt}
+      - CONFIDENCE=${NVR_AI_CONFIDENCE:-0.5}
+      - NMS_THRESHOLD=${NVR_AI_NMS_THRESHOLD:-0.4}
       # Frame processing
-      - FRAME_SKIP=5  # Process every 5th frame
+      - FRAME_SKIP=${NVR_AI_FRAME_SKIP:-5}
       - SYNC_INTERVAL=30  # Sync camera list every 30 seconds
       - RTSP_PORT=15544  # lalmax RTSP port
       # Object tracking (supervision library)
@@ -48,6 +54,8 @@ services:
       - STATIONARY_THRESHOLD=50  # Processed frames with unchanged position before an object is stationary
       # Health check port
       - PORT=8080
+    volumes:
+      - ${NVR_AI_RULES_PATH:-./config/ai-rules.example.json}:/etc/lalmax-nvr/ai-rules.json:ro
     extra_hosts:
       - "host.docker.internal:host-gateway"
     ports:

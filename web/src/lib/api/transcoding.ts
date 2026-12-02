@@ -12,7 +12,7 @@ export interface TranscodeJob {
   run_policy: 'always' | 'manual' | 'on_demand'; generation: number; stopped_by_user?: boolean;
 }
 export interface TranscodeVariant {
-  id: string; job_id: string; source_id: string; state: string; error_code?: string; retry_at?: string;
+  id: string; job_id: string; source_id: string; generation: number; run_policy: TranscodeJob["run_policy"]; state: string; error_code?: string; retry_at?: string;
 }
 // Read-only catalog for a single logical source. The server verifies the job
 // belongs to this source before issuing any actual playback target.
@@ -66,22 +66,39 @@ export function transcodeJobAction(job: TranscodeJob, action: 'start' | 'stop' |
 export interface TranscodeDemandLease {
   token: string; job_id: string; generation: number; expires_at: string;
 }
-export function acquireTranscodeDemandLease(jobID: string, generation: number, waitMs = 20000) {
+function acquireDemandLease(path: string, generation: number, waitMs: number) {
   if (!Number.isSafeInteger(waitMs) || waitMs < 1 || waitMs > 20000) throw new Error('waitMs must be 1–20000');
-  return apiRequest<{lease: TranscodeDemandLease; runtime: {state: string}}>(
-    `/transcoding/jobs/${encodeURIComponent(jobID)}/leases?generation=${generation}&wait_ms=${waitMs}`,
-    {method:'POST'},
+  return apiRequest<{ lease: TranscodeDemandLease; runtime: { state: string } }>(
+    `${path}?generation=${generation}&wait_ms=${waitMs}`, { method: 'POST' },
   );
 }
-export function renewTranscodeDemandLease(token: string) {
-  return apiRequest<TranscodeDemandLease>(
-    `/transcoding/leases/renew`, {method:'POST', body:JSON.stringify({token})},
-  );
+
+function controlDemandLease<T>(path: string, token: string) {
+  return apiRequest<T>(path, { method: 'POST', body: JSON.stringify({ token }) });
 }
-export function releaseTranscodeDemandLease(token: string) {
-  return apiRequest<void>(
-    `/transcoding/leases/release`, {method:'POST', body:JSON.stringify({token})},
-  );
+
+function sourceVariantsPath(streamID: string) {
+  return `/streams/${encodeURIComponent(streamID)}/variants`;
+}
+
+export function acquireTranscodeDemandLease(streamID: string, jobID: string, generation: number, waitMs = 20000) {
+  return acquireDemandLease(`${sourceVariantsPath(streamID)}/${encodeURIComponent(jobID)}/leases`, generation, waitMs);
+}
+export function renewTranscodeDemandLease(streamID: string, token: string) {
+  return controlDemandLease<TranscodeDemandLease>(`${sourceVariantsPath(streamID)}/leases/renew`, token);
+}
+export function releaseTranscodeDemandLease(streamID: string, token: string) {
+  return controlDemandLease<void>(`${sourceVariantsPath(streamID)}/leases/release`, token);
+}
+
+export function acquireAdminTranscodeDemandLease(jobID: string, generation: number, waitMs = 20000) {
+  return acquireDemandLease(`/transcoding/jobs/${encodeURIComponent(jobID)}/leases`, generation, waitMs);
+}
+export function renewAdminTranscodeDemandLease(token: string) {
+  return controlDemandLease<TranscodeDemandLease>('/transcoding/leases/renew', token);
+}
+export function releaseAdminTranscodeDemandLease(token: string) {
+  return controlDemandLease<void>('/transcoding/leases/release', token);
 }
 
 export interface CapabilityReport {

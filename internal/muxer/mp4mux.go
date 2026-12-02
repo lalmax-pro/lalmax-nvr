@@ -216,13 +216,13 @@ func (m *MP4Muxer) ensureFileLocked() error {
 	return nil
 }
 
-func (m *MP4Muxer) appendSampleLocked(t *track, data []byte, pts, duration, cts time.Duration, audio bool) error {
+func (m *MP4Muxer) appendSampleLocked(t *track, data []byte, nalus [][]byte, pts, duration, cts time.Duration, audio bool) error {
 	if audio && t.audioCodec == "opus" && !t.opusPrimed {
 		// The edit list removes 80 ms of decoder priming. Supply it as silence
 		// rather than discarding the first 80 ms of the live source.
 		t.opusPrimed = true
 		priming := []byte{0xfb, 0x04, 0xff, 0xfe, 0xff, 0xfe, 0xff, 0xfe, 0xff, 0xfe}
-		if err := m.appendSampleLocked(t, priming, pts, opusPriming, 0, true); err != nil {
+		if err := m.appendSampleLocked(t, priming, nil, pts, opusPriming, 0, true); err != nil {
 			t.opusPrimed = false
 			return err
 		}
@@ -244,20 +244,26 @@ func (m *MP4Muxer) appendSampleLocked(t *track, data []byte, pts, duration, cts 
 		}
 		size = uint32(n)
 	} else {
-		nal := stripAnnexBPrefix(data)
-		if len(nal) == 0 {
-			return errors.New("empty nal")
+		if len(nalus) == 0 {
+			return errors.New("empty access unit")
+		}
+		for _, nal := range nalus {
+			if len(nal) == 0 {
+				return errors.New("empty nal")
+			}
 		}
 		var lenBuf [4]byte
-		binary.BigEndian.PutUint32(lenBuf[:], uint32(len(nal)))
-		if _, err := m.file.Write(lenBuf[:]); err != nil {
-			return fmt.Errorf("write nal length: %w", err)
+		for _, nal := range nalus {
+			binary.BigEndian.PutUint32(lenBuf[:], uint32(len(nal)))
+			if _, err := m.file.Write(lenBuf[:]); err != nil {
+				return fmt.Errorf("write nal length: %w", err)
+			}
+			if _, err := m.file.Write(nal); err != nil {
+				return fmt.Errorf("write nal: %w", err)
+			}
+			size += uint32(4 + len(nal))
+			sync = sync || isSyncNAL(nal, t.isH265)
 		}
-		if _, err := m.file.Write(nal); err != nil {
-			return fmt.Errorf("write nal: %w", err)
-		}
-		size = uint32(4 + len(nal))
-		sync = isSyncNAL(nal, t.isH265)
 	}
 	t.samples = append(t.samples, sample{
 		offset:   offset,
@@ -284,7 +290,22 @@ func (m *MP4Muxer) WriteSample(trackID int, data []byte, pts time.Duration, dura
 	if t == nil {
 		return fmt.Errorf("track %d not found", trackID)
 	}
-	return m.appendSampleLocked(t, data, pts, duration, 0, false)
+	return m.appendSampleLocked(t, nil, [][]byte{stripAnnexBPrefix(data)}, pts, duration, 0, false)
+}
+
+// WriteVideoAccessUnit writes all NALUs of one picture as a single AVCC sample.
+func (m *MP4Muxer) WriteVideoAccessUnit(trackID int, nalus [][]byte, pts, duration time.Duration) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	if m.closed {
+		return errors.New("muxer is closed")
+	}
+	t := m.findTrackLocked(trackID)
+	if t == nil || t.isAudio {
+		return fmt.Errorf("video track %d not found", trackID)
+	}
+	return m.appendSampleLocked(t, nil, nalus, pts, duration, 0, false)
 }
 
 // SetLastVideoSampleDuration uses the next decode timestamp to finalize the
@@ -325,7 +346,7 @@ func (m *MP4Muxer) WriteTimedSample(trackID int, data []byte, dts, pts, duration
 	if duration < time.Millisecond {
 		duration = time.Millisecond
 	}
-	return m.appendSampleLocked(t, data, dts, duration, pts-dts, t.isAudio)
+	return m.appendSampleLocked(t, data, [][]byte{stripAnnexBPrefix(data)}, dts, duration, pts-dts, t.isAudio)
 }
 
 // WriteAudioSample writes a raw AAC/G.711 frame as a sample to the specified audio track.
@@ -343,7 +364,7 @@ func (m *MP4Muxer) WriteAudioSample(trackID int, data []byte, pts time.Duration,
 	if !t.isAudio {
 		return fmt.Errorf("track %d is not an audio track", trackID)
 	}
-	return m.appendSampleLocked(t, data, pts, duration, 0, true)
+	return m.appendSampleLocked(t, data, nil, pts, duration, 0, true)
 }
 
 // WriteOpusSampleWithGapFill inserts bounded Opus silence packets for gaps
@@ -373,7 +394,7 @@ func (m *MP4Muxer) WriteOpusSampleWithGapFill(trackID int, data []byte, pts, dur
 			const maxGap = 60 * time.Second
 			// Bound work before rounding, also avoiding duration overflow for a corrupt clock.
 			if gap > maxGap+time.Millisecond {
-				return gap, m.appendSampleLocked(t, data, pts, duration, 0, true)
+				return gap, m.appendSampleLocked(t, data, nil, pts, duration, 0, true)
 			}
 			units := (gap + quantum/2) / quantum
 			fill := units * quantum
@@ -399,7 +420,7 @@ func (m *MP4Muxer) WriteOpusSampleWithGapFill(trackID int, data []byte, pts, dur
 				}
 				for _, frame := range frames {
 					for fill >= frame.duration {
-						if err := m.appendSampleLocked(t, frame.packet, end, frame.duration, 0, true); err != nil {
+						if err := m.appendSampleLocked(t, frame.packet, nil, end, frame.duration, 0, true); err != nil {
 							return 0, err
 						}
 						end += frame.duration
@@ -409,7 +430,7 @@ func (m *MP4Muxer) WriteOpusSampleWithGapFill(trackID int, data []byte, pts, dur
 			}
 		}
 	}
-	return unfilled, m.appendSampleLocked(t, data, pts, duration, 0, true)
+	return unfilled, m.appendSampleLocked(t, data, nil, pts, duration, 0, true)
 }
 
 // Duration returns the total duration of all written samples.

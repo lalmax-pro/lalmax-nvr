@@ -9,7 +9,7 @@
 [![Docker](https://img.shields.io/badge/Docker-2496ED?style=flat&logo=docker&logoColor=white)](https://www.docker.com/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow?style=flat)](LICENSE)
 
-A lightweight Network Video Recorder built on [lalmax](https://github.com/q191201771/lal) media engine. Single binary, zero dependencies.
+A lightweight Network Video Recorder built on the [lal](https://github.com/q191201771/lal) / [lalmax](https://github.com/q191201771/lalmax) media stack. The core service ships as a single binary without CGO; optional transcoding and media tooling can use FFmpeg / GStreamer.
 
 This project was inspired by MiBeeNVR, and has since been developed into a dedicated NVR focused on the `lal` / `lalmax` media stack.
 
@@ -29,27 +29,92 @@ H.264/H.265 playback depends on client codec support; HEVC WebRTC requires an NV
 
 ## Screenshots
 
-![Login](docs/images/login-light.png)
-![Monitoring](docs/images/dashboard-light.jpg)
-![Statistics](docs/images/stats-light.png)
-![Device manager](docs/images/devices-light.png)
-![Live preview](docs/images/live-light.jpg)
-![Recordings](docs/images/recordings-light.jpg)
-![Events](docs/images/events-light.png)
-![Streams](docs/images/streams-light.png)
-![Users](docs/images/users-light.png)
-![Settings](docs/images/settings-light.png)
+These screenshots show the light-theme interface using demo cameras and recordings.
+
+<table>
+  <tr>
+    <td align="center" width="50%">
+      <a href="docs/images/login-light.png"><img src="docs/images/login-light.png" alt="Login" width="100%"></a>
+      <br><strong>Login</strong>
+    </td>
+    <td align="center" width="50%">
+      <a href="docs/images/dashboard-light.jpg"><img src="docs/images/dashboard-light.jpg" alt="Monitoring" width="100%"></a>
+      <br><strong>Monitoring</strong>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
+      <a href="docs/images/ai-detection-live.png"><img src="docs/images/ai-detection-live.png" alt="Live AI detection with bounding boxes, people count and object categories" width="100%"></a>
+      <br><strong>Live AI detection</strong>
+    </td>
+    <td align="center" width="50%">
+      <a href="docs/images/ai-multimodal-analysis.png"><img src="docs/images/ai-multimodal-analysis.png" alt="Multimodal analysis of a pedestrian frame with the risk level undetermined" width="100%"></a>
+      <br><strong>Multimodal analysis</strong>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
+      <a href="docs/images/stats-light.png"><img src="docs/images/stats-light.png" alt="Statistics" width="100%"></a>
+      <br><strong>Statistics</strong>
+    </td>
+    <td align="center" width="50%">
+      <a href="docs/images/devices-light.png"><img src="docs/images/devices-light.png" alt="Device manager" width="100%"></a>
+      <br><strong>Device manager</strong>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
+      <a href="docs/images/live-light.jpg"><img src="docs/images/live-light.jpg" alt="Live preview" width="100%"></a>
+      <br><strong>Live preview</strong>
+    </td>
+    <td align="center" width="50%">
+      <a href="docs/images/recordings-light.jpg"><img src="docs/images/recordings-light.jpg" alt="Recordings" width="100%"></a>
+      <br><strong>Recordings</strong>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
+      <a href="docs/images/events-light.png"><img src="docs/images/events-light.png" alt="Events" width="100%"></a>
+      <br><strong>Events</strong>
+    </td>
+    <td align="center" width="50%">
+      <a href="docs/images/streams-light.png"><img src="docs/images/streams-light.png" alt="Streams" width="100%"></a>
+      <br><strong>Streams</strong>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
+      <a href="docs/images/users-light.png"><img src="docs/images/users-light.png" alt="Users" width="100%"></a>
+      <br><strong>Users</strong>
+    </td>
+    <td align="center" width="50%">
+      <a href="docs/images/settings-light.png"><img src="docs/images/settings-light.png" alt="Settings" width="100%"></a>
+      <br><strong>Settings</strong>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
+      <a href="docs/images/transcoding-capabilities-light.png"><img src="docs/images/transcoding-capabilities-light.png" alt="FFmpeg capability check" width="100%"></a>
+      <br><strong>FFmpeg capability check</strong>
+    </td>
+    <td align="center" width="50%">
+      <a href="docs/images/transcoding-light.jpg"><img src="docs/images/transcoding-light.jpg" alt="Transcoded stream preview" width="100%"></a>
+      <br><strong>Transcoded stream preview</strong>
+    </td>
+  </tr>
+</table>
 
 ## Architecture
 
-lalmax-nvr is a business NVR on top of an embedded [lalmax](https://github.com/q191201771/lal) engine. Each camera is ingested **once**.
+lalmax-nvr uses the embedded [lalmax](https://github.com/q191201771/lalmax) media engine by default. Sources ingested into lalmax can share one stream group across live playback and recording.
 
 ```mermaid
 flowchart LR
-  Cam[Camera RTSP / ONVIF] -->|pull| Group[lalmax group]
+  Cam[RTSP / ONVIF / Xiaomi cameras] -->|pull| Group[lalmax group]
   GB[GB28181] -->|RTP push after INVITE| Group
   JT[JT1078] -->|TCP/UDP :1078| Group
   Push[RTMP / SRT / WHIP / RTSP publish] --> Group
+  Sources[IPTV / Emby] -->|ingest| Group
 
   Phone[SIP phone / video door station] -->|REGISTER / INVITE| VoIPSIP[VoIP SIP signaling]
   VoIPSIP <-->|REGISTER / outbound calls| PBX[Upstream SIP PBX]
@@ -63,17 +128,18 @@ flowchart LR
   Group --> Live[HLS / FLV / WebRTC / fMP4 / RTSP]
   Group -->|AddSubscriber| Rec[Group writer]
   Plan[Recording plan] -->|write switch| Rec
-  Rec --> Disk[(MP4 + SQLite / PostgreSQL / MySQL)]
-  VoIPSIP -->|call history| Disk
-  Disk --> VOD[Continuous VOD]
+  Rec --> Disk[(Recording files)]
+  Rec -->|recording index| DB[(SQLite / PostgreSQL / MySQL)]
+  VoIPSIP -->|call history| DB
+  Disk --> VOD[File playback / continuous VOD]
+  DB --> VOD
 ```
 
-- **lalmax** — ingest, protocol conversion, live fan-out (including `rtsp://host:15544/live/{id}`)
-- **NVR** — cameras, ONVIF/GB28181, a **group subscriber** whose disk writing follows the stream plan, rolling hour merge, health, Web UI
-- **`media.mode: embedded`** — engine in-process, so recording can `AddSubscriber` on the lalmax group. `http` talks to an external lalmax and keeps a record task
-- MJPEG / HTTP JPEG / timelapse still write through their own collectors (lalmax limitation)
+- **NVR service** manages camera lifecycle, ONVIF discovery, GB28181 and JT808 signaling, recording plans, segment merging, monitoring, and the Web UI.
+- **Recording paths** use a group subscriber for eligible H.264/H.265 streams in embedded mode. External lalmax (`media.mode: http`) and adaptive plans use recording tasks. MJPEG, HTTP JPEG, and timelapse use dedicated collectors.
+- **Integrations** include SIP VoIP, optional SFU meetings, and Home Assistant access to published cameras, events, and recordings. IPTV browser preview can use the HLS proxy before a channel enters lalmax for publication or recording.
 
-Full diagrams, ports, and module map: **[Architecture](docs/en/architecture.md)**. Database setup and SQLite migration: **[Database guide](docs/en/database-migration.md)**. Documentation index: **[docs/en](docs/en/README.md)**.
+[Detailed architecture and ports](docs/en/architecture.md) · [Recording flow](docs/en/recording-flow.md) · [VoIP](docs/en/voip.md) · [Home Assistant](docs/en/home-assistant.md) · [Database guide](docs/en/database-migration.md)
 
 ## Streaming Protocols
 
@@ -108,14 +174,37 @@ G.711 covers both A-law (PCMA) and µ-law (PCMU). Audio codecs not listed for a 
 - **Segment Merge**: Periodic backfill plus **rolling merge** into the current UTC hour file
 - **ONVIF**: WS-Discovery / Hello, PTZ, imaging, stream URI, encoding detect, IP self-heal, optional sub-stream
 - **Stream Management**: Runtime stream inventory, camera binding, optional **register as device** (does not start recording)
-- **Media Inputs**: Configure cameras, live URLs, IPTV, Emby, and encoder push from one place, with a source overview. Jellyfin, Plex, and local files are not supported yet ([overview](docs/en/media-sources.md) · [IPTV guide](docs/en/iptv.md) · [Emby guide](docs/en/emby.md))
+- **Media Inputs**: Configure cameras, live URLs, IPTV, Emby, and encoder push from one place, with a source overview. Stream management also provides a separate uploaded-video (`local_video`) path; Jellyfin, Plex, and general NAS media libraries are not supported yet ([overview](docs/en/media-sources.md) · [IPTV guide](docs/en/iptv.md) · [Emby guide](docs/en/emby.md))
 - **DLNA**: Optional UPnP MediaServer — discover the NVR on the LAN and browse live streams and recordings on TVs or other DLNA players; configure `dlna.enabled` and the dedicated HTTP port (default `8200`) in `lalmax-nvr.yaml`
 - **Web UI**: Dark/light theme, responsive, i18n (EN/ZH), Chart.js dashboards
+- **AI zone intrusion** uses the optional `ai-detector` service to read lalmax RTSP, detect people entering configured zones, and archive the trigger frame in the event center. See the [setup guide](docs/zh/ai-setup-guide.md#独立-ai-区域布控).
 - **Home Assistant**: Camera entities for selected streams, detection events and automations, recording playback, PTZ and optional WebRTC; install the HA integration through HACS ([guide](docs/en/home-assistant.md))
-- **Smart home and file access**: MQTT recording triggers and WebDAV storage browsing; FTP currently has a [hash-password authentication limitation](docs/en/ftp-integration.md)
+- **Smart home and file access**: MQTT recording triggers, WebDAV storage browsing, and [FTP with global-account bcrypt authentication](docs/en/ftp-integration.md)
 - **Health Monitoring**: Multi-layer camera health detection, auto-remediation, connection quality metrics (uptime, MTBF)
-- **Single Binary**: Zero dependencies, embedded SPA, `CGO_ENABLED=0`
+- **Single-Binary Core**: Embedded SPA and `CGO_ENABLED=0`; optional transcoding, snapshots, and media inspection can use FFmpeg / GStreamer tools
 - **Xiaomi Support**: CS2 P2P protocol, cloud auth (community-driven)
+
+<details>
+  <summary>Zone intrusion alarm and snapshot</summary>
+
+  ![Zone intrusion alarms in the NVR event list](docs/images/ai-events.png)
+
+  ![Zone intrusion event and its snapshot in the NVR event center](docs/images/ai-intrusion.png)
+
+</details>
+
+<details>
+  <summary>AI detection history, bounding boxes and mobile layout</summary>
+
+  ![Latest AI detection frame, per-frame counts and recent history](docs/images/ai-detection-history.png)
+
+  ![Detection preview with bounding boxes, confidence scores and tracking IDs](docs/images/ai-detection-webhook.png)
+
+  <img src="docs/images/ai-detection-mobile.png" alt="AI detection preview and per-frame counts on mobile" width="390">
+
+</details>
+
+The AI screenshots use fixed-camera pedestrian footage by Taurus Media Technik, released under CC0 1.0. [Test footage](https://commons.wikimedia.org/wiki/File:Video_Codec_Test_pedestrian_area_1080p25.y4m.webm)
 
 ## Quick Start
 
@@ -174,11 +263,13 @@ See [Configuration](docs/en/configuration.md) for full reference.
 
 ## Documentation
 
-Full catalog: **[docs/en/README.md](docs/en/README.md)**.
+Full catalog: **[docs/en/README.md](docs/en/README.md)** · **[Technical specification (Chinese)](docs/zh/README.md)** · **[GitHub Wiki](https://github.com/lalmax-pro/lalmax-nvr/wiki)** ([publishing guide](docs/GITHUB_WIKI.md)).
 
 | Document | Description |
 |----------|-------------|
 | [Architecture](docs/en/architecture.md) | Layers, ingest (pull, GB push, JT1078), VOD, ports, modules |
+| [Media and stream specification](docs/zh/media-sources.md) | Source model, stream IDs, ingest and playback contracts (Chinese) |
+| [Security](docs/zh/security.md) · [Development](docs/zh/development.md) | Access boundaries, code-change rules, and verification (Chinese) |
 | [Live transcoding](docs/zh/transcoding-deployment.md) | Setup, job lifecycle, and derived outputs (Chinese) |
 | [Recording plans](docs/en/recording-plans.md) · [Recording flow](docs/en/recording-flow.md) | When a stream is written, and how the group writer subscribes |
 | [Getting Started](docs/en/getting-started.md) | Install, first camera |
@@ -201,6 +292,7 @@ cmd/lalmax-nvr/        # Entry point
 internal/              # Core packages
   ai/                  # AI inference
   api/                 # REST API handlers + stream proxy
+  auth/                # Shared HTTP and media authentication policies
   autodiscover/        # ONVIF WS-Discovery / Hello
   ban/                 # Stream ban management
   camera/              # Camera lifecycle manager
@@ -209,16 +301,15 @@ internal/              # Core packages
   config/              # YAML config
   dlna/                # UPnP MediaServer (LAN discovery, live streams, recordings)
   docsportal/          # Embedded API docs (`/docs/`)
+  emby/                # Emby library browsing and stream ingestion
   event/               # Event bus
   ftp/                 # FTP server
   gb28181/             # GB28181 SIP server (device mgmt, cascade, playback, intercom)
-  voip/                # SIP VoIP signaling, registration, calls, and WebRTC talk integration
   health/              # Camera health monitoring
   iptv/                # M3U import, HLS proxy, and channel publish
   jt808/               # JT/T 808 signaling (register, live, playback, query, upload, PTZ)
   linkage/             # Alarm-rule actions (record, PTZ preset, webhook)
   media/               # lalmax engine adapter
-  relay/               # Stream relay
   merge/               # Periodic + rolling segment merge
   metrics/             # Prometheus metrics
   middleware/          # HTTP middleware
@@ -229,11 +320,16 @@ internal/              # Core packages
   onvif/               # ONVIF client adapter (NVR-side)
   recorder/            # lalmax group writer; record tasks; MJPEG/HTTP-JPEG collectors
   rediscovery/         # Rediscover ONVIF device IPs by serial
+  relay/               # Stream relay
+  sfubridge/           # Bridges SFU tracks and lal media groups
+  sfumeetui/           # Embedded SFU Meet web assets
   storage/             # SQLite / PostgreSQL / MySQL + file manager
   streamhistory/       # Stream history tracking
+  transcode/           # Transcoding profiles, jobs, and derived streams
   ui/                  # Embedded SPA static files
   upload/              # File upload handling
   vod/                 # Continuous VOD (HLS fMP4)
+  voip/                # SIP VoIP signaling, registration, calls, and WebRTC talk integration
   webdav/              # WebDAV server
   wsstream/            # WebSocket stream manager (WebCodecs)
   xiaomi/              # Xiaomi camera support
@@ -242,27 +338,33 @@ third/
   lal/                 # Vendored lal media library
   lalmax/              # Vendored lalmax (lal + extensions)
     jt1078/            # JT/T 1078 TCP/UDP ingest
+    sfu/               # WebRTC SFU media and signaling
 tools/
   jtsim/               # JT808 terminal simulator that also publishes JT1078
+  sfu-meet/            # Local SFU Meet demo server
 web/                   # Svelte 5 frontend
 site/                  # Product website
+custom_components/
+  lalmax_nvr/          # Home Assistant integration distributed via HACS
 config/                # config.example.yaml (copy to lalmax-nvr.yaml)
 scripts/               # Build and management scripts
 docker/                # Docker build assets
 tests/                 # Integration tests
-docs/                  # Documentation (EN/ZH)
+docs/                  # Technical specs, task guides, and GitHub Wiki sources (EN/ZH)
 ```
 
 > Playback (HLS, LL-HLS, HTTP-FLV, WS-FLV, WebRTC, fMP4, RTSP, RTMP) and
-> RTMP/SRT/WHIP ingest are served by the embedded lalmax engine, not by
-> separate `internal/` packages. JT1078 media is `third/lalmax/jt1078`; JT808
-> signaling is `internal/jt808`. WebCodecs lives in `internal/wsstream`.
+> RTMP/SRT/WHIP ingest are served by the embedded lalmax engine. JT1078
+> media ingest is in `third/lalmax/jt1078`, and JT808 signaling is in
+> `internal/jt808`. The browser’s WebCodecs player is in `web/` and receives
+> media over the WebSocket transport in `internal/wsstream`.
 
 ## Contributing
 
 1. Run `go vet ./...` before submitting
-2. Add tests for new features
-3. Write clear commit messages
+2. Run `python3 scripts/check_docs.py` for documentation changes
+3. Add tests for new features
+4. Write clear commit messages
 
 ## License
 

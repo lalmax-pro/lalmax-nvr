@@ -87,7 +87,7 @@ func hxFeedH265(rec *H265Recorder, nals ...[]byte) {
 func hxFeedH264(rec *H264Recorder, nals ...[]byte) {
 	rec.frameCh = make(chan h264QueuedFrame, len(nals))
 	for _, nal := range nals {
-		rec.frameCh <- h264QueuedFrame{data: annexB(nal)}
+		rec.frameCh <- h264QueuedFrame{nalus: [][]byte{nal}}
 	}
 	close(rec.frameCh)
 	rec.writeFrames(make(chan struct{}))

@@ -1,7 +1,7 @@
 /**
  * Events API — unified NVR event center
  */
-import { apiRequest, getAuthToken } from './client';
+import { apiRequest, apiRequestBlob, getAuthToken } from './client';
 
 export type EventSource = 'health' | 'recorder' | 'ai' | 'mqtt';
 export type EventSeverity = 'info' | 'warning' | 'critical';
@@ -18,6 +18,7 @@ export interface NvrEvent {
   metadata: string;
   recording_id?: string;
   snapshot_path?: string;
+  has_snapshot?: boolean;
   started_at: string;
   ended_at?: string;
   acknowledged_at?: string;
@@ -60,6 +61,10 @@ export async function listEvents(params: EventsParams = {}): Promise<EventsRespo
 
 export async function getEvent(id: number, signal?: AbortSignal): Promise<NvrEvent> {
   return apiRequest<NvrEvent>(`/events/${id}`, { signal });
+}
+
+export function getEventSnapshot(id: number, signal?: AbortSignal): Promise<Blob> {
+  return apiRequestBlob(`/events/${id}/snapshot`, { signal });
 }
 
 export async function acknowledgeEvent(id: number, signal?: AbortSignal): Promise<{ status: string }> {

@@ -52,6 +52,7 @@ services:
     volumes:
       - ./data:/data
     environment:
+      - NVR_AI_ALARM_TOKEN=${NVR_AI_ALARM_TOKEN:-}
       - NVR_DATA_DIR=/data
       # Match the UID/GID of the host user who owns ./data
       # Defaults to 1000:1000 if omitted

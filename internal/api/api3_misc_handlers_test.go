@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/lalmax-pro/lalmax-nvr/internal/auth"
 	"github.com/lalmax-pro/lalmax-nvr/internal/config"
 	"github.com/lalmax-pro/lalmax-nvr/internal/emby"
 	"github.com/lalmax-pro/lalmax-nvr/internal/media"
@@ -511,6 +512,7 @@ func TestApi3TranscodeJobsLifecycle(t *testing.T) {
 	}}
 	h := NewHandler(db, store, noopAuthMW(), nil, nil, "", nil, nil)
 	h.SetMediaEngine(engine)
+	h.SetTranscodePlaybackAuthorization(auth.NewMediaAuthorizer())
 	h.SetTranscodeService(transcode.NewService(db, nil, nil, transcode.Config{}))
 	router := api3TranscodeRouter(h)
 
@@ -666,6 +668,7 @@ func TestApi3TranscodeDerivedPlayback(t *testing.T) {
 	}}
 	h := NewHandler(db, store, noopAuthMW(), nil, nil, "", nil, nil)
 	h.SetMediaEngine(engine)
+	h.SetTranscodePlaybackAuthorization(auth.NewMediaAuthorizer())
 	h.SetTranscodeService(transcode.NewService(db, nil, nil, transcode.Config{}))
 	router := api3TranscodeRouter(h)
 

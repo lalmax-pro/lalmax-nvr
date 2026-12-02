@@ -226,6 +226,8 @@ type EventManagementRepository interface {
 	DeleteEvent(ctx context.Context, id int64) error
 	GetEvent(ctx context.Context, id int64) (*model.Event, error)
 	ListEvents(ctx context.Context, filter EventsFilter) ([]model.Event, int, error)
+	InsertAIAlarm(ctx context.Context, externalID string, event model.Event, snapshotJPEG []byte) (id int64, created bool, err error)
+	GetEventSnapshot(ctx context.Context, id int64) ([]byte, error)
 }
 
 // FeatureFlagRepository reads and updates runtime feature flags.

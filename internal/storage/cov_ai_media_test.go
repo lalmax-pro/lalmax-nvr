@@ -88,9 +88,12 @@ func TestCovAIAnalyses(t *testing.T) {
 		TriggerDetections: []multimodal.TriggerDetection{
 			{Label: "person", Confidence: 0.8, Box: [4]float32{0, 0, 10, 10}},
 		},
-		Metadata: map[string]string{"provider": "test"},
+		Metadata:  map[string]string{"provider": "test"},
+		RiskLevel: multimodal.RiskLevelCaution,
+		Evidence:  []string{"Person standing in the traffic lane"},
 	}
 	require.NoError(t, db.InsertAIAnalysis(ctx, value))
+	require.Equal(t, map[string]string{"provider": "test"}, value.Metadata)
 
 	// Zero timestamp defaults to now.
 	zeroTS := multimodal.AnalysisResult{CameraID: "cam2", Analysis: "empty scene", Labels: []string{}}
@@ -122,7 +125,9 @@ func TestCovAIAnalyses(t *testing.T) {
 		require.Equal(t, "https://example.com/frame.jpg", res.ImageURL)
 		require.Len(t, res.TriggerDetections, 1)
 		require.Equal(t, "person", res.TriggerDetections[0].Label)
-		require.Equal(t, "test", res.Metadata["provider"])
+		require.Equal(t, value.RiskLevel, res.RiskLevel)
+		require.Equal(t, value.Evidence, res.Evidence)
+		require.Equal(t, value.Metadata, res.Metadata)
 	}
 	require.True(t, found)
 

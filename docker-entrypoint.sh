@@ -21,6 +21,10 @@ if [ ! -d "$NVR_DATA_DIR" ]; then
     exit 1
 fi
 
+# The runtime UID may not have a writable home directory. Persist the plugin
+# registry in /data so each gst-inspect invocation can reuse the scan.
+export GST_REGISTRY="${GST_REGISTRY:-$NVR_DATA_DIR/.gst-registry-$(uname -m).bin}"
+
 # --- Root setup: fix ownership then drop privileges ---
 if [ "$(id -u)" = "0" ]; then
     # Ensure data directory is writable

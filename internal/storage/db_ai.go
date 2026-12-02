@@ -4,11 +4,19 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"strings"
 	"time"
 
 	"github.com/lalmax-pro/lalmax-nvr/internal/ai"
 	"github.com/lalmax-pro/lalmax-nvr/internal/ai/multimodal"
+)
+
+// Keep result details in the existing metadata column so histories still copy
+// between SQLite, PostgreSQL and MySQL using the same schema.
+const (
+	aiRiskLevelKey = "_nvr_risk_level"
+	aiEvidenceKey  = "_nvr_risk_evidence"
 )
 
 type AIHistoryFilter struct {
@@ -45,6 +53,20 @@ func (d *DB) createAITables(ctx context.Context) error {
 	}
 	if _, err := d.execContext(ctx, analysisSQL); err != nil {
 		return err
+	}
+	if d.driver == DriverMySQL {
+		// Older MySQL schemas translate TEXT columns with defaults to VARCHAR(191).
+		// Structured evidence can exceed that limit even when it contains one observation.
+		var metadataType string
+		if err := d.queryRowContext(ctx, `SELECT DATA_TYPE FROM information_schema.COLUMNS
+			WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'ai_analyses' AND COLUMN_NAME = 'metadata_json'`).Scan(&metadataType); err != nil {
+			return fmt.Errorf("inspect MySQL AI analysis metadata: %w", err)
+		}
+		if metadataType == "varchar" {
+			if _, err := d.execContext(ctx, "ALTER TABLE ai_analyses MODIFY COLUMN metadata_json MEDIUMTEXT NOT NULL"); err != nil {
+				return fmt.Errorf("widen MySQL AI analysis metadata: %w", err)
+			}
+		}
 	}
 	_, _ = d.execContext(ctx, `CREATE INDEX IF NOT EXISTS idx_ai_detections_camera_time ON ai_detections(camera_id, timestamp DESC)`)
 	_, _ = d.execContext(ctx, `CREATE INDEX IF NOT EXISTS idx_ai_analyses_camera_time ON ai_analyses(camera_id, timestamp DESC)`)
@@ -89,7 +111,22 @@ func (d *DB) InsertAIAnalysis(ctx context.Context, raw interface{}) error {
 	if err != nil {
 		return err
 	}
-	metadata, err := json.Marshal(result.Metadata)
+	attributes := result.Metadata
+	if result.RiskLevel != "" || len(result.Evidence) > 0 {
+		attributes = maps.Clone(attributes)
+		if attributes == nil {
+			attributes = make(map[string]string)
+		}
+		attributes[aiRiskLevelKey] = string(result.RiskLevel)
+		if len(result.Evidence) > 0 {
+			evidence, err := json.Marshal(result.Evidence)
+			if err != nil {
+				return err
+			}
+			attributes[aiEvidenceKey] = string(evidence)
+		}
+	}
+	metadata, err := json.Marshal(attributes)
 	if err != nil {
 		return err
 	}
@@ -162,6 +199,19 @@ func (d *DB) ListAIAnalyses(ctx context.Context, filter AIHistoryFilter) ([]mult
 		_ = json.Unmarshal([]byte(labels), &result.Labels)
 		_ = json.Unmarshal([]byte(triggers), &result.TriggerDetections)
 		_ = json.Unmarshal([]byte(metadata), &result.Metadata)
+		if level := result.Metadata[aiRiskLevelKey]; level != "" {
+			result.RiskLevel = multimodal.NormalizeRiskLevel(level)
+		}
+		if evidence := result.Metadata[aiEvidenceKey]; evidence != "" {
+			if err := json.Unmarshal([]byte(evidence), &result.Evidence); err != nil {
+				result.Evidence = nil
+			}
+		}
+		if result.RiskLevel != "" && len(result.Evidence) == 0 {
+			result.RiskLevel = multimodal.RiskLevelUnknown
+		}
+		delete(result.Metadata, aiRiskLevelKey)
+		delete(result.Metadata, aiEvidenceKey)
 		out = append(out, result)
 	}
 	return out, total, rows.Err()
