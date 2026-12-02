@@ -162,10 +162,16 @@ func (p *PeriodRecord) Add(unixSec int64, v uint32) {
 		p.ringBuf[index].UnixSec = unixSec
 		p.ringBuf[index].V = v
 	}
-	if v > 0 && unixSec > p.lastVideoFrameUnixSec {
+	if v > 0 {
+		p.NoteVideoFrame(unixSec)
+	}
+}
+
+// NoteVideoFrame records arrival of a coded video packet without adding to a FPS bucket.
+func (p *PeriodRecord) NoteVideoFrame(unixSec int64) {
+	if unixSec > p.lastVideoFrameUnixSec {
 		p.lastVideoFrameUnixSec = unixSec
 	}
-	return
 }
 
 func (p *PeriodRecord) Clear() {

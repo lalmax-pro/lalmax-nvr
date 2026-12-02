@@ -140,6 +140,8 @@ type Group struct {
 	flvVideoAnnounced bool
 	//
 	inVideoFpsRecords base.PeriodRecord
+	lastRTSPVideoDTS uint32
+	hasRTSPVideoDTS  bool
 	//
 	hlsCalcSessionStatIntervalSec uint32
 	//

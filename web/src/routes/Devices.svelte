@@ -24,6 +24,7 @@
     GB28181Platform, AddPlatformRequest, PlatformEvent, PlatformStatus,
     DeviceRecordResponse, DiscoveredDevice
   } from '$lib/api';
+  import { getStreamStatus } from '$lib/api/streams';
   import { t } from '$lib/i18n';
   import { showToast } from '$lib/toast';
   import { formatFileSize, formatDate, formatDuration } from '$lib/format';
@@ -1344,46 +1345,46 @@
 <div class="min-h-screen th-bg-primary ">
   <main class="mx-auto px-3 sm:px-4 lg:px-6 py-4 sm:py-6" style="max-width: 1200px;">
     <!-- Header -->
-    <div class="flex items-center justify-between mb-6">
+    <div class="flex flex-col items-start gap-3 mb-6 sm:flex-row sm:items-center sm:justify-between">
       <div>
         <h1 class="text-2xl font-bold th-text-primary">{t('nav.devices')}</h1>
         <p class="text-sm th-text-secondary mt-1">{t('devices.subtitle')}</p>
       </div>
-      <div class="flex items-center gap-2">
+      <div class="flex flex-wrap items-center gap-2">
         {#if canDiscover}
           <button
             onclick={handleDiscoveryClick}
-            class="btn btn-primary flex items-center gap-2"
+            class="btn btn-primary flex items-center gap-2 whitespace-nowrap"
           >
-            <Search class="w-4 h-4" />
+            <Search class="w-4 h-4 shrink-0" />
             {showDiscovery ? t('devices.closeScan') : t('devices.scan')}
           </button>
         {/if}
         <button
           onclick={openAddForm}
-          class="btn btn-primary flex items-center gap-2"
+          class="btn btn-primary flex items-center gap-2 whitespace-nowrap"
         >
-          <CameraIcon class="w-4 h-4" />
+          <CameraIcon class="w-4 h-4 shrink-0" />
           {t('cameras.addCamera')}
         </button>
         <button
           onclick={loadDevices}
-          class="btn btn-secondary flex items-center gap-2"
+          class="btn btn-secondary flex items-center gap-2 whitespace-nowrap"
           disabled={loading}
         >
-          <RefreshCw class="w-4 h-4 {loading ? 'animate-spin' : ''}" />
+          <RefreshCw class="w-4 h-4 shrink-0 {loading ? 'animate-spin' : ''}" />
           {t('common.refresh')}
         </button>
       </div>
     </div>
 
     <!-- Tabs -->
-    <div class="flex gap-1 p-1 th-bg-secondary rounded-lg mb-6">
+    <div class="flex flex-wrap gap-1 p-1 th-bg-secondary rounded-lg mb-6">
       {#each tabs as tab}
         {@const TabIcon = getTabIcon(tab.icon)}
         <button
           onclick={() => handleTabChange(tab.id)}
-          class="flex items-center gap-2 px-4 py-2 rounded-md text-sm font-medium transition-colors
+          class="flex shrink-0 items-center gap-2 px-3 py-2 sm:px-4 rounded-md text-sm font-medium whitespace-nowrap transition-colors
             {activeTab === tab.id 
               ? 'bg-white dark:bg-gray-700 shadow-sm th-text-primary' 
               : 'th-text-secondary hover:th-text-primary'}"
@@ -2486,6 +2487,7 @@
           {/each}
           
           {#each pushStreams as stream}
+            {@const status = getStreamStatus(stream)}
             <div class="th-bg-secondary rounded-lg border th-border p-4">
               <div class="flex items-center justify-between">
                 <div class="flex items-center gap-3">
@@ -2506,8 +2508,8 @@
                   </div>
                 </div>
                 <div class="flex items-center gap-2">
-                  <span class="px-2 py-1 text-xs rounded-full {stream.active ? 'bg-green-100 text-green-800' : 'bg-gray-100 text-gray-600'}">
-                    {stream.active ? '活跃' : '空闲'}
+                  <span class="badge" class:badge-success={status === 'online'} class:badge-error={status === 'offline'} class:badge-neutral={status === 'waiting'}>
+                    {t(`streams.status.${status}`)}
                   </span>
                   <a href="#/streams/{encodeURIComponent(stream.stream_id)}" class="btn btn-sm btn-secondary">
                     详情

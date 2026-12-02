@@ -373,6 +373,9 @@ type SystemMetricSample struct {
 type StreamMetricSample struct {
 	Timestamp    int64   `json:"ts"`            // Unix seconds
 	InFPS        float64 `json:"in_fps"`        // publisher input frame rate
-	BitrateKbits int     `json:"bitrate_kbits"` // publisher bitrate (audio+video combined)
-	Subscribers  int     `json:"subscribers"`   // number of active subscribers
+	BitrateKbits int     `json:"bitrate_kbits"` // legacy input bitrate, zero if unavailable
+	InKbps       *int64  `json:"in_kbps"`
+	OutKbps      *int64  `json:"out_kbps"`
+	Subscribers  int     `json:"subscribers"` // reported playback sessions
+	UnknownOut   int     `json:"unknown_out"` // playback sessions without a measured rate
 }

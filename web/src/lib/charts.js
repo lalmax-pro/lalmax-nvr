@@ -266,55 +266,53 @@ export function updateSystemMetricChart(chart, samples, metric) {
  * Create a stream real-time metric chart (FPS / bitrate / subscribers).
  * @param {import('chart.js')} Chart
  * @param {HTMLCanvasElement} canvas
- * @param {{ ts: number; value: number }[]} samples
- * @param {string} label  y-axis label text
- * @param {string} unit   e.g. 'fps', 'Kbps', ''
- * @param {string} [color]  optional border color override
+ * @param {number[]} timestamps
+ * @param {{ label: string; color: string; values: (number | null)[] }[]} series
+ * @param {string} unit
  * @returns {import('chart.js').Chart | null}
  */
-export function createStreamMetricChart(Chart, canvas, samples, label, unit, color) {
+export function createStreamMetricChart(Chart, canvas, timestamps, series, unit) {
   if (!canvas) return null;
   const { gridColor, textColor } = getChartThemeColors();
-  const borderColor = color ?? 'rgba(56, 189, 248, 0.85)';
-  const fillColor = color ? color.replace(/[\d.]+\)$/, '0.08)') : 'rgba(56, 189, 248, 0.08)';
 
   return new Chart(canvas, {
     type: 'line',
     data: {
-      labels: samples.map((s) => fmtTimeSec(s.ts)),
-      datasets: [
-        {
-          label: `${label}${unit ? ' (' + unit + ')' : ''}`,
-          data: samples.map((s) => s.value),
-          borderColor: borderColor,
-          backgroundColor: fillColor,
-          fill: true,
-          tension: 0.35,
-          pointRadius: 0,
-          borderWidth: 1.5,
-        },
-      ],
+      datasets: series.map(({ label, color, values }) => ({
+        label,
+        data: streamMetricPoints(timestamps, values),
+        borderColor: color,
+        backgroundColor: color.replace(/[\d.]+\)$/, '0.08)'),
+        fill: series.length === 1,
+        tension: 0.15,
+        pointRadius: ({ dataset }) => dataset.data.length > 1 ? 0 : 3,
+        borderWidth: 1.5,
+      })),
     },
     options: {
       responsive: true,
       maintainAspectRatio: false,
       animation: false,
       plugins: {
-        legend: { display: false },
+        legend: { display: series.length > 1, labels: { color: textColor, boxWidth: 14 } },
         tooltip: {
           mode: 'index',
           intersect: false,
-          callbacks: { label: (ctx) => `${ctx.parsed.y} ${unit}` },
+          callbacks: {
+            title: ([item]) => item ? fmtTimeSec(item.parsed.x) : '',
+            label: (ctx) => `${ctx.dataset.label}: ${ctx.parsed.y}${unit ? ' ' + unit : ''}`,
+          },
         },
       },
       scales: {
         x: {
+          type: 'linear',
           grid: { color: gridColor },
-          ticks: { color: textColor, maxTicksLimit: 5, maxRotation: 0 },
+          ticks: { color: textColor, maxTicksLimit: 5, maxRotation: 0, callback: fmtTimeSec },
         },
         y: {
           grid: { color: gridColor },
-          ticks: { color: textColor, callback: (v) => v + (unit ? ' ' + unit : '') },
+          ticks: { color: textColor, precision: unit ? undefined : 0, callback: (v) => v + (unit ? ' ' + unit : '') },
           beginAtZero: true,
         },
       },
@@ -325,13 +323,25 @@ export function createStreamMetricChart(Chart, canvas, samples, label, unit, col
 /**
  * Update a stream metric chart in place without flicker.
  * @param {import('chart.js').Chart} chart
- * @param {{ ts: number; value: number }[]} samples
+ * @param {number[]} timestamps
+ * @param {{ label: string; values: (number | null)[] }[]} series
  */
-export function updateStreamMetricChart(chart, samples) {
-  if (!chart || !samples || samples.length === 0) return;
-  chart.data.labels = samples.map((s) => fmtTimeSec(s.ts));
-  chart.data.datasets[0].data = samples.map((s) => s.value);
+export function updateStreamMetricChart(chart, timestamps, series) {
+  for (const [index, dataset] of chart.data.datasets.entries()) {
+    dataset.data = streamMetricPoints(timestamps, series[index].values);
+    dataset.label = series[index].label;
+  }
   chart.update('none');
+}
+
+function streamMetricPoints(timestamps, values) {
+  const points = [];
+  for (const [index, time] of timestamps.entries()) {
+    const previous = timestamps[index - 1];
+    if (time - previous > 10) points.push({ x: previous + 5, y: null });
+    points.push({ x: time, y: values[index] });
+  }
+  return points;
 }
 
 /** Format Unix timestamp (seconds) as HH:MM:SS for stream charts */

@@ -15,6 +15,8 @@ export interface StreamPlayURL {
   backend: string;
 }
 
+export type StreamStatus = 'online' | 'offline' | 'waiting';
+
 export interface StreamInfo {
   engine: string;
   stream_id: string;
@@ -26,6 +28,7 @@ export interface StreamInfo {
   camera_name?: string;
   source_type: string;
   active: boolean;
+  status?: StreamStatus;
   gb28181_playing?: boolean;
   publisher?: StreamSessionStatus;
   subscribers?: StreamSessionStatus[];
@@ -38,6 +41,10 @@ export interface StreamInfo {
   source_url?: string;
 }
 
+export function getStreamStatus(stream: Pick<StreamInfo, 'status' | 'active' | 'gb28181_playing'>): StreamStatus {
+  return stream.status ?? (stream.active || stream.gb28181_playing ? 'online' : 'waiting');
+}
+
 export interface StreamsResponse {
   streams: StreamInfo[];
   total?: number;
@@ -48,6 +55,8 @@ export interface StreamsResponse {
 export interface ListStreamsParams {
   q?: string;
   managed?: boolean;
+  active?: boolean;
+  status?: StreamStatus;
   limit?: number;
   offset?: number;
 }
@@ -141,6 +150,8 @@ export async function listStreams(
   const searchParams = new URLSearchParams();
   if (params?.q) searchParams.set('q', params.q);
   if (params?.managed !== undefined) searchParams.set('managed', String(params.managed));
+  if (params?.active !== undefined) searchParams.set('active', String(params.active));
+  if (params?.status) searchParams.set('status', params.status);
   if (params?.limit !== undefined) searchParams.set('limit', String(params.limit));
   if (params?.offset !== undefined) searchParams.set('offset', String(params.offset));
 
@@ -225,8 +236,11 @@ export async function kickPublisher(streamId: string, signal?: AbortSignal): Pro
 export interface StreamMetricSample {
   ts: number;            // Unix seconds
   in_fps: number;        // publisher input frame rate
-  bitrate_kbits: number; // publisher bitrate (audio+video combined)
-  subscribers: number;   // number of active subscribers
+  bitrate_kbits: number; // legacy input bitrate
+  in_kbps?: number | null;
+  out_kbps?: number | null;
+  subscribers: number;   // playback sessions reported by the engine
+  unknown_out?: number;
 }
 
 export type StreamMetricsPeriod = '5m' | '15m' | '30m';

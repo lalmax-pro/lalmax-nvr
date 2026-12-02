@@ -81,7 +81,7 @@
 </script>
 
 <!-- Top Header Bar -->
-<header class="top-header">
+<header class="top-header" class:with-back={showBack}>
   <div class="top-header-inner">
     <div class="top-header-left">
       <!-- Mobile menu button -->
@@ -94,8 +94,8 @@
       </button>
       
       {#if showBack}
-        <button class="back-btn" onclick={goBack}>
-          <ArrowLeft size={20} />
+        <button class="back-btn" onclick={goBack} aria-label={backLabel || t('detail.back')}>
+          <ArrowLeft size={20} aria-hidden="true" />
           <span>{backLabel || t('detail.back')}</span>
         </button>
       {/if}
@@ -107,7 +107,7 @@
     <div class="top-header-right">
       <ThemeToggle />
       <LanguageSwitcher />
-      <button class="btn btn-ghost logout-btn" onclick={logout}>
+      <button class="btn btn-ghost logout-btn" onclick={logout} aria-label={t('nav.logout')}>
         <LogOut size={18} />
         <span class="logout-text">{t('nav.logout')}</span>
       </button>
@@ -221,6 +221,16 @@
     .logout-text {
       display: inline;
     }
+  }
+
+  @media (max-width: 639px) {
+    .with-back .top-header-inner { gap: 0.25rem; padding-inline: 0.75rem; }
+    .with-back .top-header-left { gap: 0.25rem; min-width: 0; }
+    .with-back .top-header-right { flex-shrink: 0; gap: 0.25rem; }
+    .with-back .back-btn { flex-shrink: 0; padding: 0.375rem; }
+    .with-back .back-btn span { display: none; }
+    .with-back .logo { overflow: hidden; }
+    .with-back .logo-text { display: block; overflow: hidden; text-overflow: ellipsis; }
   }
 
   /* Mobile menu button */
