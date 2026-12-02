@@ -4,6 +4,7 @@ export interface GB28181Channel {
   channel_id: string;
   name?: string;
   is_playing?: boolean;
+  play_requested?: boolean;
   media_active?: boolean;
   stop_state?: 'playing' | 'stop_pending' | 'cleanup_pending' | 'cleanup_failed' | 'stopped';
   dialog_closed?: boolean;
