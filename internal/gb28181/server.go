@@ -636,6 +636,7 @@ func (s *Server) ListDevices() []map[string]interface{} {
 		streams = s.gb.streams
 	}
 	s.store.RangeDevices(func(deviceID string, dev *Device) bool {
+		route := dev.messagingSnapshot()
 		channels := make([]map[string]interface{}, 0)
 		dev.Channels.Range(func(k, v any) bool {
 			ch := v.(*Channel)
@@ -648,7 +649,13 @@ func (s *Server) ListDevices() []map[string]interface{} {
 			if found && session.InternalID != "" {
 				streamID = session.InternalID
 			}
+			request, playRequested := dev.liveRequests.Load(ch.ChannelID)
+			if playRequested && !found && !route.online {
+				v, watched := dev.liveOfflineViewers.Load(ch.ChannelID)
+				playRequested = watched && v.(liveViewerEvidence).request == request && time.Now().Before(v.(liveViewerEvidence).until)
+			}
 			chInfo := map[string]interface{}{
+				"play_requested": playRequested,
 				"channel_id": ch.ChannelID,
 				"name":       ch.Name,
 				"is_playing": state.State == "playing" && !state.DialogClosed,
@@ -679,8 +686,8 @@ func (s *Server) ListDevices() []map[string]interface{} {
 		// Get device info from database
 		deviceInfo := map[string]interface{}{
 			"device_id":  deviceID,
-			"is_online":  dev.IsOnline,
-			"address":    dev.Address,
+			"is_online":  route.online,
+			"address":    route.address,
 			"gb_version": string(dev.GBVersion),
 			"channels":   channels,
 		}

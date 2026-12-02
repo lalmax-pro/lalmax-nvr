@@ -72,6 +72,7 @@ func NewConn(conn net.Conn, observer IGbObserver, lal logic.ILalServer) *Conn {
 	}
 
 	c.demuxer.OnFrame = c.OnFrame
+	c.demuxer.OnVideoNalu = c.onFrame
 
 	return c
 }
@@ -265,6 +266,10 @@ func (c *Conn) Demuxer(data []byte) error {
 }
 
 func (c *Conn) OnFrame(frame []byte, cid mpegps.PsStreamType, pts uint64, dts uint64) {
+	c.onFrame(frame, cid, pts, dts, false)
+}
+
+func (c *Conn) onFrame(frame []byte, cid mpegps.PsStreamType, pts uint64, dts uint64, continues bool) {
 	if c.lalSession == nil {
 		return
 	}
@@ -317,6 +322,7 @@ func (c *Conn) OnFrame(frame []byte, cid mpegps.PsStreamType, pts uint64, dts ui
 		pkt.Timestamp = int64(c.videoFrame.dts)
 		pkt.Pts = int64(c.videoFrame.pts)
 		pkt.Payload = frame
+		pkt.VideoAccessUnitContinues = continues
 		c.lalSession.FeedAvPacket(pkt)
 	}
 }

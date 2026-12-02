@@ -1332,7 +1332,7 @@
           !gb28181Loading && pendingGBStreams.size === 0 && !document.hidden) {
         void loadGB28181Devices(true);
       }
-    }, 10000);
+    }, 5000);
     return () => {
       stopHealth();
       clearInterval(healthFallback);
@@ -1631,6 +1631,9 @@
                         {@const streamKey = `${device.device_id}:${channel.channel_id}`}
                         {@const channelCamera = getGB28181ChannelCamera(device, channel.channel_id)}
                         {@const isChannelPlaying = channel.is_playing === true}
+                        {@const playRequested = channel.play_requested === true}
+                        {@const canStopPlay = isChannelPlaying || playRequested}
+                        {@const mediaPlaying = device.is_online && isChannelPlaying && channel.media_active === true}
                         {@const cleanupLabel = gb28181CleanupLabel(channel.stop_state)}
                         {@const isChannelPaused = channelCamera && (channelCamera.recording_paused || pausedCameras.has(channelCamera.id))}
                         
@@ -1640,8 +1643,8 @@
                             <div class="flex items-center gap-2">
                               <Video class="w-4 h-4 th-text-tertiary" />
                               <span class="text-sm font-medium th-text-primary">{channel.name || channel.channel_id}</span>
-                              <span class="px-1.5 py-0.5 text-xs rounded {cleanupLabel ? 'bg-amber-100 text-amber-800' : isChannelPlaying ? 'bg-green-100 text-green-800' : 'bg-gray-100 text-gray-600'}">
-                                {cleanupLabel || (isChannelPlaying ? '点播会话已建立' : '未点播')}
+                              <span class="px-1.5 py-0.5 text-xs rounded {cleanupLabel || (canStopPlay && !mediaPlaying) ? 'bg-amber-100 text-amber-800' : mediaPlaying ? 'bg-green-100 text-green-800' : 'bg-gray-100 text-gray-600'}">
+                                {cleanupLabel || (mediaPlaying ? '播放中' : !device.is_online && playRequested ? '等待设备上线' : canStopPlay ? '等待视频' : '未点播')}
                               </span>
                               <span class="px-1.5 py-0.5 text-xs rounded bg-gray-100 text-gray-600">
                                 {channel.media_active === true ? '媒体有数据' : channel.media_active === false ? '未检测到媒体' : '媒体状态未知'}
@@ -1681,12 +1684,12 @@
                                 >重试清理</button>
                               {/if}
                               <button type="button"
-                                onclick={() => controlGB28181Stream(device, channel.channel_id, isChannelPlaying ? 'stop' : 'play')}
+                                onclick={() => controlGB28181Stream(device, channel.channel_id, canStopPlay ? 'stop' : 'play')}
                                 class="btn btn-ghost px-2 py-1 text-sm"
-                                disabled={Boolean(cleanupLabel) || pendingGBStreams.has(streamKey) || (!isChannelPlaying && !device.is_online)}
-                                title={isChannelPlaying ? '停止推流' : '开始推流'}
+                                disabled={pendingGBStreams.has(streamKey) || (!canStopPlay && (Boolean(cleanupLabel) || !device.is_online))}
+                                title={canStopPlay ? '停止推流' : '开始推流'}
                               >
-                                {#if isChannelPlaying}<Square size={14} />{:else}<Play size={14} />{/if}
+                                {#if canStopPlay}<Square size={14} />{:else}<Play size={14} />{/if}
                               </button>
                               <button type="button"
                                 onclick={() => controlGB28181Stream(device, channel.channel_id, 'restart')}

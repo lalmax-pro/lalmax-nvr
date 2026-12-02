@@ -19,6 +19,12 @@ type Device struct {
 
 	registerWithKeepaliveMutex sync.Mutex
 	playMutex                  sync.Mutex
+	// Values are immutable *PlayInput tokens. Changes need playMutex;
+	// status readers may load without waiting for a SIP transaction.
+	liveRequests       sync.Map
+	liveOfflineViewers sync.Map // channel -> liveViewerEvidence captured before logout closes RTP
+	liveRecoveryCancel context.CancelFunc // protected by playMutex
+	liveRecoveryAt     time.Time          // protected by playMutex
 
 	IsOnline  bool
 	Address   string

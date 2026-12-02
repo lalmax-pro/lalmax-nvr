@@ -196,19 +196,27 @@ func (g *GB28181API) stopPlayWithWait(key string, stream *Streams, wait bool) er
 // startCleanupWorker reserves the worker with cleanupMu held. The caller
 // starts it once the initial media stop has been attempted.
 func (g *GB28181API) startCleanupWorker(stream *Streams) (context.Context, chan struct{}, bool) {
+	parent, ok := g.reserveLifecycleWorker()
+	if !ok {
+		return nil, nil, false
+	}
+	ctx, cancel := context.WithCancel(parent)
+	stream.stopDone = make(chan struct{})
+	stream.stopCancel = cancel
+	return ctx, stream.stopDone, true
+}
+
+func (g *GB28181API) reserveLifecycleWorker() (context.Context, bool) {
 	g.cleanupWorkersMu.Lock()
 	defer g.cleanupWorkersMu.Unlock()
 	if g.cleanupShutdown {
-		return nil, nil, false
+		return nil, false
 	}
 	if g.cleanupCtx == nil {
 		g.cleanupCtx, g.cleanupCancel = context.WithCancel(context.Background())
 	}
-	ctx, cancel := context.WithCancel(g.cleanupCtx)
-	stream.stopDone = make(chan struct{})
-	stream.stopCancel = cancel
 	g.cleanupWorkers.Add(1)
-	return ctx, stream.stopDone, true
+	return g.cleanupCtx, true
 }
 
 func (g *GB28181API) recoverPlayStop(ctx context.Context, key string, stream *Streams, timing playCleanupTiming, firstResult chan<- error, done chan struct{}) {

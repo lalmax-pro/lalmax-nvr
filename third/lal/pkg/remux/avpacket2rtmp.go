@@ -152,6 +152,10 @@ func (r *AvPacket2RtmpRemuxer) FeedAvPacket(pkt base.AvPacket) {
 	case base.AvPacketPtAvc:
 		fallthrough
 	case base.AvPacketPtHevc:
+		if r.videoType != pkt.PayloadType {
+			r.clearVideoSeqHeader()
+			r.videoType = pkt.PayloadType
+		}
 		var nals [][]byte
 		var err error
 		if r.option.VideoFormat == base.AvPacketStreamVideoFormatAvcc {
@@ -277,7 +281,7 @@ func (r *AvPacket2RtmpRemuxer) FeedAvPacket(pkt base.AvPacket) {
 
 		// 有实际数据
 		if pos > 5 {
-			r.emitRtmpAvMsg(false, payload[:pos], pkt.Timestamp)
+			r.emitRtmpAvMsgWithContinuation(false, payload[:pos], pkt.Timestamp, pkt.VideoAccessUnitContinues)
 		}
 
 	case base.AvPacketPtAac:
@@ -356,6 +360,10 @@ func writeCompositionTime(payload []byte, compositionTime int64) {
 // ---------------------------------------------------------------------------------------------------------------------
 
 func (r *AvPacket2RtmpRemuxer) emitRtmpAvMsg(isAudio bool, payload []byte, timestamp int64) {
+	r.emitRtmpAvMsgWithContinuation(isAudio, payload, timestamp, false)
+}
+
+func (r *AvPacket2RtmpRemuxer) emitRtmpAvMsgWithContinuation(isAudio bool, payload []byte, timestamp int64, continues bool) {
 	if !r.hasEmittedMetadata {
 		// TODO(chef): 此处简化了从sps中获取宽高写入metadata的逻辑
 		audiocodecid := -1
@@ -400,6 +408,7 @@ func (r *AvPacket2RtmpRemuxer) emitRtmpAvMsg(isAudio bool, payload []byte, times
 
 	msg.Header.MsgLen = uint32(len(payload))
 	msg.Header.TimestampAbs = uint32(timestamp)
+	msg.Header.VideoAccessUnitContinues = continues
 	msg.Payload = payload
 
 	r.onRtmpMsg(msg)

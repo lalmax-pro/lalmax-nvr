@@ -162,6 +162,9 @@ func (enc *H264RtpEncoder) Encode(msg base.RtmpMsg) ([]*rtp.Packet, error) {
 		return nil, fmt.Errorf("H264 packetization produced no RTP packets")
 	}
 
+	if msg.Header.VideoAccessUnitContinues {
+		pkts[len(pkts)-1].Marker = false
+	}
 	return pkts, nil
 }
 
@@ -336,6 +339,9 @@ func (enc *HevcRtpEncoder) Encode(msg base.RtmpMsg) ([]*rtp.Packet, error) {
 		return nil, fmt.Errorf("Packetize failed")
 	}
 
+	if msg.Header.VideoAccessUnitContinues {
+		pkts[len(pkts)-1].Marker = false
+	}
 	return pkts, nil
 }
 

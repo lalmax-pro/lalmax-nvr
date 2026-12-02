@@ -158,7 +158,7 @@ func (g *GB28181API) playOwned(in *PlayInput, reuse bool) (string, PreparePlayCa
 // database and CameraManager work outside it. Stop and peer BYE cancel the
 // SQL transaction context before closing media. A commit already admitted by
 // database/sql can succeed; don't turn that successful write into a stale 409.
-func (g *GB28181API) preparePlayCamera(key string, stream *Streams, owned bool) PreparePlayCamera {
+func (g *GB28181API) preparePlayCamera(key string, stream *Streams, owned bool, remember func()) PreparePlayCamera {
 	return func(ctx context.Context, syncCamera func(context.Context) error) error {
 		stream.cleanupMu.Lock()
 		if current, ok := g.streams.loadStream(key); !ok || current != stream || !stream.isPlaying() {
@@ -186,6 +186,9 @@ func (g *GB28181API) preparePlayCamera(key string, stream *Streams, owned bool) 
 			stream.configPending.Store(false)
 		}
 		stream.cleanupMu.Unlock()
+		if err == nil && remember != nil {
+			remember()
+		}
 		// Keep configPending set until cleanup starts if the first write
 		// failed, so another request cannot reuse a dialog being rolled back.
 		if err != nil && owned && stream.configPending.Load() && !errors.Is(err, ErrPlaySessionEnded) {
@@ -206,7 +209,12 @@ func (g *GB28181API) play(in *PlayInput, reuseExisting bool, prepare *PreparePla
 
 	ch.device.playMutex.Lock()
 	defer ch.device.playMutex.Unlock()
+	return g.playLocked(ch, in, reuseExisting, prepare, !reuseExisting)
+}
 
+// The caller holds the device's playMutex.
+func (g *GB28181API) playLocked(ch *Channel, in *PlayInput, reuseExisting bool, prepare *PreparePlayCamera, explicit bool) (string, error) {
+	log := slog.With("device_id", in.DeviceID, "channel_id", in.ChannelID)
 	if !ch.device.messagingSnapshot().online {
 		return "", ErrDeviceOffline
 	}
@@ -233,7 +241,7 @@ func (g *GB28181API) play(in *PlayInput, reuseExisting bool, prepare *PreparePla
 		(existing.InternalID == "" || existing.InternalID == in.InternalID) {
 		reuse := func() (string, error) {
 			if prepare != nil {
-				*prepare = g.preparePlayCamera(key, existing, false)
+				*prepare = g.preparePlayCamera(key, existing, false, nil)
 			}
 			return existing.SSRC, nil
 		}
@@ -342,7 +350,22 @@ func (g *GB28181API) play(in *PlayInput, reuseExisting bool, prepare *PreparePla
 		return "", ErrPlaySessionEnded
 	}
 	if prepare != nil {
-		*prepare = g.preparePlayCamera(key, stream, true)
+		var remember func()
+		if explicit {
+			request := *in
+			remember = func() {
+				dev := ch.device
+				dev.playMutex.Lock()
+				defer dev.playMutex.Unlock()
+				if current, ok := g.streams.loadStream(key); ok && current == stream && current.isPlaying() {
+					dev.liveRequests.Store(request.ChannelID, &request)
+				}
+			}
+		}
+		*prepare = g.preparePlayCamera(key, stream, true, remember)
+	} else if explicit {
+		request := *in
+		ch.device.liveRequests.Store(in.ChannelID, &request)
 	}
 	stream.cleanupLog().Info("[GB28181][PLAY]", "phase", "invite", "result", "ok", "stream_id", in.InternalID, "new_generation", stream.generation())
 	return inviteResult.SSRC, nil
@@ -366,6 +389,9 @@ func (g *GB28181API) Playback(in *PlaybackInput) (string, error) {
 		return "", ErrDeviceOffline
 	}
 
+	// Historical playback replaces explicit live demand, never auto-resume it.
+	ch.device.liveRequests.Delete(in.ChannelID)
+	ch.device.liveOfflineViewers.Delete(in.ChannelID)
 	// Stop existing stream if any
 	key := "play:" + in.DeviceID + ":" + in.ChannelID
 	if existing, ok := g.streams.loadStream(key); ok {
@@ -591,10 +617,11 @@ func (g *GB28181API) sendSIPInfo(stream *Streams, body string, contentType strin
 // StopPlay stops a GB28181 play session by sending BYE.
 func (g *GB28181API) StopPlay(in *StopPlayInput) error {
 	key := playStreamKey(in.DeviceID, in.ChannelID)
-	ch, found := g.store.GetChannel(in.DeviceID, in.ChannelID)
-	if found {
-		ch.device.playMutex.Lock()
-		defer ch.device.playMutex.Unlock()
+	if dev, found := g.store.Load(in.DeviceID); found {
+		dev.playMutex.Lock()
+		defer dev.playMutex.Unlock()
+		dev.liveRequests.Delete(in.ChannelID)
+		dev.liveOfflineViewers.Delete(in.ChannelID)
 	}
 	stream, ok := g.streams.loadStream(key)
 	if !ok {
