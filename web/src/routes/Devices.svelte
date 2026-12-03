@@ -1517,14 +1517,14 @@
     <!-- GB28181 Devices -->
     {:else if activeTab === 'gb28181'}
       <!-- GB28181 Sub Tabs -->
-      <div class="flex gap-1 p-1 rounded-lg th-bg-tertiary border th-border mb-6">
+      <div class="inline-flex max-w-full flex-wrap gap-1 p-1 rounded-lg th-bg-tertiary border th-border mb-3">
         {#each gb28181SubTabs as subTab}
           {@const Icon = subTab.icon}
           <button
-            class="flex-1 flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-medium rounded-md transition-colors {gb28181SubTab === subTab.id ? 'bg-[var(--color-primary)] text-white' : 'th-text-secondary hover:th-text-primary'}"
+            class="flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors {gb28181SubTab === subTab.id ? 'bg-[var(--color-primary)] text-white' : 'th-text-secondary hover:th-text-primary'}"
             onclick={() => handleGB28181SubTabChange(subTab.id)}
           >
-            <Icon size={16} />
+            <Icon size={14} />
             {t(subTab.labelKey)}
           </button>
         {/each}
@@ -1544,9 +1544,9 @@
             <p class="text-sm th-text-tertiary mt-1">请在设置中启用 GB28181 并配置 SIP 平台 ID，设备将自动注册</p>
           </div>
         {:else}
-          <div class="grid gap-4">
+          <div class="grid grid-cols-1 xl:grid-cols-2 gap-3">
             {#each gb28181Devices as device}
-              <div class="th-bg-secondary rounded-lg border th-border p-4">
+              <div class="th-bg-secondary rounded-lg border th-border p-3 min-w-0">
                 <div class="flex items-start justify-between">
                   <div class="flex items-center gap-3">
                     <div class="p-2 rounded-lg {device.is_online ? 'bg-green-100' : 'bg-gray-100'}">
@@ -1557,13 +1557,10 @@
                       {/if}
                     </div>
                     <div>
-                      <h3 class="font-semibold th-text-primary">{device.name || device.device_id}</h3>
-                      <p class="text-sm th-text-secondary">
-                        {device.is_online ? '在线' : '离线'}
-                        {#if device.address}
-                          · {device.address}
-                        {/if}
-                      </p>
+                      <h3 class="text-sm font-semibold break-all th-text-primary">{device.name || device.device_id}</h3>
+                      {#if device.address}
+                        <p class="text-xs th-text-secondary break-all">{device.address}</p>
+                      {/if}
                     </div>
                   </div>
                   <div class="flex flex-wrap items-center justify-end gap-2">
@@ -1587,7 +1584,7 @@
 
                 <!-- Device Info -->
                 {#if device.manufacturer || device.model || device.firmware || device.last_keepalive_at || device.last_register_at}
-                  <div class="mt-3 pt-3 border-t th-border">
+                  <div class="mt-2 pt-2 border-t th-border">
                     <div class="grid grid-cols-2 sm:grid-cols-3 gap-2 text-xs">
                       {#if device.manufacturer}
                         <div>
@@ -1624,9 +1621,9 @@
                 {/if}
 
                 {#if device.channels && device.channels.length > 0}
-                  <div class="mt-4 border-t th-border pt-4">
-                    <h4 class="text-sm font-medium th-text-secondary mb-3">通道列表 ({device.channels.length})</h4>
-                    <div class="grid gap-3">
+                  <div class="mt-2 border-t th-border pt-2">
+                    <h4 class="text-xs font-medium th-text-secondary mb-1.5">通道列表 ({device.channels.length})</h4>
+                    <div class="grid gap-1.5">
                       {#each device.channels as channel}
                         {@const streamKey = `${device.device_id}:${channel.channel_id}`}
                         {@const channelCamera = getGB28181ChannelCamera(device, channel.channel_id)}
@@ -1639,10 +1636,10 @@
                         
                         <div class="bg-white dark:bg-gray-800 rounded-lg border th-border overflow-hidden">
                           <!-- Channel Header -->
-                          <div class="flex items-center justify-between p-3">
-                            <div class="flex items-center gap-2">
+                          <div class="flex flex-wrap items-center justify-between gap-1 px-2 py-1.5">
+                            <div class="flex flex-wrap items-center gap-1.5 min-w-0">
                               <Video class="w-4 h-4 th-text-tertiary" />
-                              <span class="text-sm font-medium th-text-primary">{channel.name || channel.channel_id}</span>
+                              <span class="text-xs font-medium break-all th-text-primary">{channel.name || channel.channel_id}</span>
                               <span class="px-1.5 py-0.5 text-xs rounded {cleanupLabel || (canStopPlay && !mediaPlaying) ? 'bg-amber-100 text-amber-800' : mediaPlaying ? 'bg-green-100 text-green-800' : 'bg-gray-100 text-gray-600'}">
                                 {cleanupLabel || (mediaPlaying ? '播放中' : !device.is_online && playRequested ? '等待设备上线' : canStopPlay ? '等待视频' : '未点播')}
                               </span>
@@ -1738,18 +1735,6 @@
                             </div>
                           </div>
 
-                          <!-- Snapshot Preview for channels with camera -->
-                          {#if channelCamera && channelCamera.enabled}
-                            <div class="aspect-video bg-gray-100 max-h-48 overflow-hidden">
-                              <img
-                                src="{getSnapshotUrl(channelCamera.id)}&_t={Date.now()}"
-                                alt={channelCamera.name}
-                                class="w-full h-full object-cover"
-                                loading="lazy"
-                                onerror={(e) => { (e.target as HTMLImageElement).style.display = 'none'; }}
-                              />
-                            </div>
-                          {/if}
                         </div>
                       {/each}
                     </div>

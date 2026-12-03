@@ -72,7 +72,7 @@
   function startCreate(streamID = '') {
     creating = true;
     editing = null;
-    formStreamID = streamID || unboundStreams[0]?.stream_id || '';
+    formStreamID = streamID;
     formName = '';
     formMode = 'continuous';
     formEnabled = true;
@@ -181,7 +181,7 @@
       <h1 class="page-title">{t('recordingPlans.title')}</h1>
       <p class="page-hint">{t('recordingPlans.hint')}</p>
     </div>
-    <button class="btn btn-primary flex items-center gap-2" onclick={startCreate} disabled={creating}>
+    <button class="btn btn-primary flex items-center gap-2" onclick={() => startCreate()} disabled={creating}>
       <Plus size={16} />
       {t('recordingPlans.create')}
     </button>
@@ -214,7 +214,6 @@
                 class="input"
                 list="plan-stream-options"
                 bind:value={formStreamID}
-                placeholder="live/obs-1"
               />
               <datalist id="plan-stream-options">
                 {#each unboundStreams as s}
@@ -226,7 +225,7 @@
           </div>
           <div>
             <label class="input-label" for="plan-name">{t('recordingPlans.name')}</label>
-            <input id="plan-name" class="input" bind:value={formName} placeholder={formStreamID} />
+            <input id="plan-name" class="input" bind:value={formName} />
           </div>
         </div>
 

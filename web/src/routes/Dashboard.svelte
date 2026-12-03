@@ -114,6 +114,9 @@
   let configOpen = $state(false);
   let applyingLayout = $state(false);
   let gridLayout = $state<GridLayout>(4);
+  let fit = $state<'contain' | 'cover'>('contain');
+  let visibleSlots = $derived(slotAssignments.slice(0, gridLayout));
+  let pendingVisibleSlots = $derived(pendingSlotAssignments.slice(0, pendingGridLayout));
   let slotAssignments = $state<(string | null)[]>([null, null, null, null]);
   let pendingGridLayout = $state<GridLayout>(4);
   let pendingSlotAssignments = $state<(string | null)[]>([null, null, null, null]);
@@ -122,9 +125,9 @@
 
   let cameraById = $derived(new Map(allCameras.map(c => [c.id, c])));
   let assignedCameraIds = $derived(
-    [...new Set(slotAssignments.filter((id): id is string => !!id))]
+    [...new Set(visibleSlots.filter((id): id is string => !!id))]
   );
-  let hasAnyAssignment = $derived(slotAssignments.some(id => !!id));
+  let hasAnyAssignment = $derived(visibleSlots.some(id => !!id));
 
   type GBPlayState = 'starting' | 'ready' | 'error';
 
@@ -166,7 +169,7 @@
 
     const cameraId = camera.id;
     if (gbPlayInFlight.has(cameraId)) return;
-    if (!slotAssignments.includes(cameraId)) return;
+    if (!visibleSlots.includes(cameraId)) return;
 
     gbPlayInFlight.add(cameraId);
     gbLastEnsureAt.set(cameraId, Date.now());
@@ -184,11 +187,11 @@
         ensure: true,
       });
 
-      if (!dashboardDisposed && slotAssignments.includes(cameraId)) {
+      if (!dashboardDisposed && visibleSlots.includes(cameraId)) {
         gbPlayStates[cameraId] = 'ready';
       }
     } catch (err) {
-      if (!dashboardDisposed && slotAssignments.includes(cameraId)) {
+      if (!dashboardDisposed && visibleSlots.includes(cameraId)) {
         // A simultaneous Play is still committing camera configuration.
         // A later media event or the normal retry can resolve this state.
         if (isGB28181PlayProvisioning(err)) {
@@ -330,13 +333,12 @@
   }
 
   function normalizeSlots(layout: GridLayout, slots: unknown): (string | null)[] {
-    const result = Array<null>(layout).fill(null);
-    if (!Array.isArray(slots)) return result;
-    for (let i = 0; i < layout; i++) {
-      const id = slots[i];
-      result[i] = typeof id === 'string' && id ? id : null;
-    }
-    return result;
+    const values: unknown[] = Array.isArray(slots) ? slots : [];
+    const count = Math.min(16, Math.max(layout, values.length));
+    return Array.from({ length: count }, (_, i) => {
+      const id = values[i];
+      return typeof id === 'string' && id ? id : null;
+    });
   }
 
   function loadLegacyCameraIds(): string[] {
@@ -350,13 +352,13 @@
     return [];
   }
 
-  function loadSavedLayout(): { layout: GridLayout; slots: (string | null)[] } {
+  function loadSavedLayout(): SavedLayout {
     try {
       const raw = localStorage.getItem(STORAGE_KEY);
       if (raw) {
         const data = JSON.parse(raw);
         const layout = normalizeLayout(data?.layout);
-        return { layout, slots: normalizeSlots(layout, data?.slots) };
+        return { layout, slots: normalizeSlots(layout, data?.slots), fit: data?.fit === 'cover' ? 'cover' : 'contain' };
       }
     } catch (e) { console.warn('Failed to load saved layout:', e); }
 
@@ -364,21 +366,21 @@
     if (legacy.length > 0) {
       const layout: GridLayout = 4;
       const slots = normalizeSlots(layout, legacy);
-      return { layout, slots };
+      return { layout, slots, fit: 'contain' };
     }
 
-    return { layout: 4, slots: normalizeSlots(4, []) };
+    return { layout: 4, slots: normalizeSlots(4, []), fit: 'contain' };
   }
 
-  type SavedLayout = { layout: GridLayout; slots: (string | null)[] };
+  type SavedLayout = { layout: GridLayout; slots: (string | null)[]; fit: 'contain' | 'cover' };
 
   async function loadAccountLayout(): Promise<SavedLayout> {
     const local = loadSavedLayout();
     try {
-      const remote = await apiRequest<{layout: number; slots: unknown[]} | null>('/users/me/preferences/dashboard');
+      const remote = await apiRequest<{layout: number; slots: unknown[]; fit?: unknown} | null>('/users/me/preferences/dashboard');
       if (remote !== null) {
         const layout = normalizeLayout(remote.layout);
-        return { layout, slots: normalizeSlots(layout, remote.slots) };
+        return { layout, slots: normalizeSlots(layout, remote.slots), fit: remote.fit === 'cover' ? 'cover' : 'contain' };
       }
       // One-time import for existing installations. Do not upload defaults as preferences.
       if (localStorage.getItem(STORAGE_KEY) || loadLegacyCameraIds().length > 0) {
@@ -395,8 +397,6 @@
   }
 
   async function persistAccountLayout(value: SavedLayout): Promise<void> {
-    // Keep a local fallback, but cloud persistence is the canonical source.
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(value));
     try {
       await apiRequest('/users/me/preferences/dashboard', {
         method: 'PUT',
@@ -408,13 +408,12 @@
     }
   }
 
+  // Preserve save order when layouts are switched faster than the network responds.
+  let preferenceWrite = Promise.resolve();
   function saveLayout() {
-    void persistAccountLayout({ layout: gridLayout, slots: [...slotAssignments] });
-  }
-
-  function resizeSlots(slots: (string | null)[], layout: GridLayout): (string | null)[] {
-    const next = normalizeSlots(layout, slots);
-    return next;
+    const value: SavedLayout = { layout: gridLayout, slots: [...slotAssignments], fit };
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(value));
+    preferenceWrite = preferenceWrite.then(() => persistAccountLayout(value));
   }
 
   function getAssignedIds(slots: (string | null)[]): string[] {
@@ -423,10 +422,11 @@
 
   function setGridLayout(layout: GridLayout, persist = true) {
     gridLayout = layout;
-    slotAssignments = resizeSlots(slotAssignments, layout);
+    slotAssignments = normalizeSlots(layout, slotAssignments);
+    shrinkToGrid();
     if (persist) {
       saveLayout();
-      void loadCameraPlayURLs(getAssignedIds(slotAssignments));
+      void loadCameraPlayURLs(getAssignedIds(slotAssignments.slice(0, layout)));
     }
   }
 
@@ -440,7 +440,8 @@
 
   function setPendingLayout(layout: GridLayout) {
     pendingGridLayout = layout;
-    pendingSlotAssignments = resizeSlots(pendingSlotAssignments, layout);
+    pendingSlotAssignments = normalizeSlots(layout, pendingSlotAssignments);
+    if (editingSlotIndex !== null && editingSlotIndex >= layout) editingSlotIndex = null;
   }
 
   function assignCameraToSlot(slotIndex: number, cameraId: string | null) {
@@ -453,9 +454,11 @@
     applyingLayout = true;
     try {
       const nextAssignments = [...pendingSlotAssignments];
-      await loadCameraPlayURLs(getAssignedIds(nextAssignments));
-      gridLayout = pendingGridLayout;
+      const nextLayout = pendingGridLayout;
+      await loadCameraPlayURLs(getAssignedIds(nextAssignments.slice(0, nextLayout)));
+      gridLayout = nextLayout;
       slotAssignments = nextAssignments;
+      shrinkToGrid();
       saveLayout();
       configOpen = false;
       editingSlotIndex = null;
@@ -803,7 +806,7 @@
     // Protocol URL discovery is non-critical and can be slow for large walls.
     // It must not hold up first render or the camera-scoped WebRTC proxy.
     void camerasPromise.then((cameraList) => loadCameraPlayURLs(
-      getAssignedIds(saved.slots),
+      getAssignedIds(saved.slots.slice(0, saved.layout)),
       new Set(cameraList.filter((camera) => camera.enabled !== false).map((camera) => camera.id)),
     )).catch((reason) => {
       console.warn('Failed to load camera playback URLs:', reason);
@@ -842,15 +845,10 @@
     }
     allCameras = cameras;
     allStreams = streams;
-    const availableIds = new Set(buildWallSources(cameras, streams).map((source) => source.id));
-    const cameraIds = new Set(cameras.map((cam) => cam.id));
     gridLayout = saved.layout;
-    slotAssignments = saved.slots.map((id) => {
-      if (!id) return null;
-      if (availableIds.has(id)) return id;
-      if (streamErr && !cameraIds.has(id)) return id;
-      return null;
-    });
+    fit = saved.fit;
+    // A source absent from the catalog may just be offline. Keep the assignment.
+    slotAssignments = saved.slots;
     pendingGridLayout = gridLayout;
     pendingSlotAssignments = [...slotAssignments];
     // WS-FLV requires a server-provided play URL. Other modes have stable route fallbacks.
@@ -966,6 +964,15 @@
           {t('dashboard.tour')}
         </button>
         <button
+          type="button"
+          class="btn btn-sm {fit === 'cover' ? 'btn-primary' : 'btn-ghost'}"
+          aria-pressed={fit === 'cover'}
+          title={t('dashboard.fillPictureHint')}
+          onclick={() => { fit = fit === 'cover' ? 'contain' : 'cover'; saveLayout(); }}
+        >
+          {t('dashboard.fillPicture')}
+        </button>
+        <button
           class="btn btn-ghost p-2"
           onclick={() => configOpen ? (configOpen = false) : openConfig(null)}
           title={t('dashboard.configure')}
@@ -996,7 +1003,7 @@
         </div>
 
         <div class="grid gap-2 mb-4 {GRID_COLS_CLASS[pendingGridLayout]}">
-          {#each pendingSlotAssignments as cameraId, slotIndex}
+          {#each pendingVisibleSlots as cameraId, slotIndex}
             {@const assigned = cameraId ? sourceById.get(cameraId) : null}
             <button
               type="button"
@@ -1054,7 +1061,7 @@
               <button
                 class="w-full flex items-center gap-2 px-2 py-2 rounded-md hover:bg-[var(--bg-tertiary)] transition-colors text-left"
                 onclick={() => {
-                  const target = editingSlotIndex ?? pendingSlotAssignments.findIndex(id => !id);
+                  const target = editingSlotIndex ?? pendingVisibleSlots.findIndex(id => !id);
                   const slotIndex = target >= 0 ? target : 0;
                   assignCameraToSlot(slotIndex, source.id);
                   editingSlotIndex = slotIndex;
@@ -1114,11 +1121,12 @@
 
       <div
         class="monitor-grid grid min-h-0 flex-1 gap-1 sm:gap-2 {expandedCameraId ? 'grid-cols-1' : getGridClass(gridLayout)}"
+        class:fill-picture={fit === 'cover'}
         onexpand={(e: CustomEvent) => expandToHls(e.detail.cameraId)}
         onshrink={(e: CustomEvent) => shrinkToGrid()}
         onstatechange={onDashboardPlayerStateChange}
       >
-        {#each slotAssignments as cameraId, slotIndex (`${slotIndex}:${cameraId ?? ''}`)}
+        {#each visibleSlots as cameraId, slotIndex (`${slotIndex}:${cameraId ?? ''}`)}
           {@const camera = cameraId ? cameraById.get(cameraId) : null}
           {@const stream = cameraId && !camera ? streamById.get(cameraId) : undefined}
           {#if camera}
@@ -1489,6 +1497,10 @@
   .monitor-grid {
     /* Share the available height, including gaps, without intrinsic video sizing. */
     grid-auto-rows: minmax(0, 1fr);
+  }
+
+  .fill-picture :global(.object-contain) {
+    object-fit: cover;
   }
 
   /* Grid cell expand/shrink transitions */

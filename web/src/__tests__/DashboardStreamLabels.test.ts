@@ -2,7 +2,7 @@ import { cleanup, fireEvent, render, waitFor, within } from '@testing-library/sv
 import { afterEach, expect, it, vi } from 'vitest';
 import Dashboard from '../routes/Dashboard.svelte';
 import WebRTCPlayer from '../components/WebRTCPlayer.svelte';
-import { listStreams } from '$lib/api';
+import { apiRequest, listStreams } from '$lib/api';
 import { getStreamingSettings } from '$lib/api/settings';
 
 vi.mock('$lib/api', async (importOriginal) => ({
@@ -68,5 +68,44 @@ it('expands a stream to one column without leaving empty grid slots, and restore
     await fireEvent.click(cell);
     expect(grid.children).toHaveLength(size);
     expect(cell.classList.contains('cell-expanded')).toBe(false);
+  }
+});
+
+it('keeps hidden assignments in account preferences and restores them after reloading', async () => {
+  const slots = ['stream101', 'stream102', 'stream103', 'stream104'];
+  const endpoint = '/users/me/preferences/dashboard';
+  let saved = { layout: 4, slots };
+  vi.mocked(listStreams).mockResolvedValue({
+    streams: slots.map(stream_id => ({ engine: 'lalmax', stream_id, source_type: 'rtmp', managed: false, active: false })),
+    total: 4, limit: 100, offset: 0,
+  });
+  const request = vi.mocked(apiRequest);
+  const original = request.getMockImplementation()!;
+  request.mockImplementation(async (path, init) => {
+    if (path !== endpoint) return original(path, init);
+    if (init?.method === 'PUT') saved = JSON.parse(String(init.body));
+    return saved as never;
+  });
+  try {
+    const first = render(Dashboard);
+    await first.findByRole('button', { name: 'stream104' });
+    await fireEvent.click(first.getByRole('button', { name: '1' }));
+    expect(first.queryByRole('button', { name: 'stream104' })).toBeNull();
+    const fill = first.getByRole('button', { name: /^(填满画面|Fill frame)$/ });
+    expect(fill.getAttribute('aria-pressed')).toBe('false');
+    await fireEvent.click(fill);
+    expect(first.container.querySelector('.monitor-grid.fill-picture')).toBeTruthy();
+    await waitFor(() => expect(saved).toEqual({ layout: 1, slots, fit: 'cover' }));
+
+    first.unmount();
+    const reloaded = render(Dashboard);
+    await reloaded.findByRole('button', { name: 'stream101' });
+    expect(reloaded.queryByRole('button', { name: 'stream104' })).toBeNull();
+    expect(reloaded.container.querySelector('.monitor-grid.fill-picture')).toBeTruthy();
+    await fireEvent.click(reloaded.getByRole('button', { name: '4' }));
+    for (const name of slots) expect(reloaded.getByRole('button', { name })).toBeTruthy();
+    await waitFor(() => expect(saved.layout).toBe(4));
+  } finally {
+    request.mockImplementation(original);
   }
 });

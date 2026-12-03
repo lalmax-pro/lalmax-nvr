@@ -981,6 +981,8 @@
   "ptz.stop": "停止",
   "ptz.failed": "云台操作失败",
   "ptz.notSupported": "此摄像头不支持云台控制",
+  "dashboard.fillPicture": "填满画面",
+  "dashboard.fillPictureHint": "填满宫格以减少黑边，可能裁掉部分画面；再次点击恢复完整画面",
   "dashboard.configure": "配置",
   "dashboard.gridLayout": "宫格布局",
   "dashboard.layout1": "1 宫格",
