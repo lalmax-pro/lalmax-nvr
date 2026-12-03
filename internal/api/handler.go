@@ -297,6 +297,7 @@ func NewHandler(db storage.APIRepository, store *storage.Manager, authMW func(ht
 		cloudProxy:       cloudProxy,
 		sysMetrics:       newSysMetricsHistory(),
 		streamMetrics:    newStreamMetricsHistory(),
+		trafficHistory:   &trafficHistory{},
 		apiObserver:      observability.NewHTTPObserver(observability.NewAggregator()),
 		onvifDiscover:    onvif.Discover,
 		onvifProbeDevice: onvif.ProbeDevice,
