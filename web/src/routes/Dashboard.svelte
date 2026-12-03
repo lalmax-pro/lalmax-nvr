@@ -43,14 +43,6 @@
     9: 'grid-cols-3',
     16: 'grid-cols-4',
   };
-  const GRID_EXPAND_CLASS: Record<GridLayout, string> = {
-    1: 'col-span-1 row-span-1',
-    4: 'col-span-2 row-span-2',
-    6: 'col-span-3 row-span-3',
-    9: 'col-span-3 row-span-3',
-    16: 'col-span-4 row-span-4',
-  };
-
   let loading = $state(true);
   let error = $state('');
   let expandedCameraId = $state<string | null>(null);
@@ -639,22 +631,12 @@
   }
 
   function getCellClass(cameraId: string | null, slotIndex: number): string {
-    if (!cameraId) return '';
-    if (expandedCameraId) {
-      return cameraId === expandedCameraId
-        ? GRID_EXPAND_CLASS[gridLayout]
-        : 'hidden';
-    }
+    if (expandedCameraId) return cameraId === expandedCameraId ? '' : 'hidden';
     // 6-screen: first slot spans 2x2
     if (gridLayout === 6 && slotIndex === 0) {
       return 'col-span-2 row-span-2';
     }
     return '';
-  }
-
-  function getCellMinHeight(layout: GridLayout): string {
-    const rows = layout === 6 ? 3 : Math.sqrt(layout);
-    return `calc((100vh - 168px) / ${rows})`;
   }
 
   function getStreamStatusBadge(stream: StreamInfo | undefined): { class: string; icon: any; text: string } {
@@ -955,16 +937,16 @@
   });
 </script>
 
-<div class="min-h-screen th-bg-primary">
-  <main class="mx-auto px-3 sm:px-4 lg:px-6 py-4 sm:py-6" style="max-width: 100%;">
+<div class="h-full min-h-0 th-bg-primary">
+  <section class="flex h-full min-h-0 flex-col px-3 sm:px-4 lg:px-6 py-3 sm:py-4" aria-label={t('dashboard.title')}>
 
     <!-- Header -->
-    <div class="flex flex-wrap items-center justify-between gap-3 mb-4 sm:mb-6">
+    <div class="flex flex-wrap items-center justify-between gap-3 mb-3 sm:mb-4 shrink-0">
       <h1 class="text-lg sm:text-xl font-bold th-text-primary flex items-center gap-2">
         <Video size={20} class="text-accent" />
         {t('dashboard.title')}
       </h1>
-      <div class="flex items-center gap-2">
+      <div class="flex flex-wrap items-center gap-2">
         <div class="flex items-center gap-1 p-1 rounded-lg th-bg-tertiary border th-border" role="group" aria-label={t('dashboard.gridLayout')}>
           {#each LAYOUT_OPTIONS as layout}
             <button
@@ -995,7 +977,7 @@
 
     <!-- Layout configuration panel -->
     {#if configOpen}
-      <div class="card p-4 mb-4">
+      <div class="card p-4 mb-3 max-h-[45%] shrink-0 overflow-auto">
         <div class="flex flex-wrap items-center justify-between gap-3 mb-4">
           <div>
             <h3 class="text-sm font-semibold th-text-primary">{t('dashboard.configureLayout')}</h3>
@@ -1122,7 +1104,7 @@
       </div>
     {:else}
       {#if !hasAnyAssignment}
-        <div class="card px-4 py-3 mb-3 flex flex-wrap items-center justify-between gap-3">
+        <div class="card px-4 py-3 mb-3 flex shrink-0 flex-wrap items-center justify-between gap-3">
           <p class="text-sm th-text-secondary">{t('dashboard.noAssignmentsHint')}</p>
           <button class="btn btn-primary text-sm px-3 py-1.5" onclick={() => openConfig(0)}>
             {t('dashboard.configureNow')}
@@ -1131,7 +1113,7 @@
       {/if}
 
       <div
-        class="grid gap-2 sm:gap-3 {getGridClass(gridLayout)}"
+        class="monitor-grid grid min-h-0 flex-1 gap-1 sm:gap-2 {expandedCameraId ? 'grid-cols-1' : getGridClass(gridLayout)}"
         onexpand={(e: CustomEvent) => expandToHls(e.detail.cameraId)}
         onshrink={(e: CustomEvent) => shrinkToGrid()}
         onstatechange={onDashboardPlayerStateChange}
@@ -1150,7 +1132,6 @@
               class="relative bg-black rounded-lg overflow-hidden group camera-grid-cell {getCellClass(cameraId, slotIndex)}"
               class:cell-expanded={expandedCameraId === camera.id}
               class:cell-alarm={!!alarmFlash[camera.id]}
-              style="min-height: {getCellMinHeight(gridLayout)};"
               role="button"
               tabindex="0"
               aria-label="{cameraTitle(camera)} — {status.text}"
@@ -1393,7 +1374,6 @@
             <div
               class="relative bg-black rounded-lg overflow-hidden group camera-grid-cell {getCellClass(cameraId, slotIndex)}"
               class:cell-expanded={expandedCameraId === stream.stream_id}
-              style="min-height: {getCellMinHeight(gridLayout)};"
               role="button"
               tabindex="0"
               aria-label={title}
@@ -1486,29 +1466,35 @@
                 </div>
               </div>
             </div>
-          {:else}
+          {:else if !expandedCameraId}
             <!-- Empty slot placeholder -->
             <!-- svelte-ignore a11y_click_events_have_key_events -->
             <button
               type="button"
-              class="empty-slot rounded-lg border-2 border-dashed th-border flex flex-col items-center justify-center gap-2 transition-colors hover:border-[var(--color-primary)] hover:bg-[var(--bg-tertiary)]"
-              style="min-height: {getCellMinHeight(gridLayout)};"
+              class="empty-slot min-h-0 min-w-0 overflow-hidden {getCellClass(cameraId, slotIndex)} rounded-lg border-2 border-dashed th-border flex flex-col items-center justify-center gap-2 transition-colors hover:border-[var(--color-primary)] hover:bg-[var(--bg-tertiary)]"
               onclick={() => openConfig(slotIndex)}
               aria-label={t('dashboard.assignSlot', { index: slotIndex + 1 })}
             >
               <Plus size={20} class="th-text-muted" />
-              <span class="text-xs th-text-muted">{t('dashboard.assignSlot', { index: slotIndex + 1 })}</span>
+              <span class="hidden sm:inline text-xs th-text-muted">{t('dashboard.assignSlot', { index: slotIndex + 1 })}</span>
             </button>
           {/if}
         {/each}
       </div>
     {/if}
-  </main>
+  </section>
 </div>
 
 <style>
+  .monitor-grid {
+    /* Share the available height, including gaps, without intrinsic video sizing. */
+    grid-auto-rows: minmax(0, 1fr);
+  }
+
   /* Grid cell expand/shrink transitions */
   .camera-grid-cell {
+    min-width: 0;
+    min-height: 0;
     transition: opacity var(--duration-normal) var(--ease-out),
                 transform var(--duration-normal) var(--ease-out);
   }
@@ -1558,44 +1544,4 @@
     background: var(--bg-secondary);
   }
 
-  /* Responsive grid adjustments */
-  @media (max-width: 767px) {
-    :global(.grid-cols-2),
-    :global(.grid-cols-3),
-    :global(.grid-cols-4) {
-      grid-template-columns: 1fr !important;
-    }
-    
-    :global(.col-span-2),
-    :global(.col-span-3),
-    :global(.col-span-4) {
-      grid-column: span 1 !important;
-    }
-    
-    :global(.row-span-2),
-    :global(.row-span-3),
-    :global(.row-span-4) {
-      grid-row: span 1 !important;
-    }
-  }
-
-  @media (min-width: 768px) and (max-width: 1023px) {
-    :global(.grid-cols-3) {
-      grid-template-columns: repeat(2, 1fr) !important;
-    }
-    
-    :global(.grid-cols-4) {
-      grid-template-columns: repeat(2, 1fr) !important;
-    }
-    
-    :global(.col-span-3),
-    :global(.col-span-4) {
-      grid-column: span 2 !important;
-    }
-    
-    :global(.row-span-3),
-    :global(.row-span-4) {
-      grid-row: span 2 !important;
-    }
-  }
 </style>
