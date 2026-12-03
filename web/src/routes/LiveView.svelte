@@ -9,6 +9,8 @@
   import FlvPlayer from '../components/FlvPlayer.svelte';
   import ProtocolSwitcher from '../components/ProtocolSwitcher.svelte';
   import PlaybackURLs from '$lib/components/PlaybackURLs.svelte';
+  import PlaybackQualityPanel from '$lib/components/PlaybackQualityPanel.svelte';
+  import { PlaybackQualitySession } from '$lib/playback-quality';
   import type { StreamingProtocol } from '../components/ProtocolSwitcher.svelte';
   import SnapshotButton from '../components/SnapshotButton.svelte';
   import ImagingPanel from '$lib/components/ImagingPanel.svelte';
@@ -52,6 +54,13 @@
   let streamPlayURLs = $state<Record<string, string>>({});
   let showURLs = $state(false);
   let availableProtocols = $state<string[]>([]);
+  let previewKey = $derived.by(() => {
+    if (!camera || !isHlsSupported(camera)) return '';
+    const url = streamingProtocol === 'wasm' || streamingProtocol === 'fmp4' || streamingProtocol === 'webrtc'
+      ? '' : getStreamPlayURL(streamingProtocol);
+    return `${camera.id}:${streamingProtocol}:${url}`;
+  });
+  let previewQuality = $derived(previewKey ? new PlaybackQualitySession() : undefined);
 
   // Lazy-loaded WasmPlayer component
   let WasmPlayerComponent = $state<any>(null);
@@ -221,6 +230,7 @@
   }
 
   function handleProtocolChange(protocol: StreamingProtocol) {
+    if (protocol === streamingProtocol) return;
     switchingProtocol = true;
     streamingProtocol = protocol;
     setTimeout(() => { switchingProtocol = false; }, 100);
@@ -405,7 +415,7 @@
           <!-- Left: Player -->
           <div class="live-player flex-1 min-w-0">
             <div
-              class="card border th-border overflow-hidden h-full"
+              class="live-player-surface card border th-border overflow-hidden"
               bind:this={playerContainer}
               onclick={handleClickToCenter}
               role="presentation"
@@ -418,6 +428,7 @@
                   <polyline points={zoneDraft.map(([x,y]) => `${x * 100}%,${y * 100}%`).join(' ')} fill="none" stroke="#22c55e" stroke-width="2" />
                 {/if}
               </svg>
+              {#key previewKey}
               {#if switchingProtocol}
                 <div class="relative w-full h-full bg-black flex items-center justify-center">
                   <div class="flex items-center gap-2">
@@ -432,6 +443,7 @@
                     cameraId={camera.id}
                     cameraName={displayCameraName}
                     expanded={true}
+                    qoe={previewQuality}
                     onFallbackNeeded={handleWasmFallback}
                   />
                 {:else if wasmPlayerLoading}
@@ -457,6 +469,7 @@
                     cameraId={camera.id}
                     cameraName={displayCameraName}
                     expanded={true}
+                    qoe={previewQuality}
                     onFallbackNeeded={() => handleProtocolChange('hls')}
                   />
                 {:else if fmp4PlayerLoading}
@@ -480,6 +493,7 @@
                   cameraId={camera.id}
                   cameraName={displayCameraName}
                   expanded={true}
+                  qoe={previewQuality}
                 />
               {:else if streamingProtocol === 'flv' || streamingProtocol === 'ws-flv'}
                 <FlvPlayer
@@ -488,6 +502,7 @@
                   streamUrl={getStreamPlayURL(streamingProtocol)}
                   protocol={streamingProtocol === 'ws-flv' ? 'ws-flv' : 'flv'}
                   expanded={true}
+                  qoe={previewQuality}
                 />
               {:else}
                 <VideoPlayer
@@ -497,9 +512,14 @@
                   cameraProtocol={camera.protocol}
                   protocol={streamingProtocol}
                   expanded={true}
+                  qoe={previewQuality}
                 />
               {/if}
+              {/key}
             </div>
+            {#if previewQuality}
+              <PlaybackQualityPanel session={previewQuality} protocol={streamingProtocol} />
+            {/if}
           </div>
 
           <!-- Right: Controls Panel -->
@@ -666,8 +686,17 @@
   }
 
   .live-player {
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
     flex: 1;
     min-width: 0;
+  }
+
+  .live-player-surface {
+    position: relative;
+    flex: 1;
+    min-height: 0;
   }
 
   .live-controls {
@@ -687,6 +716,11 @@
     .live-layout {
       flex-direction: column;
       height: auto !important;
+    }
+
+    .live-player-surface {
+      flex: none;
+      aspect-ratio: 16 / 9;
     }
     
     .live-controls {

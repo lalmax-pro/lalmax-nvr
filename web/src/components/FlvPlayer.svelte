@@ -8,6 +8,7 @@
   import { captureFrame } from '$lib/freeze-frame';
   import { sendTelemetry } from '$lib/telemetry';
   import type { StreamState } from '$lib/hls-errors';
+  import type { PlaybackQualitySession } from '$lib/playback-quality';
   import type { ReconnectCoordinator } from '$lib/reconnect-coordinator.svelte';
 
   let {
@@ -18,6 +19,7 @@
     expanded = false,
     tabVisible = true,
     allowSnapshotFallback = true,
+    qoe,
   }: {
     cameraId: string;
     cameraName: string;
@@ -26,6 +28,7 @@
     expanded?: boolean;
     tabVisible?: boolean;
     allowSnapshotFallback?: boolean;
+    qoe?: PlaybackQualitySession;
   } = $props();
 
   // Reconnection coordinator from Dashboard context
@@ -65,8 +68,10 @@
   let zombieInterval: ReturnType<typeof setInterval> | null = null;
   let lastPlaybackTime = 0;
   let zombieCount = 0;
-let destroyed = false;
-let videoEventAc: AbortController | null = null;
+  let destroyed = false;
+  let videoEventAc: AbortController | null = null;
+  let qualityCleanup: (() => void) | undefined;
+  let streamGeneration = 0;
 
   // Audio mute state — starts muted for autoplay policy
   let isMuted = $state(true);
@@ -125,6 +130,7 @@ let videoEventAc: AbortController | null = null;
   }
 
   function scheduleReconnect() {
+    qoe?.markFailure();
     if (reconnectAttempts >= maxReconnectAttempts) {
       if (allowSnapshotFallback) enterSnapshotMode();
       else { streamState = 'error'; dispatchStateChange('error'); }
@@ -220,6 +226,9 @@ let videoEventAc: AbortController | null = null;
   }
 
   function destroyPlayer() {
+    streamGeneration++;
+    qualityCleanup?.();
+    qualityCleanup = undefined;
     if (reconnectTimer) {
       clearTimeout(reconnectTimer);
       reconnectTimer = null;
@@ -243,6 +252,12 @@ let videoEventAc: AbortController | null = null;
     }
   }
 
+  function startQualityAttempt(media: HTMLVideoElement, recovery = true) {
+    qualityCleanup?.();
+    qoe?.startAttempt({ recovery });
+    qualityCleanup = qoe?.observeVideo(media, { buffer: true, droppedFrames: true });
+  }
+
   function startZombieDetector() {
     if (zombieInterval) clearInterval(zombieInterval);
     lastPlaybackTime = 0;
@@ -264,6 +279,7 @@ let videoEventAc: AbortController | null = null;
         zombieCount++;
         if (zombieCount >= 4) {
           console.warn(`FLV zombie detected for ${cameraId}, reconnecting`);
+          qoe?.markFailure();
           zombieCount = 0;
           reconnectAttempts = 0;
           captureFreezeFrame();
@@ -278,6 +294,7 @@ let videoEventAc: AbortController | null = null;
         zombieCount++;
         if (zombieCount >= 12) {
           console.warn(`FLV zombie (no progress) for ${cameraId}, reconnecting`);
+          qoe?.markFailure();
           zombieCount = 0;
           reconnectAttempts = 0;
           captureFreezeFrame();
@@ -289,8 +306,9 @@ let videoEventAc: AbortController | null = null;
     }, 5000);
   }
 
-  async function initFlv() {
-    if (!videoEl) {
+  async function initFlv(recovery = true) {
+    const media = videoEl;
+    if (!media) {
       console.info('[FlvPlayer] init skipped: missing video element', { cameraId, protocol, hasStreamUrl: Boolean(streamUrl) });
       return;
     }
@@ -300,12 +318,15 @@ let videoEventAc: AbortController | null = null;
     }
 
     streamState = 'loading';
+    const generation = ++streamGeneration;
+    startQualityAttempt(media, recovery);
 
     try {
       const mpegts = await import('mpegts.js');
-      if (destroyed) return;
+      if (destroyed || generation !== streamGeneration) return;
 
       if (!mpegts.default.isSupported()) {
+        qoe?.markFailure();
         console.warn('mpegts.js not supported');
         streamState = 'error';
         return;
@@ -354,7 +375,7 @@ let videoEventAc: AbortController | null = null;
       streamState = 'buffering';
       reconnectAttempts = 0;
 
-      player.attachMediaElement(videoEl);
+      player.attachMediaElement(media);
       console.info('[FlvPlayer] attachMediaElement complete', { cameraId, protocol });
       player.load();
       console.info('[FlvPlayer] load called', { cameraId, protocol, hasResolvedUrl: Boolean(url) });
@@ -362,14 +383,17 @@ let videoEventAc: AbortController | null = null;
       console.info('[FlvPlayer] play called', { cameraId, protocol });
 
       player.on(mpegts.default.Events.ERROR, (_event: string, data: any) => {
+        if (destroyed || generation !== streamGeneration) return;
         console.warn('[FlvPlayer] mpegts.js error', { cameraId, protocol, hasResolvedUrl: Boolean(url), data });
         if (data && data.type === mpegts.default.ErrorTypes.NETWORK_ERROR) {
           scheduleReconnect();
         } else if (data && data.type === mpegts.default.ErrorTypes.MEDIA_ERROR) {
           // Try to recover
+          qoe?.markFailure();
           try {
             player.pause();
             player.unload();
+            startQualityAttempt(media);
             player.load();
             player.play().catch(() => {});
           } catch {
@@ -381,6 +405,7 @@ let videoEventAc: AbortController | null = null;
       });
 
       player.on(mpegts.default.Events.LOADING_COMPLETE, () => {
+        if (destroyed || generation !== streamGeneration) return;
         console.warn('[FlvPlayer] loading complete event for live stream', { cameraId, protocol, hasResolvedUrl: Boolean(url) });
         streamState = 'error';
         scheduleReconnect();
@@ -402,7 +427,7 @@ let videoEventAc: AbortController | null = null;
       // Fallback: detect playing via video events
       const ac = new AbortController();
       videoEventAc = ac;
-      videoEl.addEventListener('playing', () => {
+      media.addEventListener('playing', () => {
         console.info('[FlvPlayer] video event: playing', { cameraId, protocol, currentTime: videoEl?.currentTime });
         if (frozenFrameUrl) clearFreezeFrame();
         if (coordinator && hasActiveCoordinatedReconnect) {
@@ -412,12 +437,12 @@ let videoEventAc: AbortController | null = null;
         streamState = 'playing';
         startZombieDetector();
       }, { signal: ac.signal });
-      videoEl.addEventListener('waiting', () => {
+      media.addEventListener('waiting', () => {
         console.info('[FlvPlayer] video event: waiting', { cameraId, protocol, currentTime: videoEl?.currentTime });
         if (streamState === 'playing') captureFreezeFrame();
         if (streamState !== 'error') streamState = 'buffering';
       }, { signal: ac.signal });
-      videoEl.addEventListener('loadedmetadata', () => {
+      media.addEventListener('loadedmetadata', () => {
         console.info('[FlvPlayer] video event: loadedmetadata', {
           cameraId,
           protocol,
@@ -425,7 +450,8 @@ let videoEventAc: AbortController | null = null;
           height: videoEl?.videoHeight,
         });
       }, { signal: ac.signal });
-      videoEl.addEventListener('error', () => {
+      media.addEventListener('error', () => {
+        if (media.error && media.error.code !== MediaError.MEDIA_ERR_ABORTED) qoe?.markFailure();
         console.warn('[FlvPlayer] video element error', {
           cameraId,
           protocol,
@@ -436,6 +462,7 @@ let videoEventAc: AbortController | null = null;
         });
       }, { signal: ac.signal });
     } catch (e) {
+      if (destroyed || generation !== streamGeneration) return;
       console.warn('[FlvPlayer] init failed', { cameraId, protocol, hasStreamUrl: Boolean(streamUrl), error: e });
       streamState = 'error';
       scheduleReconnect();
@@ -462,7 +489,7 @@ let videoEventAc: AbortController | null = null;
     destroyPlayer();
     streamState = 'loading';
 
-    const timer = setTimeout(() => initFlv(), 50);
+    const timer = setTimeout(() => initFlv(false), 50);
     return () => {
       console.info('[FlvPlayer] effect cleanup', { cameraId, protocol, hasStreamUrl: Boolean(streamUrl) });
       clearTimeout(timer);
@@ -489,7 +516,7 @@ let videoEventAc: AbortController | null = null;
         reconnectAttempts = 0;
         captureFreezeFrame();
         destroyPlayer();
-        initFlv();
+        initFlv(false);
       }
     }
   });

@@ -269,11 +269,13 @@ export function updateSystemMetricChart(chart, samples, metric) {
  * @param {number[]} timestamps
  * @param {{ label: string; color: string; values: (number | null)[] }[]} series
  * @param {string} unit
+ * @param {{ formatTime?: (time: number) => string; showIsolatedPoints?: boolean; beginAtZero?: boolean }} [options]
  * @returns {import('chart.js').Chart | null}
  */
-export function createStreamMetricChart(Chart, canvas, timestamps, series, unit) {
+export function createStreamMetricChart(Chart, canvas, timestamps, series, unit, options = {}) {
   if (!canvas) return null;
   const { gridColor, textColor } = getChartThemeColors();
+  const { formatTime = fmtTimeSec, showIsolatedPoints = false, beginAtZero = true } = options;
 
   return new Chart(canvas, {
     type: 'line',
@@ -285,7 +287,12 @@ export function createStreamMetricChart(Chart, canvas, timestamps, series, unit)
         backgroundColor: color.replace(/[\d.]+\)$/, '0.08)'),
         fill: series.length === 1,
         tension: 0.15,
-        pointRadius: ({ dataset }) => dataset.data.length > 1 ? 0 : 3,
+        pointRadius: ({ dataset, dataIndex }) => {
+          if (dataset.data.length === 1) return 3;
+          if (!showIsolatedPoints) return 0;
+          const isolated = dataset.data[dataIndex - 1]?.y == null && dataset.data[dataIndex + 1]?.y == null;
+          return isolated ? 3 : 0;
+        },
         borderWidth: 1.5,
       })),
     },
@@ -299,7 +306,7 @@ export function createStreamMetricChart(Chart, canvas, timestamps, series, unit)
           mode: 'index',
           intersect: false,
           callbacks: {
-            title: ([item]) => item ? fmtTimeSec(item.parsed.x) : '',
+            title: ([item]) => item ? formatTime(item.parsed.x) : '',
             label: (ctx) => `${ctx.dataset.label}: ${ctx.parsed.y}${unit ? ' ' + unit : ''}`,
           },
         },
@@ -308,12 +315,12 @@ export function createStreamMetricChart(Chart, canvas, timestamps, series, unit)
         x: {
           type: 'linear',
           grid: { color: gridColor },
-          ticks: { color: textColor, maxTicksLimit: 5, maxRotation: 0, callback: fmtTimeSec },
+          ticks: { color: textColor, maxTicksLimit: 5, maxRotation: 0, precision: options.formatTime ? 0 : undefined, callback: formatTime },
         },
         y: {
           grid: { color: gridColor },
           ticks: { color: textColor, precision: unit ? undefined : 0, callback: (v) => v + (unit ? ' ' + unit : '') },
-          beginAtZero: true,
+          beginAtZero,
         },
       },
     },

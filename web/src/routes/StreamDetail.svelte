@@ -37,6 +37,8 @@
   import FlvPlayer from '../components/FlvPlayer.svelte';
   import CopyableStreamURL from '$lib/components/CopyableStreamURL.svelte';
   import CameraFlowTree from '$lib/components/CameraFlowTree.svelte';
+  import PlaybackQualityPanel from '$lib/components/PlaybackQualityPanel.svelte';
+  import { PlaybackQualitySession } from '$lib/playback-quality';
   import { listStreamTranscodeVariants, transcodePreviewFLVURL, acquireTranscodeDemandLease, renewTranscodeDemandLease, releaseTranscodeDemandLease, type TranscodeDemandLease, type TranscodeVariant } from '$lib/api/transcoding';
 
   let { streamId = '', initialTab = '' }: { streamId?: string; initialTab?: string } = $props();
@@ -431,6 +433,15 @@
   let canPlay = $derived(
     (status === 'online' || (status === 'waiting' && stream?.gb28181_playing)) && getAvailableProtocols().length > 0
   );
+  let derivedPlayable = $derived(selectedVariant?.state === 'running' && (
+    selectedVariant.run_policy !== 'on_demand' || !!currentDemandLease
+  ));
+  let previewKey = $derived.by(() => {
+    if (!stream || activeTab === 'flow' || activeTab === 'metrics') return '';
+    if (selectedVariantJobID) return derivedPlayable ? `${stream.stream_id}:variant:${selectedVariantJobID}` : '';
+    return canPlay && selectedProtocol ? `${stream.stream_id}:${selectedProtocol}:${getPlayerURL(selectedProtocol)}` : '';
+  });
+  let previewQuality = $derived(previewKey ? new PlaybackQualitySession() : undefined);
 
   function formatTime(value?: string): string {
     if (!value) return t('streams.unknown');
@@ -863,8 +874,8 @@
 
           {#if selectedVariantJobID}
             <div class="player-container">
-              {#if selectedVariant?.state === 'running' && (selectedVariant.run_policy !== 'on_demand' || currentDemandLease)}
-                {#key stream.stream_id + ':' + selectedVariantJobID}
+              {#if derivedPlayable}
+                {#key previewKey}
                   <FlvPlayer
                     cameraId={encodedStreamId}
                     cameraName={displayName + ' · ' + t('transcode.derivedStream')}
@@ -872,6 +883,7 @@
                     allowSnapshotFallback={false}
                     protocol="flv"
                     expanded={true}
+                    qoe={previewQuality}
                   />
                 {/key}
               {:else}
@@ -888,13 +900,14 @@
                   <!-- Resolving the configured default protocol -->
                   <div class="player-loading"><div class="spinner"></div></div>
                 {:else}
-                {#key selectedProtocol + ':' + getPlayerURL(selectedProtocol)}
+                {#key previewKey}
                   {#if selectedProtocol === 'webrtc'}
                     <WebRTCPlayer
                       cameraId={encodedStreamId}
                       cameraName={displayName}
                       whepUrl={streamMediaURL(stream.stream_id, 'webrtc')}
-                                            expanded={true}
+                      expanded={true}
+                      qoe={previewQuality}
                     />
                   {:else if selectedProtocol === 'flv' || selectedProtocol === 'ws-flv'}
                     <FlvPlayer
@@ -903,6 +916,7 @@
                       streamUrl={getPlayerURL(selectedProtocol)}
                       protocol={selectedProtocol === 'ws-flv' ? 'ws-flv' : 'flv'}
                       expanded={true}
+                      qoe={previewQuality}
                     />
                   {:else if selectedProtocol === 'wasm' && WasmPlayerComponent}
                     {@const WasmPlayer = WasmPlayerComponent}
@@ -911,16 +925,12 @@
                       cameraName={displayName}
                       wsPath={streamMediaURL(stream.stream_id, 'ws')}
                       expanded={true}
+                      qoe={previewQuality}
                       onFallbackNeeded={() => {
                         const fallback = getAvailableProtocols().find(p => p !== 'wasm');
                         if (fallback) selectedProtocol = fallback;
                       }}
                     />
-                  {:else if selectedProtocol === 'wasm'}
-                    <!-- WasmPlayer chunk still loading — avoid falling through to HLS -->
-                    <div class="player-loading">
-                      <div class="spinner"></div>
-                    </div>
                   {:else if selectedProtocol === 'fmp4' && FMP4PlayerComponent}
                     {@const FMP4Player = FMP4PlayerComponent}
                     <FMP4Player
@@ -928,7 +938,10 @@
                       cameraName={displayName}
                       streamUrl={streamMediaURL(stream.stream_id, 'fmp4')}
                       expanded={true}
+                      qoe={previewQuality}
                     />
+                  {:else if selectedProtocol === 'wasm' || selectedProtocol === 'fmp4'}
+                    <div class="player-loading"><div class="spinner"></div></div>
                   {:else}
                     <VideoPlayer
                       cameraId={encodedStreamId}
@@ -937,6 +950,7 @@
                       cameraProtocol={selectedProtocol}
                       protocol={selectedProtocol}
                       expanded={true}
+                      qoe={previewQuality}
                     />
                   {/if}
                 {/key}
@@ -954,6 +968,11 @@
               {:else}
                 <p>{t('streams.noBrowserPlayback')}</p>
               {/if}
+            </div>
+          {/if}
+          {#if previewQuality}
+            <div class="player-quality">
+              <PlaybackQualityPanel session={previewQuality} protocol={selectedVariantJobID ? 'flv' : selectedProtocol} />
             </div>
           {/if}
         </section>
@@ -1746,6 +1765,8 @@
     border-radius: 0 0 var(--radius-lg) var(--radius-lg);
     overflow: hidden;
   }
+
+  .player-quality { padding: 0.75rem; }
 
   .player-inactive {
     display: flex;

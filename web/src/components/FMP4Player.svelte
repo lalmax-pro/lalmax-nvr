@@ -4,6 +4,7 @@
   import { Maximize, Minimize, AlertCircle, RefreshCw, Volume2, VolumeX } from 'lucide-svelte';
   import { getAuthHeader } from '$lib/api';
   import type { StreamState } from '$lib/hls-errors';
+  import type { PlaybackQualitySession } from '$lib/playback-quality';
   import type { ReconnectCoordinator } from '$lib/reconnect-coordinator.svelte';
 
   let {
@@ -13,6 +14,7 @@
     tabVisible = true,
     streamUrl = '',
     onFallbackNeeded,
+    qoe,
   }: {
     cameraId: string;
     cameraName: string;
@@ -20,6 +22,7 @@
     tabVisible?: boolean;
     streamUrl?: string;
     onFallbackNeeded?: (fallback: 'hls') => void;
+    qoe?: PlaybackQualitySession;
   } = $props();
 
   const coordinator = getContext<ReconnectCoordinator | undefined>('reconnect-coordinator');
@@ -41,6 +44,7 @@
   const MAX_RECONNECT_DELAY = 30000;
   let lastTabVisible = true;
   let streamGeneration = 0;
+  let qualityCleanup: (() => void) | undefined;
 
   // Queue for SourceBuffer updates when it's busy
   let pendingBuffers: ArrayBuffer[] = [];
@@ -72,6 +76,8 @@
 
   function clearMediaPipeline() {
     streamGeneration++;
+    qualityCleanup?.();
+    qualityCleanup = undefined;
 
     if (reconnectTimer) {
       clearTimeout(reconnectTimer);
@@ -227,6 +233,7 @@
     }
 
     unsupportedMsg = 'No supported fMP4 codec found for MediaSource';
+    qoe?.markFailure();
     return false;
   }
 
@@ -254,6 +261,7 @@
 
       if (!response.ok) {
         if (response.status === 404) {
+          qoe?.markFailure();
           streamState = 'offline';
           return;
         }
@@ -377,11 +385,14 @@
       // Read the stream
       while (!destroyed && generation === streamGeneration) {
         const { done, value } = await reader.read();
-        if (done) break;
+        if (done) {
+          if (!destroyed && generation === streamGeneration) qoe?.markFailure();
+          break;
+        }
         processChunk(value);
       }
     } catch (err: unknown) {
-      if (destroyed) return;
+      if (destroyed || generation !== streamGeneration) return;
       if (err instanceof Error && err.name === 'AbortError') return;
 
       console.error('[FMP4Player] stream error:', err);
@@ -392,6 +403,7 @@
 
   function scheduleReconnect() {
     if (destroyed) return;
+    qoe?.markFailure();
     if (reconnectTimer) return;
     reconnectAttempt++;
     const delay = Math.min(1000 * Math.pow(1.5, reconnectAttempt - 1), MAX_RECONNECT_DELAY);
@@ -411,14 +423,17 @@
   }
 
   function initMediaSource() {
-    if (destroyed || !videoEl) return;
+    const media = videoEl;
+    if (destroyed || !media) return;
 
     clearMediaPipeline();
     const generation = streamGeneration;
+    qoe?.startAttempt();
+    qualityCleanup = qoe?.observeVideo(media, { buffer: true, droppedFrames: true });
     const nextMediaSource = new MediaSource();
     mediaSource = nextMediaSource;
     mediaSourceUrl = URL.createObjectURL(nextMediaSource);
-    videoEl.src = mediaSourceUrl;
+    media.src = mediaSourceUrl;
 
     nextMediaSource.addEventListener('sourceopen', () => {
       if (destroyed || generation !== streamGeneration || mediaSource !== nextMediaSource) return;
@@ -431,6 +446,7 @@
     });
 
     nextMediaSource.addEventListener('error', (e) => {
+      if (destroyed || generation !== streamGeneration || mediaSource !== nextMediaSource) return;
       console.error('[FMP4Player] MediaSource error:', e);
       streamState = 'disconnected';
       scheduleReconnect();

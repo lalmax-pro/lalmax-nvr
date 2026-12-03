@@ -364,14 +364,19 @@ describe('WebGPURenderer', () => {
       const frame1 = createMockVideoFrame(1920, 1080);
       const frame2 = createMockVideoFrame(1920, 1080);
       const closeSpy1 = vi.spyOn(frame1, 'close');
+      const firstRendered = vi.fn();
+      const secondRendered = vi.fn();
 
-      renderer.render(frame1);
-      renderer.render(frame2);
+      renderer.render(frame1, firstRendered);
+      renderer.render(frame2, secondRendered);
+      expect(secondRendered).not.toHaveBeenCalled();
       await vi.advanceTimersByTimeAsync(17);
 
       expect(closeSpy1).toHaveBeenCalledTimes(1);
       expect(device.importExternalTexture).toHaveBeenCalledTimes(1);
       expect(capturedExternalSource).toBe(frame2);
+      expect(firstRendered).not.toHaveBeenCalled();
+      expect(secondRendered).toHaveBeenCalledTimes(1);
       renderer.destroy();
     });
 
@@ -404,10 +409,12 @@ describe('WebGPURenderer', () => {
 
       const frame = createMockVideoFrame();
       const closeSpy = vi.spyOn(frame, 'close');
-      renderer.render(frame);
+      const onRendered = vi.fn();
+      renderer.render(frame, onRendered);
       await vi.advanceTimersByTimeAsync(17);
 
       expect(closeSpy).toHaveBeenCalledTimes(1);
+      expect(onRendered).not.toHaveBeenCalled();
       renderer.destroy();
     });
   });
