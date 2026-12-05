@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onDestroy, onMount, getContext } from 'svelte';
+  import { onDestroy, onMount, getContext, untrack } from 'svelte';
   import { t } from '$lib/i18n';
   import { Maximize, Minimize, AlertCircle, RefreshCw, Volume2, VolumeX } from 'lucide-svelte';
   import { getAuthHeader } from '$lib/api';
@@ -9,6 +9,7 @@
   import { AudioPlayer, audioSupported } from '$lib/webcodecs-player/audio';
   import { ConnectionManager, type ConnectionState } from '$lib/webcodecs-player/connection';
   import type { ReconnectCoordinator } from '$lib/reconnect-coordinator.svelte';
+  import type { PlaybackQualitySession } from '$lib/playback-quality';
 import { WebGPURenderer } from '$lib/webgpu-renderer';
   import AiOverlay from './AiOverlay.svelte';
   import type { Detection } from '$lib/ai-detection/inference';
@@ -22,6 +23,7 @@ import { getAiBackendConfig } from '$lib/api/ai';
     tabVisible = true,
     wsPath = '',
     onFallbackNeeded,
+    qoe,
   }: {
     cameraId: string;
     cameraName: string;
@@ -29,6 +31,7 @@ import { getAiBackendConfig } from '$lib/api/ai';
     tabVisible?: boolean;
     wsPath?: string;
     onFallbackNeeded?: (fallback: 'hls') => void;
+    qoe?: PlaybackQualitySession;
   } = $props();
 
   // Reconnection coordinator from Dashboard context
@@ -79,6 +82,106 @@ let webgpuRenderer: WebGPURenderer | null = null;
   let decodeErrorCount = 0;
   const MAX_DECODE_ERRORS = 10;
   let decodeErrorTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const qualitySampleIntervalMs = 1000;
+  const qualityStallThresholdMs = 1000;
+  let qualityAttempt = 0;
+  let qualityAttemptPrepared = false;
+  let qualityAttemptFailed = false;
+  let qualityHasFrame = false;
+  let qualityWaiting = false;
+  let qualityLastFrameAt: number | null = null;
+  let qualitySampleAt = 0;
+  let qualityRenderedFrames = 0;
+  let qualityTimer: ReturnType<typeof setInterval> | null = null;
+  let onQualityFrameRendered: (() => void) | undefined;
+
+  function startQualityAttempt(recovery: boolean) {
+    if (!qoe) return;
+    const session = qoe;
+    const attempt = ++qualityAttempt;
+    qualityAttemptFailed = false;
+    qualityHasFrame = false;
+    qualityWaiting = false;
+    qualityLastFrameAt = null;
+    session.startAttempt({ recovery });
+    onQualityFrameRendered = () => {
+      if (destroyed || attempt !== qualityAttempt || qualityAttemptFailed || document.hidden || !tabVisible) return;
+      const now = performance.now();
+      qualityLastFrameAt = now;
+      if (!qualityHasFrame) qualitySampleAt = now;
+      qualityRenderedFrames++;
+      if (!qualityHasFrame || qualityWaiting) {
+        qualityHasFrame = true;
+        qualityWaiting = false;
+        session.markFrame();
+      }
+    };
+    startQualitySampling(session);
+  }
+
+  function prepareQualityAttempt() {
+    if (!qoe) return;
+    startQualityAttempt(false);
+    qualityAttemptPrepared = true;
+  }
+
+  function startQualitySampling(session: PlaybackQualitySession) {
+    stopQualitySampling();
+    if (qualityAttempt === 0 || qualityAttemptFailed || !tabVisible || document.hidden) return;
+    qualitySampleAt = performance.now();
+    qualityRenderedFrames = 0;
+    qualityTimer = setInterval(() => {
+      if (!tabVisible || document.hidden) return;
+      const now = performance.now();
+      if (qualityLastFrameAt !== null && now - qualityLastFrameAt >= qualityStallThresholdMs && !qualityWaiting) {
+        qualityWaiting = true;
+        session.markWaiting();
+      }
+      const elapsed = now - qualitySampleAt;
+      if (elapsed < qualitySampleIntervalMs) return;
+      if (qualityHasFrame) {
+        session.setMetrics({ renderFps: qualityRenderedFrames * 1000 / elapsed });
+      }
+      worker?.postMessage({ type: 'quality-sample', attempt: qualityAttempt });
+      qualitySampleAt = now;
+      qualityRenderedFrames = 0;
+    }, 250);
+  }
+
+  function stopQualitySampling() {
+    if (qualityTimer !== null) {
+      clearInterval(qualityTimer);
+      qualityTimer = null;
+    }
+  }
+
+  function pauseQualitySampling() {
+    stopQualitySampling();
+    qualityLastFrameAt = null;
+    qualityWaiting = false;
+    qoe?.markResumed();
+  }
+
+  function failQualityAttempt() {
+    if (!qoe || qualityAttemptFailed || !tabVisible || document.hidden) return;
+    qualityAttemptFailed = true;
+    stopQualitySampling();
+    qoe.markFailure();
+  }
+
+  $effect(() => {
+    const session = qoe;
+    const visible = tabVisible;
+    if (!session) return;
+    const updateVisibility = () => {
+      if (!visible || document.hidden) pauseQualitySampling();
+      else startQualitySampling(session);
+    };
+    updateVisibility();
+    document.addEventListener('visibilitychange', updateVisibility);
+    return () => document.removeEventListener('visibilitychange', updateVisibility);
+  });
 
   onMount(() => {
     let cancelled = false;
@@ -284,8 +387,9 @@ let webgpuRenderer: WebGPURenderer | null = null;
     return shader;
   }
 
-  function renderFrame(frame: VideoFrame) {
-    if (!gl || !glProgram || !glTexture || !glVao || !canvasEl) return;
+  function renderFrame(frame: VideoFrame): boolean {
+    if (!gl || !glProgram || !glTexture || !glVao || !canvasEl) return false;
+    if (onQualityFrameRendered && gl.isContextLost()) return false;
 
     // Resize canvas to match frame if needed
     if (canvasEl.width !== frame.displayWidth || canvasEl.height !== frame.displayHeight) {
@@ -307,6 +411,7 @@ let webgpuRenderer: WebGPURenderer | null = null;
     gl.bindVertexArray(glVao);
     gl.drawArrays(gl.TRIANGLES, 0, 6);
     gl.bindVertexArray(null);
+    return true;
   }
 
   function cleanupWebGL2() {
@@ -325,6 +430,7 @@ function handleWebGpuLost() {
 
   // Fallback to WebGL2
   if (!initWebGL2()) {
+    failQualityAttempt();
     streamState = 'error';
     unsupportedMsg = 'WebGPU device lost and WebGL2 init failed';
   }
@@ -333,14 +439,19 @@ function handleWebGpuLost() {
 
   function initWorker(): boolean {
     try {
-      worker = new Worker(
+      const decodingWorker = new Worker(
         new URL('../lib/webcodecs-player/worker.ts', import.meta.url),
         { type: 'module' },
       );
+      worker = decodingWorker;
 
-      worker.onmessage = (event: MessageEvent) => {
+      decodingWorker.onmessage = (event: MessageEvent) => {
         const msg = event.data;
         if (!msg) return;
+        if (destroyed || worker !== decodingWorker || (qoe && msg.attempt !== qualityAttempt)) {
+          if (msg.type === 'frame' && msg.data instanceof VideoFrame) msg.data.close();
+          return;
+        }
 
         if (msg.type === 'frame' && msg.data instanceof VideoFrame) {
           const frame = msg.data;
@@ -353,10 +464,13 @@ function handleWebGpuLost() {
             }
           }
           if (webgpuRenderer) {
-            webgpuRenderer.render(frame); // Takes ownership and closes frame
+            webgpuRenderer.render(frame, onQualityFrameRendered); // Takes ownership and closes frame
           } else {
-            renderFrame(frame);
-            frame.close(); // Memory safety — always close after rendering
+            try {
+              if (renderFrame(frame)) onQualityFrameRendered?.();
+            } finally {
+              frame.close();
+            }
           }
           if (streamState !== 'playing') {
             updateState('playing');
@@ -371,12 +485,16 @@ function handleWebGpuLost() {
           if (decodeErrorCount >= MAX_DECODE_ERRORS) {
             if (import.meta.env.DEV) console.warn('[WasmPlayer] Max decode errors reached, falling back to HLS');
             if (decodeErrorTimer) { clearTimeout(decodeErrorTimer); decodeErrorTimer = null; }
+            failQualityAttempt();
             onFallbackNeeded?.('hls');
           }
+        } else if (msg.type === 'quality-sample' && !qualityAttemptFailed && tabVisible && !document.hidden
+          && (qualityHasFrame || msg.droppedFrames > 0)) {
+          qoe?.setMetrics({ droppedFrames: msg.droppedFrames });
         }
       };
 
-      worker.onerror = (event: ErrorEvent) => {
+      decodingWorker.onerror = (event: ErrorEvent) => {
         if (import.meta.env.DEV) console.warn('WasmPlayer worker error:', event.message);
       };
 
@@ -413,13 +531,20 @@ function handleWebGpuLost() {
     if (cm) return;
     cm = new ConnectionManager({
       url: buildWsUrl(),
+      onAttempt: qoe ? (recovery) => {
+        if (qualityAttemptPrepared) qualityAttemptPrepared = false;
+        else startQualityAttempt(recovery);
+      } : undefined,
+      onInterruption: qoe ? failQualityAttempt : undefined,
       onStateChange: (state: ConnectionState) => {
+        if (state === 'error' || state === 'disconnected' || state === 'offline') failQualityAttempt();
         updateState(state);
       },
       onCodecInfo: (ci) => {
         if (!worker) return;
         worker.postMessage({
           type: 'codec-info',
+          ...(qoe ? { attempt: qualityAttempt } : {}),
           data: {
             codec: ci.codec,
             profile: ci.profile,
@@ -473,7 +598,7 @@ function handleWebGpuLost() {
 
   function disconnectConnection() {
     if (cm) {
-      cm.disconnect();
+      cm.destroy();
       cm = null;
     }
   }
@@ -483,7 +608,11 @@ function handleWebGpuLost() {
     captureFreezeFrame();
     disconnectConnection();
     terminateWorker();
-    initWorker();
+    prepareQualityAttempt();
+    if (!initWorker()) {
+      failQualityAttempt();
+      return;
+    }
     initConnection();
   }
 
@@ -508,6 +637,7 @@ function handleWebGpuLost() {
     const tier = getPlaybackTier();
     if (tier === 'tier3') {
       // Trigger auto-fallback to HLS instead of showing error
+      failQualityAttempt();
       onFallbackNeeded?.('hls');
       return null; // Don't set error state — parent will switch protocol
     }
@@ -522,10 +652,12 @@ function handleWebGpuLost() {
   $effect(() => {
     const _id = cameraId;
     if (!_id) return;
+    untrack(prepareQualityAttempt);
 
     // Tier detection at mount
     const msg = checkTier();
     if (msg) {
+      untrack(failQualityAttempt);
       unsupportedMsg = msg;
       streamState = 'error';
       return;
@@ -570,6 +702,7 @@ function handleWebGpuLost() {
           console.error('[WasmPlayer] WebGL2 init failed — canvas context types:', canvasEl ? (canvasEl as unknown as Record<string, unknown>).__svelte_context || 'unknown' : 'no canvas');
           unsupportedMsg = 'Failed to initialize WebGL2';
           streamState = 'error';
+          failQualityAttempt();
           return;
         }
         if (import.meta.env.DEV) console.log('[WasmPlayer] WebGL2 init success');
@@ -578,6 +711,7 @@ function handleWebGpuLost() {
       if (!initWorker()) {
         unsupportedMsg = 'Failed to initialize Web Worker';
         streamState = 'error';
+        failQualityAttempt();
         return;
       }
 
@@ -587,6 +721,7 @@ function handleWebGpuLost() {
     return () => {
       cancelled = true;
       clearTimeout(timer);
+      pauseQualitySampling();
       if (webgpuRenderer) {
         webgpuRenderer.destroy();
         webgpuRenderer = null;
@@ -622,6 +757,7 @@ function handleWebGpuLost() {
 
 onDestroy(() => {
     destroyed = true;
+    pauseQualitySampling();
     if (browserAI || aiInitError) disposeBrowserDetector(cameraId);
     if (freezeClearTimer) { clearTimeout(freezeClearTimer); freezeClearTimer = null; }
     if (decodeErrorTimer) { clearTimeout(decodeErrorTimer); decodeErrorTimer = null; }

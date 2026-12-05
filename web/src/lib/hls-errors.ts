@@ -10,6 +10,7 @@
  * - Tab background/foreground recovery via visibilitychange
  */
 
+import type HlsInstance from 'hls.js';
 import { createHlsConfig } from './hls-config';
 import type { HlsRequestOptions } from './hls-config';
 
@@ -58,6 +59,7 @@ export interface HlsErrorConfig {
   retryDelays: number[];
   onStateChange: (cameraId: string, state: StreamState) => void;
   onFallbackToSnapshot: (cameraId: string) => void;
+  onBeforeRetry?: (hls: unknown) => void;
   /** Video element for buffer stall seek-to-live recovery. */
   videoEl?: HTMLVideoElement;
 }
@@ -87,7 +89,7 @@ export function setupHlsErrorHandling(
   let recoverTimer: ReturnType<typeof setTimeout> | null = null;
   let recoverCount = 0;
   let lastRecoverTime = 0;
-  const { cameraId, maxRetries, retryDelays, onStateChange, onFallbackToSnapshot, videoEl } = config;
+  const { cameraId, maxRetries, retryDelays, onStateChange, onFallbackToSnapshot, onBeforeRetry, videoEl } = config;
 
   // Recovery escalation thresholds
 
@@ -106,6 +108,7 @@ export function setupHlsErrorHandling(
             retryCount++;
             onStateChange(cameraId, 'buffering');
             setTimeout(() => {
+              onBeforeRetry?.(hls);
               hls.startLoad();
             }, delay);
           } else {
@@ -121,6 +124,7 @@ export function setupHlsErrorHandling(
             if (retryCount === 1) {
               try { hls.swapAudioCodec(); } catch { /* ignore */ }
             }
+            onBeforeRetry?.(hls);
             hls.recoverMediaError();
           } else {
             onStateChange(cameraId, 'error');
@@ -179,6 +183,7 @@ export function setupHlsErrorHandling(
             if (recoverCount === 1) {
               hls.swapAudioCodec();
             }
+            onBeforeRetry?.(hls);
             hls.recoverMediaError();
           } catch {
             // Instance may have been destroyed
@@ -275,6 +280,7 @@ export function setupZombieDetector(
  * @param streamUrl The HLS stream URL to load.
  * @param config    Error handling config for the new instance.
  * @param attempts  Recreate attempts tracker (pass a { value: number } object to track across calls).
+ * @param onBeforeLoad Optional callback to configure the replacement before loading.
  * @returns The new Hls instance, or null if max attempts exceeded.
  */
 export function destroyAndRecreate(
@@ -286,6 +292,7 @@ export function destroyAndRecreate(
   attempts: { value: number } = { value: 0 },
   protocol: string = 'hls',
   requestOptions: HlsRequestOptions = {},
+  onBeforeLoad?: (hls: HlsInstance) => void,
 ): any | null {
   if (attempts.value >= MAX_RECREATE_ATTEMPTS) {
     config.onStateChange(config.cameraId, 'error');
@@ -304,6 +311,7 @@ export function destroyAndRecreate(
   const newHls = new Hls(createHlsConfig(protocol, requestOptions));
 
   setupHlsErrorHandling(newHls, Hls, config);
+  onBeforeLoad?.(newHls);
 
   newHls.loadSource(streamUrl);
   newHls.attachMedia(videoEl);

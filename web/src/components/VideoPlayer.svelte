@@ -13,6 +13,8 @@
   } from '$lib/hls-errors';
   import type { StreamState } from '$lib/hls-errors';
   import { captureFrame } from '$lib/freeze-frame';
+  import type HlsInstance from 'hls.js';
+  import type { PlaybackQualitySession } from '$lib/playback-quality';
   import type { ReconnectCoordinator } from '$lib/reconnect-coordinator.svelte';
 
   let {
@@ -25,6 +27,7 @@
     tabVisible = true,
     externalHls = false,
     requestHeaders = {},
+    qoe,
   }: {
     cameraId: string;
     cameraName: string;
@@ -35,6 +38,7 @@
     tabVisible?: boolean;
     externalHls?: boolean;
     requestHeaders?: Record<string, string>;
+    qoe?: PlaybackQualitySession;
   } = $props();
 
   // Reconnection coordinator from Dashboard context
@@ -65,10 +69,13 @@
   }
   let streamState: StreamState | 'loading' = $state('loading');
   let videoEl: HTMLVideoElement | undefined = $state();
-  let hlsInstance: any = null;
-  let HlsConstructor: any = null;
+  let hlsInstance: HlsInstance | null = null;
+  let HlsConstructor: typeof HlsInstance | null = null;
+  let hlsGeneration = 0;
   let recreateAttempts = { value: 0 };
   let zombieCleanup: (() => void) | null = null;
+  let qualityCleanup: (() => void) | undefined;
+  let fragmentFailures: number | undefined;
   let autoRetry: ReturnType<typeof createAutoRetryScheduler> | null = null;
   let destroyed = false;
   let lastTabVisible = true;
@@ -121,6 +128,7 @@
 
   function updateState(cameraId_: string, state: StreamState) {
     if (cameraId_ === cameraId) {
+      if (state === 'error') qoe?.markFailure();
       // Capture frame before leaving 'playing' state
       if (streamState === 'playing' && state !== 'playing') {
         captureFreezeFrame();
@@ -141,23 +149,74 @@
     }
   }
 
+  function observeQuality(hls: HlsInstance, media: HTMLVideoElement) {
+    qualityCleanup?.();
+    qualityCleanup = qoe?.observeVideo(media, {
+      buffer: true,
+      droppedFrames: true,
+      readMetrics: () => {
+        const latency = hls.latency;
+        return hls.latestLevelDetails?.live && media.readyState >= 2 && Number.isFinite(latency) && latency > 0
+          ? { liveEdgeMs: latency * 1000 }
+          : {};
+      },
+    });
+  }
+
+  function attachQuality(hls: HlsInstance, Hls: typeof HlsInstance, media: HTMLVideoElement) {
+    const session = qoe;
+    if (!session) return;
+    observeQuality(hls, media);
+
+    hls.on(Hls.Events.FRAG_LOADED, (_event, { frag, part }) => {
+      if (hlsInstance !== hls || frag.sn === 'initSegment') return;
+      fragmentFailures ??= 0;
+      const { start, end } = (part?.stats ?? frag.stats).loading;
+      const duration = Number.isFinite(start) && Number.isFinite(end) && end > 0 && end >= start ? end - start : null;
+      session.setMetrics(duration !== null ? { fragmentFailures, fragmentDownloadMs: duration } : { fragmentFailures });
+    });
+    hls.on(Hls.Events.ERROR, (_event, data) => {
+      if (hlsInstance !== hls || data.frag?.sn === 'initSegment') return;
+      if (data.details === Hls.ErrorDetails.FRAG_LOAD_ERROR || data.details === Hls.ErrorDetails.FRAG_LOAD_TIMEOUT) {
+        fragmentFailures = (fragmentFailures ?? 0) + 1;
+        session.setMetrics({ fragmentFailures });
+      }
+    });
+  }
+
+  function startQualityAttempt(recovery = true) {
+    qualityCleanup?.();
+    qualityCleanup = undefined;
+    qoe?.startAttempt({ recovery });
+  }
+
   function handleZombie(id: string) {
     if (id !== cameraId || !hlsInstance || !HlsConstructor || !videoEl) return;
+    const media = videoEl;
+    const Hls = HlsConstructor;
     captureFreezeFrame();
+    qoe?.markFailure();
+    qualityCleanup?.();
+    qualityCleanup = undefined;
+    zombieCleanup?.();
+    zombieCleanup = null;
     const config = buildErrorConfig();
-    const newHls = destroyAndRecreate(
+    destroyAndRecreate(
       hlsInstance,
-      HlsConstructor,
-      videoEl,
+      Hls,
+      media,
       streamUrl,
       config,
       recreateAttempts,
       protocol,
       hlsRequestOptions(),
+      (hls: HlsInstance) => {
+        hlsInstance = hls;
+        startQualityAttempt();
+        attachQuality(hls, Hls, media);
+        zombieCleanup = setupZombieDetector(hls, Hls, media, cameraId, handleZombie);
+      },
     );
-    if (newHls) {
-      hlsInstance = newHls;
-    }
   }
 
   function handleReconnect() {
@@ -178,6 +237,12 @@
       retryDelays: [2000, 4000, 8000],
       onStateChange: updateState,
       videoEl: videoEl || undefined,
+      onBeforeRetry: (hls: unknown) => {
+        if (!qoe || !videoEl || hlsInstance !== hls || !hlsInstance) return;
+        qoe.markFailure();
+        startQualityAttempt();
+        observeQuality(hlsInstance, videoEl);
+      },
       onFallbackToSnapshot: () => {
         streamState = 'error';
         if (coordinator) {
@@ -214,38 +279,47 @@
   }
 
   function destroyCurrentHls() {
+    hlsGeneration++;
+    qualityCleanup?.();
+    qualityCleanup = undefined;
     if (zombieCleanup) {
       zombieCleanup();
       zombieCleanup = null;
     }
     if (autoRetry) { autoRetry.clear(); autoRetry = null; }
-    if (hlsInstance) {
+    const hls = hlsInstance;
+    hlsInstance = null;
+    if (hls) {
       try {
-        hlsInstance.destroy();
+        hls.destroy();
       } catch (e) { console.warn('HLS destroy error (already destroyed?):', e); }
-      hlsInstance = null;
     }
     HlsConstructor = null;
   }
 
-  async function initHls() {
-    if (!videoEl || !streamUrl) return;
+  async function initHls(recovery = true) {
+    const media = videoEl;
+    if (!media || !streamUrl) return;
     if (destroyed) return;
+    const generation = ++hlsGeneration;
+    startQualityAttempt(recovery);
 
     // Check if stream endpoint is available
     const available = externalHls || await checkStreamAvailable(streamUrl);
-    if (destroyed) return;
+    if (destroyed || generation !== hlsGeneration) return;
     if (!available) {
+      qoe?.markFailure();
       streamState = 'error';
       return;
     }
 
     try {
       const HlsModule = await import('hls.js');
-      if (destroyed) return;
+      if (destroyed || generation !== hlsGeneration) return;
       const Hls = HlsModule.default;
 
       if (!Hls.isSupported()) {
+        qoe?.markFailure();
         streamState = 'error';
         return;
       }
@@ -258,19 +332,23 @@
 
       const config = buildErrorConfig();
       setupHlsErrorHandling(hls, Hls, config);
+      attachQuality(hls, Hls, media);
 
       // Zombie detector
-      zombieCleanup = setupZombieDetector(hls, Hls, videoEl, cameraId, handleZombie);
+      zombieCleanup = setupZombieDetector(hls, Hls, media, cameraId, handleZombie);
 
       hls.loadSource(streamUrl);
-      hls.attachMedia(videoEl);
+      hls.attachMedia(media);
 
       hls.on(Hls.Events.MANIFEST_PARSED, () => {
         videoEl?.play().catch(() => {});
       });
-    } catch (e) { console.warn('HLS init failed:', e);
-streamState = 'error';
-}
+    } catch (e) {
+      if (destroyed || generation !== hlsGeneration) return;
+      qoe?.markFailure();
+      console.warn('HLS init failed:', e);
+      streamState = 'error';
+    }
   }
 
   // Main lifecycle effect — reinit when streamUrl changes
@@ -285,7 +363,7 @@ streamState = 'error';
     streamState = 'loading';
 
     // Defer init to let videoEl bind
-    const timer = setTimeout(() => initHls(), 50);
+    const timer = setTimeout(() => initHls(false), 50);
     return () => {
       clearTimeout(timer);
       destroyCurrentHls();
@@ -304,9 +382,7 @@ streamState = 'error';
     if (!visible) {
       // Tab hidden — destroy HLS to release decode/network resources
       if (hlsInstance && !destroyed) {
-        try { hlsInstance.destroy(); } catch { /* ignore */ }
-        hlsInstance = null;
-        if (zombieCleanup) { zombieCleanup(); zombieCleanup = null; }
+        destroyCurrentHls();
       }
     } else if (becameVisible) {
       // Tab visible — resume: rebuild HLS stream
@@ -314,7 +390,7 @@ streamState = 'error';
         captureFreezeFrame();
         recreateAttempts.value = 0;
         streamState = 'loading';
-        initHls();
+        initHls(false);
       }
     }
   });

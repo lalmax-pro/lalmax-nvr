@@ -95,6 +95,7 @@ export class WebGPURenderer {
   private deviceLost = false;
   private animationFrameId: number | null = null;
   private pendingFrame: VideoFrame | null = null;
+  private onPendingFrameRendered: (() => void) | undefined;
   private useExternalTexture = true;
 
   private onDeviceLostCallback: (() => void) | null = null;
@@ -205,8 +206,9 @@ export class WebGPURenderer {
    *
    * Uses requestAnimationFrame for vsync-aligned rendering.
    * Multiple frames before the next vsync: only the latest is rendered.
+   * The optional callback runs after the frame's draw commands are submitted.
    */
-  render(videoFrame: VideoFrame): void {
+  render(videoFrame: VideoFrame, onRendered?: () => void): void {
     if (this.destroyed || this.deviceLost || !this.device || !this.context || !this.canvas) {
       videoFrame.close();
       return;
@@ -216,6 +218,7 @@ export class WebGPURenderer {
       this.pendingFrame.close();
     }
     this.pendingFrame = videoFrame;
+    this.onPendingFrameRendered = onRendered;
 
     if (this.animationFrameId === null) {
       this.animationFrameId = requestAnimationFrame(() => this.renderLoop());
@@ -230,16 +233,20 @@ export class WebGPURenderer {
         this.pendingFrame.close();
         this.pendingFrame = null;
       }
+      this.onPendingFrameRendered = undefined;
       return;
     }
 
     const frame = this.pendingFrame;
+    const onRendered = this.onPendingFrameRendered;
     this.pendingFrame = null;
+    this.onPendingFrameRendered = undefined;
 
     if (!frame) return;
 
     try {
       this.doRender(frame);
+      onRendered?.();
     } catch {
       // Render failure — frame is still closed in finally
     } finally {
@@ -384,6 +391,7 @@ export class WebGPURenderer {
       this.pendingFrame.close();
       this.pendingFrame = null;
     }
+    this.onPendingFrameRendered = undefined;
 
     if (this.stagingTexture) {
       this.stagingTexture.destroy();
