@@ -380,7 +380,7 @@ func (s *RtcServer) ServeWHEPPlayPage(c *gin.Context) {
 // tracks with no MediaStream association (RTCTrackEvent.streams may be empty).
 func buildWHEPPlayHTML() string {
 	return `<!doctype html>
-<html lang="en">
+<html lang="zh-CN">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -390,31 +390,44 @@ html,body{width:100%;height:100%;margin:0;overflow:hidden}
 body{background:#000;color:#e2e8f0;font:14px/1.4 system-ui}
 main{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;overflow:hidden}
 video{display:block;width:100%;height:100%;object-fit:contain;background:#000}
+#playback-error{position:absolute;top:16px;left:16px;right:16px;z-index:1;margin:0 auto;width:fit-content;max-width:calc(100% - 32px);box-sizing:border-box;text-align:center;background:#111827;padding:10px 16px;border-radius:8px}
 pre{display:none;position:absolute;bottom:16px;left:16px;right:16px;z-index:1;max-height:35vh;overflow:auto;white-space:pre-wrap;background:#111827;padding:12px;border-radius:12px;min-height:72px}
 </style>
 </head>
 <body>
 <main>
 <video id="video" autoplay playsinline controls muted></video>
-<pre id="status">Preparing WebRTC playback...</pre>
+<p id="playback-error" role="alert" hidden></p>
+<pre id="status" lang="en">Preparing WebRTC playback...</pre>
 </main>
 <script>
 (async () => {
   const video = document.getElementById('video');
   const status = document.getElementById('status');
   // Default: video-only player. Append &debug=1 to reveal live diagnostics.
-  if (new URLSearchParams(location.search).get('debug') === '1') status.style.display = 'block';
-  const pc = new RTCPeerConnection();
-  const media = new MediaStream();
+  const debug = new URLSearchParams(location.search).get('debug') === '1';
+  if (debug) status.style.display = 'block';
+  const playbackError = document.getElementById('playback-error');
+  let pc;
+  let media;
+  let failureDetail = '';
+
+  function showFailure(message, detail) {
+    playbackError.textContent = message;
+    playbackError.hidden = false;
+    failureDetail = detail;
+    updateStatus();
+  }
 
   function updateStatus(detail = '') {
+    if (!debug) return;
     const parts = [
-      'Peer: ' + pc.connectionState,
-      'ICE: ' + pc.iceConnectionState,
-      'Video track: ' + (media.getVideoTracks().length ? 'attached' : 'waiting'),
+      'Peer: ' + (pc?.connectionState ?? 'unavailable'),
+      'ICE: ' + (pc?.iceConnectionState ?? 'unavailable'),
+      'Video track: ' + (media?.getVideoTracks().length ? 'attached' : 'waiting'),
       'Video size: ' + video.videoWidth + 'x' + video.videoHeight
     ];
-    if (detail) parts.push(detail);
+    if (failureDetail || detail) parts.push(failureDetail || detail);
     status.textContent = parts.join('\n');
   }
 
@@ -434,12 +447,12 @@ pre{display:none;position:absolute;bottom:16px;left:16px;right:16px;z-index:1;ma
     updateStatus('Received ' + track.kind + ' track');
   }
 
-  pc.ontrack = event => {
+  function onTrack(event) {
     if (event.streams && event.streams[0]) {
       for (const track of event.streams[0].getTracks()) attachTrack(track);
     }
     attachTrack(event.track);
-  };
+  }
 
   // Also handle browsers which expose the receiver track before firing
   // the corresponding ontrack callback.
@@ -450,14 +463,6 @@ pre{display:none;position:absolute;bottom:16px;left:16px;right:16px;z-index:1;ma
       }
     }
   }
-
-  pc.onconnectionstatechange = () => updateStatus();
-  pc.oniceconnectionstatechange = () => updateStatus();
-  video.onloadedmetadata = playVideo;
-  video.onplaying = () => updateStatus('Video is playing');
-  video.onerror = () => updateStatus('Video element error');
-  pc.addTransceiver('video', {direction: 'recvonly'});
-  pc.addTransceiver('audio', {direction: 'recvonly'});
 
   async function waitForICEGathering() {
     if (pc.iceGatheringState === 'complete') return;
@@ -477,6 +482,17 @@ pre{display:none;position:absolute;bottom:16px;left:16px;right:16px;z-index:1;ma
   }
 
   try {
+    pc = new RTCPeerConnection();
+    media = new MediaStream();
+    pc.ontrack = onTrack;
+    pc.onconnectionstatechange = () => updateStatus();
+    pc.oniceconnectionstatechange = () => updateStatus();
+    video.onloadedmetadata = playVideo;
+    video.onplaying = () => updateStatus('Video is playing');
+    video.onerror = () => updateStatus('Video element error');
+    pc.addTransceiver('video', {direction: 'recvonly'});
+    pc.addTransceiver('audio', {direction: 'recvonly'});
+
     const offer = await pc.createOffer();
     await pc.setLocalDescription(offer);
     await waitForICEGathering();
@@ -485,13 +501,24 @@ pre{display:none;position:absolute;bottom:16px;left:16px;right:16px;z-index:1;ma
       headers: {'Content-Type': 'application/sdp'},
       body: pc.localDescription.sdp
     });
-    if (!response.ok) throw new Error('WHEP HTTP ' + response.status + ': ' + await response.text());
+    if (!response.ok) {
+      const message = response.status === 404
+        ? '流未就绪，请检查设备是否正在推流，或稍后重试。'
+        : response.status === 401 || response.status === 403
+          ? '没有播放权限，请检查播放链接。'
+          : '暂时无法播放，请稍后重试。';
+      const detail = debug ? 'WHEP HTTP ' + response.status + ': ' + await response.text() : '';
+      showFailure(message, detail);
+      pc.close();
+      return;
+    }
     const answer = await response.text();
     await pc.setRemoteDescription({type: 'answer', sdp: answer});
     attachReceiverTracks();
     updateStatus('SDP negotiated; waiting for media');
     setInterval(async () => {
       attachReceiverTracks();
+      if (!debug) return;
       try {
         const stats = await pc.getStats();
         let bytes = 0;
@@ -508,11 +535,10 @@ pre{display:none;position:absolute;bottom:16px;left:16px;right:16px;z-index:1;ma
       }
     }, 2000);
   } catch (err) {
-    status.style.display = 'block';
-    updateStatus('WHEP failed: ' + err.message);
-    pc.close();
+    showFailure('暂时无法播放，请稍后重试。', 'WHEP failed: ' + err.message);
+    pc?.close();
   }
-  window.addEventListener('pagehide', () => pc.close(), {once: true});
+  window.addEventListener('pagehide', () => pc?.close(), {once: true});
 })();
 </script>
 </body>

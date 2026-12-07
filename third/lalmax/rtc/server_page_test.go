@@ -12,7 +12,7 @@ func TestBuiltInWHEPPlayerHandlesStreamlessRemoteTracks(t *testing.T) {
 	html := buildWHEPPlayHTML()
 	for _, required := range []string{
 		"new MediaStream()",
-		"pc.ontrack = event =>",
+		"pc.ontrack = onTrack",
 		"attachTrack(event.track)",
 		"media.addTrack(track)",
 		"video.srcObject = media",
@@ -41,8 +41,22 @@ func TestBuiltInWHEPPlayerHidesDiagnosticsByDefault(t *testing.T) {
 	if !strings.Contains(html, "new URLSearchParams(location.search).get('debug') === '1'") {
 		t.Fatal("debug=1 query parameter must reveal WHEP diagnostics")
 	}
-	if !strings.Contains(html, "status.style.display = 'block';") {
-		t.Fatal("WHEP failures should expose diagnostic errors")
+	if strings.Count(html, "status.style.display = 'block';") != 1 ||
+		!strings.Contains(html, "if (debug) status.style.display = 'block';") {
+		t.Fatal("even on failure the diagnostic panel must only be shown in debug mode")
+	}
+	for _, required := range []string{
+		`<p id="playback-error" role="alert" hidden></p>`,
+		"playbackError.hidden = false",
+		"response.status === 404",
+		"流未就绪，请检查设备是否正在推流，或稍后重试。",
+		"response.status === 401 || response.status === 403",
+		"没有播放权限，请检查播放链接。",
+		"暂时无法播放，请稍后重试。",
+	} {
+		if !strings.Contains(html, required) {
+			t.Errorf("missing user-facing failure handling: %q", required)
+		}
 	}
 }
 
