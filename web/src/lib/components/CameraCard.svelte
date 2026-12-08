@@ -61,6 +61,7 @@
   let activating = $state(false);
   let rediscovering = $state(false);
   let showFlow = $state(false);
+  let flowPanelId = $derived(`camera-flow-${camera.id}`);
   let loadingURLs = $state(false);
   let displayedURLs = $state<{ rtsp: string; webrtc: string } | null>(null);
 
@@ -204,6 +205,7 @@
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <div
   class="card camera-card border th-border transition-all {variant === 'disabled' ? 'is-disabled' : ''} {menuOpen ? 'is-menu-open' : ''}"
+  class:flow-expanded={showFlow}
 >
   <!-- Snapshot Preview -->
   {#if showSnapshot && camera.enabled}
@@ -401,11 +403,11 @@
     </div>
 
     <!-- Bottom: Action bar -->
-    <div class="flex items-center justify-between pt-3 border-t th-border">
+    <div class="flex items-center justify-between gap-2 pt-3 border-t th-border">
       <!-- Toggle switch (left) -->
       <button
         type="button"
-        class="toggle-switch {camera.enabled ? 'is-on' : ''}"
+        class="toggle-switch shrink-0 {camera.enabled ? 'is-on' : ''}"
         onclick={handleToggle}
         onkeydown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); handleToggle(); } }}
         role="switch"
@@ -416,7 +418,7 @@
       </button>
 
       <!-- Action buttons (right) -->
-      <div class="flex items-center gap-1">
+      <div class="flex flex-wrap items-center justify-end gap-1">
         {#if isPending}
           <button
             class="btn btn-ghost px-2 py-1 text-sm"
@@ -493,11 +495,14 @@
           </div>
         {/if}
         <button
-          class="btn btn-ghost px-2 py-1 text-sm"
+          type="button"
+          class="btn btn-ghost flow-toggle whitespace-nowrap px-2 py-1 text-xs"
           onclick={() => { showFlow = !showFlow; }}
-          title={t('flow.title')}
+          aria-expanded={showFlow}
+          aria-controls={showFlow ? flowPanelId : undefined}
         >
-          <GitBranch size={14} />
+          <GitBranch size={14} aria-hidden="true" />
+          {t('flow.title')}
         </button>
 
         <!-- More menu -->
@@ -548,7 +553,7 @@
       </div>
     </div>
     {#if showFlow}
-      <CameraFlowTree cameraId={camera.id} />
+      <CameraFlowTree cameraId={camera.id} id={flowPanelId} />
     {/if}
   </div>
 </div>
@@ -586,13 +591,18 @@
     z-index: 100;
   }
 
-  .camera-card.is-disabled {
+  .camera-card.is-disabled:not(.flow-expanded) {
     opacity: 0.5;
   }
 
   .camera-card.is-disabled .dropdown-item:not(.dropdown-item--danger),
-  .camera-card.is-disabled .btn:not(.toggle-switch) {
+  .camera-card.is-disabled .btn:not(.toggle-switch, .flow-toggle) {
     pointer-events: none;
+  }
+
+  .flow-toggle[aria-expanded='true'] {
+    background: var(--bg-tertiary);
+    color: var(--text-primary);
   }
 
   /* Snapshot preview */

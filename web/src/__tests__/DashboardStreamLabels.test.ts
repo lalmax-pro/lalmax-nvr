@@ -39,8 +39,25 @@ it.each([
   const cell = await view.findByRole('button', { name: 'stream101' });
   await waitFor(() => expect(cell.querySelector('video')).not.toBeNull());
   expect(within(cell).getAllByText('stream101')).toHaveLength(1);
-  expect(within(cell).getByText(/^(实时|Live)$/)).toBeTruthy();
+  expect(within(cell).getByText(/^(在线|Online)$/)).toBeTruthy();
   expect(within(cell).queryByText(playerLabel)).toBeNull();
+});
+
+it.each([
+  ['waiting', /^(待接入|Waiting for input)$/, /^(等待流接入|Waiting for stream input)$/],
+  ['offline', /^(离线|Offline)$/, /^(流已离线|Stream is offline)$/],
+] as const)('shows the %s status without mounting a player in a saved slot', async (status, badge, message) => {
+  vi.mocked(getStreamingSettings).mockResolvedValue({ default_protocol: 'webrtc' } as Awaited<ReturnType<typeof getStreamingSettings>>);
+  vi.mocked(listStreams).mockResolvedValue({
+    streams: [{ engine: 'lalmax', stream_id: 'stream101', source_type: 'rtmp', managed: false, active: false, status }],
+    total: 1, limit: 100, offset: 0,
+  });
+
+  const view = render(Dashboard);
+  const cell = await view.findByRole('button', { name: 'stream101' });
+  expect(within(cell).getByText(badge)).toBeTruthy();
+  expect(within(cell).getByText(message)).toBeTruthy();
+  expect(cell.querySelector('video')).toBeNull();
 });
 
 it('keeps the WebRTC title bar by default for direct player use', () => {

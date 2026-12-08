@@ -1,6 +1,7 @@
 <script lang="ts">
   import { t } from '$lib/i18n';
   import type { StreamInfo } from '$lib/api';
+  import { getStreamStatus } from '$lib/api/streams';
   import { Eye, Pencil, Trash2, Users } from 'lucide-svelte';
 
   interface Props {
@@ -94,7 +95,8 @@
     stream.in_fps ? `${stream.in_fps.toFixed(1)} fps` : ''
   );
 
-  let viewerCount = $derived(stream.subscribers?.length || 0);
+  let subscriberCount = $derived(stream.subscribers?.length ?? 0);
+  let status = $derived(getStreamStatus(stream));
 </script>
 
 <a
@@ -143,11 +145,7 @@
       {/if}
     </div>
     <div class="shrink-0">
-      {#if stream.active}
-        <span class="badge badge-success">{t('streams.active')}</span>
-      {:else}
-        <span class="badge badge-neutral">{t('streams.idle')}</span>
-      {/if}
+      <span class="badge" class:badge-success={status === 'online'} class:badge-error={status === 'offline'} class:badge-neutral={status === 'waiting'}>{t(`streams.status.${status}`)}</span>
     </div>
   </div>
 
@@ -170,8 +168,8 @@
 
   <div class="flex items-center justify-between pt-3 border-t th-border">
     <span class="inline-flex items-center gap-1.5 text-xs th-text-secondary">
-      <Users size={14} class="th-text-tertiary" />
-      {viewerCount}
+      <Users size={14} class="th-text-tertiary" aria-hidden="true" />
+      <span>{t('streams.subscriptionCount', { count: String(subscriberCount) })}</span>
     </span>
     <span class="inline-flex items-center gap-1">
       {#if ondelete}

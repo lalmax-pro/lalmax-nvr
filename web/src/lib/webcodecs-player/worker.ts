@@ -5,14 +5,16 @@
  * Receives codec info and NALUs via postMessage, sends decoded frames back.
  *
  * Message protocol (main → worker):
- *   { type: 'codec-info', data: { codec, profile, level, sps, pps, vps? } }
+ *   { type: 'codec-info', data: { codec, profile, level, sps, pps, vps? }, attempt? }
  *   { type: 'video-frame', data: { pts, isKeyframe, nalus } }
+ *   { type: 'quality-sample', attempt }
  *   { type: 'reset' }
  *   { type: 'close' }
  *
  * Message protocol (worker → main):
- *   { type: 'frame', data: VideoFrame }        — transferable frame for rendering
- *   { type: 'error', error: string }            — error notification
+ *   { type: 'frame', data: VideoFrame, attempt? } — transferable frame for rendering
+ *   { type: 'error', error: string, attempt? }     — error notification
+ *   { type: 'quality-sample', droppedFrames, attempt }
  *
  * NOTE: This file uses a plain module pattern (no ES imports in worker context).
  * The build system (Vite) will bundle this as a web worker entry.
@@ -21,11 +23,13 @@
 // ─── Inline imports (bundled by Vite) ────────────────────────────────────
 
 import { Decoder } from './decoder';
+import type { CodecInfo } from './protocol';
 
 // ─── Decoder state ─────────────────────────────────────────────────────────
 
-let decoder: any = null;
-let pendingFrames: { frame: any }[] = [];
+let decoder: Decoder | null = null;
+let decoderAttempt: number | undefined;
+let previousDecoderDrops = 0;
 
 // ─── Message handler ──────────────────────────────────────────────────────
 
@@ -34,11 +38,20 @@ self.onmessage = (event: MessageEvent) => {
 
   switch (msg.type) {
     case 'codec-info':
-      handleCodecInfo(msg.data);
+      handleCodecInfo(msg.data, msg.attempt);
       break;
 
     case 'video-frame':
       handleVideoFrame(msg.data);
+      break;
+    case 'quality-sample':
+      if (decoder && msg.attempt === decoderAttempt) {
+        self.postMessage({
+          type: 'quality-sample',
+          droppedFrames: previousDecoderDrops + decoder.frameDropCount,
+          attempt: decoderAttempt,
+        });
+      }
       break;
 
     case 'reset':
@@ -53,31 +66,25 @@ self.onmessage = (event: MessageEvent) => {
 
 // ─── Handlers ────────────────────────────────────────────────────────────
 
-async function handleCodecInfo(data: {
-  codec: string;
-  profile: number;
-  level: number;
-  sps: Uint8Array;
-  pps: Uint8Array;
-  vps?: Uint8Array;
-}): Promise<void> {
-  // Close existing decoder if any
-  if (decoder) {
-    decoder.close();
-    decoder = null;
+async function handleCodecInfo(data: CodecInfo, attempt?: number): Promise<void> {
+  if (attempt !== undefined && attempt === decoderAttempt) {
+    previousDecoderDrops += decoder?.frameDropCount ?? 0;
+  } else {
+    previousDecoderDrops = 0;
   }
+  decoder?.close();
 
-  // Create new decoder
-  decoder = new Decoder();
-  if (!decoder) {
-    self.postMessage({ type: 'error', error: 'Failed to create decoder' });
-    return;
-  }
+  const currentDecoder = new Decoder();
+  decoder = currentDecoder;
+  decoderAttempt = attempt;
 
   // Set frame output callback — forward to main thread
-  decoder.onFrame((frame: any) => {
+  currentDecoder.onFrame((frame: VideoFrame) => {
     try {
-      self.postMessage({ type: 'frame', data: frame }, [frame] as any);
+      const message = attempt === undefined
+        ? { type: 'frame', data: frame }
+        : { type: 'frame', data: frame, attempt };
+      self.postMessage(message, [frame] as any);
     } catch {
       // postMessage failed — frame still owned by worker, must close to prevent GPU leak
       try { frame.close(); } catch { /* already closed */ }
@@ -86,22 +93,21 @@ async function handleCodecInfo(data: {
   });
 
   // Set error callback — forward to main thread
-  decoder.onError((err: Error) => {
-    self.postMessage({ type: 'error', error: err.message });
+  currentDecoder.onError((err: Error) => {
+    reportError(err.message, attempt);
   });
 
   try {
-    await decoder.configure({
-      codec: data.codec as any,
-      profile: data.profile,
-      level: data.level,
-      sps: data.sps,
-      pps: data.pps,
-      vps: data.vps,
-    });
-  } catch (err: any) {
-    self.postMessage({ type: 'error', error: err?.message || 'Codec configuration failed' });
+    await currentDecoder.configure(data);
+  } catch (error) {
+    if (decoder === currentDecoder) {
+      reportError(error instanceof Error ? error.message : 'Codec configuration failed', attempt);
+    }
   }
+}
+
+function reportError(error: string, attempt: number | undefined): void {
+  self.postMessage(attempt === undefined ? { type: 'error', error } : { type: 'error', error, attempt });
 }
 
 function handleVideoFrame(data: {
@@ -113,8 +119,8 @@ function handleVideoFrame(data: {
 
   try {
     decoder.decode(data.nalus, data.pts, data.isKeyframe);
-  } catch (err: any) {
-    self.postMessage({ type: 'error', error: err?.message || 'Decode failed' });
+  } catch (error) {
+    reportError(error instanceof Error ? error.message : 'Decode failed', decoderAttempt);
   }
 }
 
@@ -129,4 +135,6 @@ function handleClose(): void {
     decoder.close();
     decoder = null;
   }
+  decoderAttempt = undefined;
+  previousDecoderDrops = 0;
 }

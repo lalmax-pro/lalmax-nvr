@@ -2,6 +2,7 @@
   import { onMount, onDestroy } from 'svelte';
   import { createStream, createLocalVideoStream, deleteStream, listStreams, subscribeNvrEvents, updateStream } from '$lib/api';
   import type { StreamInfo } from '$lib/api';
+  import type { StreamStatus } from '$lib/api/streams';
   import { t } from '$lib/i18n';
   import { loadGBChannelNames, gbDisplayName, type ChannelNames } from '$lib/gb-channel-names';
   import { showToast } from '$lib/toast';
@@ -29,6 +30,8 @@
   let searchQuery = $state('');
   let searchApplied = $state('');
   let searchTimer: number | undefined;
+  let statusFilter = $state<'all' | StreamStatus>('all');
+  let streamLoadRequest = 0;
 
   let gbNames = $state<ChannelNames>(new Map());
   const displayStreamName = (stream: StreamInfo) => gbDisplayName(gbNames, [stream.stream_id, stream.camera_id], stream.name || stream.camera_name || stream.stream_id);
@@ -56,26 +59,31 @@
   let externalTotalPages = $derived(Math.max(1, Math.ceil(externalTotal / PAGE_SIZE)));
 
   async function loadStreams(options?: { silent?: boolean }) {
+    const request = ++streamLoadRequest;
     if (!options?.silent) {
       loading = managedStreams.length === 0 && externalStreams.length === 0;
     }
     error = '';
     try {
       const q = searchApplied || undefined;
+      const status = statusFilter === 'all' ? undefined : statusFilter;
       const [managedRes, externalRes] = await Promise.all([
         listStreams({
           q,
           managed: true,
+          status,
           limit: PAGE_SIZE,
           offset: (managedPage - 1) * PAGE_SIZE,
         }),
         listStreams({
           q,
           managed: false,
+          status,
           limit: PAGE_SIZE,
           offset: (externalPage - 1) * PAGE_SIZE,
         }),
       ]);
+      if (request !== streamLoadRequest) return;
       managedTotal = managedRes.total;
       externalTotal = externalRes.total;
 
@@ -99,9 +107,9 @@
       // Refresh channel labels with the stream list; name updates must not require a page reload.
       void loadGBChannelNames().then(names => { gbNames = names; }).catch(() => {});
     } catch (e) {
-      error = e instanceof Error ? e.message : t('streams.loadFailed');
+      if (request === streamLoadRequest) error = e instanceof Error ? e.message : t('streams.loadFailed');
     } finally {
-      loading = false;
+      if (request === streamLoadRequest) loading = false;
     }
   }
 
@@ -129,6 +137,15 @@
     void loadStreams();
   }
 
+  function changeStatusFilter(filter: typeof statusFilter) {
+    statusFilter = filter;
+    managedPage = 1;
+    externalPage = 1;
+    if (searchTimer) window.clearTimeout(searchTimer);
+    searchApplied = searchQuery.trim();
+    void loadStreams();
+  }
+
   function handleManagedPageChange(page: number) {
     managedPage = page;
     void loadStreams({ silent: true });
@@ -141,6 +158,7 @@
 
   function emptyMessage(managed: boolean): string {
     if (searchApplied) return t('streams.noSearchResults');
+    if (statusFilter !== 'all') return t('streams.noStatusResults');
     return managed ? t('streams.managedEmpty') : t('streams.externalEmpty');
   }
 
@@ -248,6 +266,7 @@
   });
 
   onDestroy(() => {
+    ++streamLoadRequest;
     stopEvents?.();
     if (refreshTimer) {
       window.clearInterval(refreshTimer);
@@ -300,8 +319,10 @@
     </div>
 
     <div class="card border th-border p-4 mb-6">
-      <label for="stream-search" class="input-label">{t('streams.searchLabel')}</label>
-      <div class="relative mt-1">
+      <div class="grid gap-3 sm:grid-cols-[minmax(0,1fr)_12rem]">
+        <div>
+          <label for="stream-search" class="input-label">{t('streams.searchLabel')}</label>
+          <div class="relative mt-1">
         <Search size={16} class="absolute left-3 top-1/2 -translate-y-1/2 th-text-tertiary pointer-events-none" />
         <input
           id="stream-search"
@@ -321,6 +342,17 @@
             <X size={14} />
           </button>
         {/if}
+          </div>
+        </div>
+        <div>
+          <label for="stream-status" class="input-label">{t('streams.statusFilter')}</label>
+          <select id="stream-status" class="input mt-1" value={statusFilter} onchange={event => changeStatusFilter(event.currentTarget.value as typeof statusFilter)}>
+            <option value="all">{t('streams.allStatuses')}</option>
+            <option value="online">{t('streams.status.online')}</option>
+            <option value="offline">{t('streams.status.offline')}</option>
+            <option value="waiting">{t('streams.status.waiting')}</option>
+          </select>
+        </div>
       </div>
       {#if searchApplied}
         <p class="text-xs th-text-tertiary mt-2">

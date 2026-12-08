@@ -11,6 +11,11 @@ on:
   pull_request:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      build_binaries:
+        description: Build packages for all supported platforms
+        type: boolean
+        default: false
 
 concurrency:
   group: build-${{ github.event.pull_request.number || github.ref }}
@@ -44,8 +49,9 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       build: ${{ steps.plan.outputs.build }}
+      package_binaries: ${{ steps.plan.outputs.package_binaries }}
     steps:
-      - name: Skip a published event already built by its tag push
+      - name: Plan tests and binary packaging
         id: plan
         uses: actions/github-script@v7
         with:
@@ -75,6 +81,10 @@ jobs:
               if (!build) core.info('This tag push already passed and published every expected asset.');
             }
             core.setOutput('build', String(build));
+            const versionTag = /^refs\/tags\/v/i.test(context.ref);
+            const manualBuild = context.eventName === 'workflow_dispatch' &&
+              context.payload.inputs?.build_binaries === 'true';
+            core.setOutput('package_binaries', String(build && (versionTag || manualBuild)));
 
   home-assistant:
     needs: plan
@@ -206,9 +216,11 @@ jobs:
       # All binary matrix jobs run on the same Linux host architecture. Reuse
       # the exact toolchain that passed tests instead of six network downloads.
       - name: Package tested Go toolchain
+        if: needs.plan.outputs.package_binaries == 'true'
         run: tar -C "$(go env GOROOT)" -cf "$RUNNER_TEMP/go-toolchain.tar" .
 
       - name: Upload tested Go toolchain
+        if: needs.plan.outputs.package_binaries == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: tested-go-toolchain
@@ -266,6 +278,7 @@ jobs:
           cp -r dist/* ../internal/ui/static/
 
       - name: Upload frontend artifact
+        if: needs.plan.outputs.package_binaries == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: frontend
@@ -273,7 +286,8 @@ jobs:
 
   build-binaries:
     runs-on: ubuntu-latest
-    needs: [test, build-frontend]
+    needs: [plan, test, build-frontend]
+    if: needs.plan.outputs.package_binaries == 'true'
     timeout-minutes: 30
     strategy:
       matrix:
@@ -330,10 +344,12 @@ jobs:
           path: internal/ui/static/
 
       - name: Build binary
+        env:
+          RELEASE_VERSION: ${{ github.ref_name }}
         run: |
           CGO_ENABLED=0 GOOS=${{ matrix.goos }} GOARCH=${{ matrix.goarch }} \
             go build -ldflags="-s -w \
-            -X main.appVersion=${{ github.ref_name }} \
+            -X main.appVersion=$RELEASE_VERSION \
             -X main.commitHash=${GITHUB_SHA::7} \
             -X main.buildTime=$(date -u +%Y%m%d%H%M%S)" \
             -o lalmax-nvr-${{ matrix.suffix }}${{ matrix.ext }} \

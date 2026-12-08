@@ -27,6 +27,10 @@ export interface ConnectionManagerOptions {
   authToken?: string;
   /** Callback for state transitions */
   onStateChange: (state: ConnectionState) => void;
+  /** Callback when a socket attempt is about to start. */
+  onAttempt?: (recovery: boolean) => void;
+  /** Callback when an abnormal close or a stall triggers automatic recovery. */
+  onInterruption?: () => void;
   /** Callback when CodecInfo message received */
   onCodecInfo: (ci: CodecInfo) => void;
   /** Callback for each VideoFrame ArrayBuffer */
@@ -111,10 +115,12 @@ export class ConnectionManager {
   }
 
   /** Open WebSocket connection. */
-  connect(): void {
+  connect(recovery = false): void {
     if (this._destroyed) return;
     if (!this._opts.url) return;
 
+    this._closeWebSocket();
+    this._opts.onAttempt?.(recovery);
     this._setState('loading');
     this._stopCoordinatedTimer();
 
@@ -129,7 +135,7 @@ export class ConnectionManager {
       this._ws = socket;
 
       socket.onopen = () => {
-        if (this._destroyed) { socket.close(); return; }
+        if (this._ws !== socket) return;
         this._setState('buffering');
         this._startZombieDetection();
         // Notify coordinator that reconnect succeeded
@@ -140,7 +146,7 @@ export class ConnectionManager {
       };
 
       socket.onmessage = (event: MessageEvent) => {
-        if (this._destroyed || !this._ws) return;
+        if (this._ws !== socket) return;
 
         if (!(event.data instanceof ArrayBuffer)) return;
         const data = event.data as ArrayBuffer;
@@ -186,12 +192,13 @@ export class ConnectionManager {
           this._setState('offline');
           this._opts.onCameraOffline?.();
           // Close WS without triggering reconnect — server already did
-          try { this._ws.close(1000); } catch { /* already closed */ }
+          try { socket.close(1000); } catch { /* already closed */ }
         }
       };
 
       socket.onclose = (event: CloseEvent) => {
-        if (this._destroyed) return;
+        if (this._ws !== socket) return;
+        this._ws = null;
         this._stopZombieDetection();
 
         // Normal close (1000) or going away (1001) — don't reconnect
@@ -203,11 +210,12 @@ export class ConnectionManager {
           return;
         }
 
+        this._opts.onInterruption?.();
         this._scheduleCoordinatedReconnect();
       };
 
       socket.onerror = () => {
-        if (this._destroyed) return;
+        if (this._ws !== socket) return;
         // Don't schedule reconnect here — onclose always follows onerror
         // and handles reconnect scheduling. Setting error state is enough.
         this._setState('error');
@@ -267,20 +275,20 @@ export class ConnectionManager {
       const delay = coordinator.requestReconnect(cameraId, (grantedDelay) => {
         this._coordinatedTimer = setTimeout(() => {
           this._coordinatedTimer = null;
-          this.connect();
+          this.connect(true);
         }, grantedDelay);
       });
 
       if (delay >= 0) {
         this._coordinatedTimer = setTimeout(() => {
           this._coordinatedTimer = null;
-          this.connect();
+          this.connect(true);
         }, delay);
       }
       // If -1, queued — callback will fire when slot opens
     } else {
       // No coordinator — immediate reconnect
-      this.connect();
+      this.connect(true);
     }
   }
 
@@ -299,9 +307,10 @@ export class ConnectionManager {
   }
 
   private _closeWebSocket(): void {
-    if (this._ws) {
-      try { this._ws.close(); } catch { /* already closed */ }
-      this._ws = null;
+    const socket = this._ws;
+    this._ws = null;
+    if (socket) {
+      try { socket.close(); } catch { /* already closed */ }
     }
   }
 
@@ -326,6 +335,7 @@ export class ConnectionManager {
       if (this._zombieMissCount >= this._opts.zombieMaxMisses!) {
         // Zombie detected — reconnect via coordinator
         this._zombieMissCount = 0;
+        this._opts.onInterruption?.();
         this._scheduleCoordinatedReconnect();
       }
     }, this._opts.zombieCheckInterval!);

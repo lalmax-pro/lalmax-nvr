@@ -471,7 +471,7 @@ func (group *Group) broadcastByRtmpMsg(msg base.RtmpMsg) {
 	if isEncodedVideoFrame(msg) {
 		// A sequence header or end-of-sequence command is not a frame:
 		// neither can establish output readiness in the absence of NALUs.
-		group.inVideoFpsRecords.Add(nazalog.Clock.Now().Unix(), 1)
+		group.recordVideoFrame(msg.Header.TimestampAbs, nazalog.Clock.Now().Unix())
 	}
 }
 

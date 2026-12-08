@@ -458,6 +458,7 @@ func (d *DB) Init(ctx context.Context) error {
 	}
 	_, _ = d.execContext(ctx, "CREATE INDEX IF NOT EXISTS idx_stream_history_stream ON stream_history(stream_id)")
 	_, _ = d.execContext(ctx, "CREATE INDEX IF NOT EXISTS idx_stream_history_started ON stream_history(started_at)")
+	_, _ = d.execContext(ctx, "CREATE INDEX IF NOT EXISTS idx_stream_history_ended ON stream_history(ended_at)")
 	_, _ = d.execContext(ctx, "CREATE INDEX IF NOT EXISTS idx_stream_history_session ON stream_history(session_id)")
 
 	streamBansSQL := `CREATE TABLE IF NOT EXISTS stream_bans (

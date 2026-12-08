@@ -2,6 +2,7 @@
   import { onMount, onDestroy, tick } from 'svelte';
   import { getStream, unbindCamera, promoteStream, deleteStream, kickPublisher, deleteCamera, listStreamHistory, getStreamMetricsHistory, getStreamingSettings, subscribeNvrEvents, streamMediaURL, updateStream } from '$lib/api';
   import type { StreamHistorySession, StreamInfo, StreamMetricSample, StreamMetricsPeriod } from '$lib/api';
+  import { getStreamStatus } from '$lib/api/streams';
   import { loadChart, createStreamMetricChart, updateStreamMetricChart } from '$lib/charts';
   import { t } from '$lib/i18n';
   import { loadGBChannelNames, gbDisplayName, type ChannelNames } from '$lib/gb-channel-names';
@@ -26,6 +27,7 @@
     UserMinus,
     Copy,
     Clock,
+    GitFork,
     Wifi,
     WifiOff,
     Pencil,
@@ -34,27 +36,38 @@
   import WebRTCPlayer from '../components/WebRTCPlayer.svelte';
   import FlvPlayer from '../components/FlvPlayer.svelte';
   import CopyableStreamURL from '$lib/components/CopyableStreamURL.svelte';
+  import CameraFlowTree from '$lib/components/CameraFlowTree.svelte';
+  import PlaybackQualityPanel from '$lib/components/PlaybackQualityPanel.svelte';
+  import { PlaybackQualitySession } from '$lib/playback-quality';
   import { listStreamTranscodeVariants, transcodePreviewFLVURL, acquireTranscodeDemandLease, renewTranscodeDemandLease, releaseTranscodeDemandLease, type TranscodeDemandLease, type TranscodeVariant } from '$lib/api/transcoding';
 
-  let { streamId = '' }: { streamId?: string } = $props();
+  let { streamId = '', initialTab = '' }: { streamId?: string; initialTab?: string } = $props();
 
   let stream = $state<StreamInfo | null>(null);
   let loading = $state(true);
   let error = $state('');
   let refreshTimer: number | undefined;
-  let stopEvents: (() => void) | undefined;
+  let streamRequest: AbortController | undefined;
   let streamHistory = $state<StreamHistorySession[]>([]);
   let historyLoading = $state(true);
 
   // Tabs
-  type DetailTab = 'detail' | 'metrics' | 'urls' | 'actions';
-  let activeTab = $state<DetailTab>('detail');
+  type DetailTab = 'detail' | 'flow' | 'metrics' | 'urls' | 'actions';
+  let activeTab = $derived<DetailTab>(initialTab === 'flow' || initialTab === 'metrics' || initialTab === 'urls' || initialTab === 'actions' ? initialTab : 'detail');
+
+  $effect(() => {
+    if (activeTab === 'flow' || activeTab === 'metrics') window.scrollTo({ top: 0, behavior: 'instant' });
+  });
 
   // Live metrics tab
   let metricsPeriod = $state<StreamMetricsPeriod>('15m');
   let metricSamples = $state<StreamMetricSample[]>([]);
   let metricsLoading = $state(false);
-  let metricsTimer: number | undefined;
+  let metricsError = $state('');
+  let latestMetric = $derived(metricSamples.at(-1));
+  let fpsCanvas = $state<HTMLCanvasElement>();
+  let bitrateCanvas = $state<HTMLCanvasElement>();
+  let subscribersCanvas = $state<HTMLCanvasElement>();
   let ChartJs: any = null;
   let fpsChart: any = null;
   let bitrateChart: any = null;
@@ -167,16 +180,21 @@
   }
 
   async function loadStream() {
+    streamRequest?.abort();
+    const controller = new AbortController();
+    streamRequest = controller;
+    const { signal } = controller;
     loading = stream === null;
     error = '';
     try {
-      const next = await getStream(streamId);
+      const next = await getStream(streamId, signal);
+      if (signal.aborted) return;
       updateStreamState(next);
-      void loadRecentHistory();
+      void loadRecentHistory(signal);
     } catch (e) {
-      error = e instanceof Error ? e.message : t('streams.loadFailed');
+      if (!signal.aborted) error = e instanceof Error ? e.message : t('streams.loadFailed');
     } finally {
-      loading = false;
+      if (!signal.aborted) loading = false;
     }
   }
 
@@ -244,15 +262,15 @@
     }
   }
 
-  async function loadRecentHistory() {
+  async function loadRecentHistory(signal: AbortSignal) {
     historyLoading = streamHistory.length === 0;
     try {
-      const response = await listStreamHistory(streamId, 10);
-      streamHistory = response.history;
+      const response = await listStreamHistory(streamId, 10, signal);
+      if (!signal.aborted) streamHistory = response.history;
     } catch (e) {
-      console.warn('[StreamDetail] load recent stream history failed', e);
+      if (!signal.aborted) console.warn('[StreamDetail] load recent stream history failed', e);
     } finally {
-      historyLoading = false;
+      if (!signal.aborted) historyLoading = false;
     }
   }
 
@@ -262,77 +280,85 @@
 
   // ── Live metrics tab ────────────────────────────────────────────────────
 
-  async function loadMetrics() {
-    if (!stream) return;
-    metricsLoading = metricSamples.length === 0;
-    try {
-      metricSamples = await getStreamMetricsHistory(stream.stream_id, metricsPeriod);
-    } catch (e) {
-      console.error('[StreamDetail] load metrics failed', e);
-    } finally {
-      metricsLoading = false;
+  $effect(() => {
+    const id = stream?.stream_id;
+    const period = metricsPeriod;
+    if (activeTab !== 'metrics' || !id) return;
+
+    const streamID = id;
+    const controller = new AbortController();
+    const { signal } = controller;
+    let running = false;
+    metricSamples = [];
+    metricsError = '';
+    metricsLoading = true;
+
+    async function refreshMetrics() {
+      if (running) return;
+      running = true;
+      try {
+        const samples = await getStreamMetricsHistory(streamID, period, signal);
+        if (signal.aborted) return;
+        metricSamples = samples;
+        metricsError = '';
+        metricsLoading = false;
+        await tick();
+        if (!signal.aborted) await renderMetricCharts(samples, signal);
+      } catch (e) {
+        if (!signal.aborted) metricsError = e instanceof Error ? e.message : t('streams.loadFailed');
+      } finally {
+        if (!signal.aborted) metricsLoading = false;
+        running = false;
+      }
     }
-    await renderMetricCharts();
-  }
 
-  async function renderMetricCharts() {
-    // Skip while empty so we never create a chart on a hidden (zero-size) canvas.
-    if (metricSamples.length === 0) return;
-    if (!ChartJs) ChartJs = await loadChart();
+    void refreshMetrics();
+    const timer = window.setInterval(() => { if (!document.hidden) void refreshMetrics(); }, 5000);
+    return () => {
+      controller.abort();
+      window.clearInterval(timer);
+      destroyMetricCharts();
+    };
+  });
 
-    const fpsData = metricSamples.map(s => ({ ts: s.ts, value: +s.in_fps.toFixed(1) }));
-    const brData  = metricSamples.map(s => ({ ts: s.ts, value: s.bitrate_kbits }));
-    const subData = metricSamples.map(s => ({ ts: s.ts, value: s.subscribers }));
-
-    if (fpsChart && bitrateChart && subsChart) {
-      updateStreamMetricChart(fpsChart, fpsData);
-      updateStreamMetricChart(bitrateChart, brData);
-      updateStreamMetricChart(subsChart, subData);
+  async function renderMetricCharts(samples: StreamMetricSample[], signal: AbortSignal) {
+    if (!samples.length) {
+      destroyMetricCharts();
       return;
     }
+    ChartJs ??= await loadChart();
+    if (signal.aborted || !fpsCanvas || !bitrateCanvas || !subscribersCanvas) return;
 
-    const fpsCtx = document.getElementById('streamFpsChart') as HTMLCanvasElement | null;
-    const brCtx  = document.getElementById('streamBitrateChart') as HTMLCanvasElement | null;
-    const subCtx = document.getElementById('streamSubsChart') as HTMLCanvasElement | null;
-    if (fpsCtx) fpsChart     = createStreamMetricChart(ChartJs, fpsCtx, fpsData, t('streams.metricFps'), 'fps', 'rgba(56, 189, 248, 0.85)');
-    if (brCtx)  bitrateChart = createStreamMetricChart(ChartJs, brCtx,  brData,  t('streams.metricBitrate'), 'Kbps', 'rgba(139, 92, 246, 0.85)');
-    if (subCtx) subsChart    = createStreamMetricChart(ChartJs, subCtx, subData, t('streams.metricSubscribers'), '', 'rgba(16, 185, 129, 0.85)');
+    const fps = [{ label: t('streams.metricFps'), color: 'rgba(56, 189, 248, 0.85)', values: samples.map(s => s.in_fps > 0 ? +s.in_fps.toFixed(1) : null) }];
+    const bitrate = [
+      { label: t('streams.metricIngress'), color: 'rgba(59, 130, 246, 0.9)', values: samples.map(s => s.in_kbps ?? null) },
+      { label: t('streams.metricEgress'), color: 'rgba(139, 92, 246, 0.9)', values: samples.map(s => s.out_kbps ?? null) },
+    ];
+    const subscribers = [{ label: t('streams.metricSubscribers'), color: 'rgba(16, 185, 129, 0.85)', values: samples.map(s => s.subscribers) }];
+    const timestamps = samples.map(s => s.ts);
+
+    if (fpsChart && bitrateChart && subsChart) {
+      updateStreamMetricChart(fpsChart, timestamps, fps);
+      updateStreamMetricChart(bitrateChart, timestamps, bitrate);
+      updateStreamMetricChart(subsChart, timestamps, subscribers);
+    } else {
+      fpsChart = createStreamMetricChart(ChartJs, fpsCanvas, timestamps, fps, 'fps');
+      bitrateChart = createStreamMetricChart(ChartJs, bitrateCanvas, timestamps, bitrate, 'kbps');
+      subsChart = createStreamMetricChart(ChartJs, subscribersCanvas, timestamps, subscribers, '');
+    }
   }
 
   function destroyMetricCharts() {
-    if (fpsChart)     { fpsChart.destroy();     fpsChart = null; }
-    if (bitrateChart) { bitrateChart.destroy(); bitrateChart = null; }
-    if (subsChart)    { subsChart.destroy();    subsChart = null; }
+    fpsChart?.destroy();
+    bitrateChart?.destroy();
+    subsChart?.destroy();
+    fpsChart = bitrateChart = subsChart = null;
   }
 
-  function startMetricsPolling() {
-    stopMetricsPolling();
-    metricsTimer = window.setInterval(() => { void loadMetrics(); }, 5000);
-  }
-
-  function stopMetricsPolling() {
-    if (metricsTimer) { window.clearInterval(metricsTimer); metricsTimer = undefined; }
-  }
-
-  async function switchTab(tab: DetailTab) {
+  function switchTab(tab: DetailTab) {
     if (tab === activeTab) return;
-    if (activeTab === 'metrics') {
-      stopMetricsPolling();
-      destroyMetricCharts();
-    }
-    activeTab = tab;
-    if (tab === 'metrics') {
-      await tick(); // wait for canvases to mount
-      await loadMetrics();
-      startMetricsPolling();
-    }
-  }
-
-  async function changeMetricsPeriod(p: StreamMetricsPeriod) {
-    if (p === metricsPeriod) return;
-    metricsPeriod = p;
-    destroyMetricCharts(); // recreate with new window
-    await loadMetrics();
+    const path = `#/streams/${encodeURIComponent(streamId)}`;
+    window.location.hash = tab === 'detail' ? path : `${path}?tab=${tab}`;
   }
 
   function getPlayURL(protocol: string): string {
@@ -402,18 +428,20 @@
     }
   }
 
-  // Track whether the stream was ever seen as active to prevent the player
-  // from flickering when polling briefly returns active=false (common with
-  // GB28181 streams where the lal engine may not report the pub session).
-  let everActive = $state(false);
-  $effect(() => {
-    if (stream && (stream.active || stream.gb28181_playing)) {
-      everActive = true;
-    }
-  });
+  let status = $derived(stream ? getStreamStatus(stream) : 'waiting');
+  // Keep the GB28181 player attached while signaling is established and video is still arriving.
   let canPlay = $derived(
-    !!stream && everActive && getAvailableProtocols().length > 0
+    (status === 'online' || (status === 'waiting' && stream?.gb28181_playing)) && getAvailableProtocols().length > 0
   );
+  let derivedPlayable = $derived(selectedVariant?.state === 'running' && (
+    selectedVariant.run_policy !== 'on_demand' || !!currentDemandLease
+  ));
+  let previewKey = $derived.by(() => {
+    if (!stream || activeTab === 'flow' || activeTab === 'metrics') return '';
+    if (selectedVariantJobID) return derivedPlayable ? `${stream.stream_id}:variant:${selectedVariantJobID}` : '';
+    return canPlay && selectedProtocol ? `${stream.stream_id}:${selectedProtocol}:${getPlayerURL(selectedProtocol)}` : '';
+  });
+  let previewQuality = $derived(previewKey ? new PlaybackQualitySession() : undefined);
 
   function formatTime(value?: string): string {
     if (!value) return t('streams.unknown');
@@ -462,10 +490,10 @@
     return labels[reason] || reason;
   }
 
-  function formatBitrate(kbits?: number): string {
-    if (!kbits || kbits <= 0) return '—';
+  function formatBitrate(kbits?: number | null): string {
+    if (kbits == null || kbits < 0) return '—';
     if (kbits >= 1000) return `${(kbits / 1000).toFixed(2)} Mbps`;
-    return `${kbits.toFixed(0)} Kbps`;
+    return `${kbits.toFixed(0)} kbps`;
   }
 
   async function handleUnbind() {
@@ -649,6 +677,11 @@
     if (selectedProtocol === 'fmp4') loadFMP4Player();
   });
 
+  $effect(() => {
+    const cameraId = stream?.camera_id;
+    if (cameraId) return subscribeNvrEvents({ camera_id: cameraId }, () => { void loadStream(); }, { debounceMs: 400 });
+  });
+
   onMount(() => {
     void loadGBChannelNames().then(names => { gbNames = names; }).catch(() => {});
     if (!streamId) {
@@ -668,7 +701,6 @@
         if (config.default_protocol) configuredDefaultProtocol = config.default_protocol;
       })
       .catch(() => { /* keep fallback default */ });
-    stopEvents = subscribeNvrEvents({ camera_id: streamId }, () => { void loadStream(); }, { debounceMs: 400 });
     refreshTimer = window.setInterval(() => {
       void loadDerivedVariants();
       void loadStream();
@@ -682,12 +714,10 @@
     if (demandRenewTimer) window.clearInterval(demandRenewTimer);
     if (currentDemandLease) void releaseTranscodeDemandLease(streamId, currentDemandLease.token).catch(() => {});
     currentDemandLease = null;
-    stopEvents?.();
+    streamRequest?.abort();
     if (refreshTimer) {
       window.clearInterval(refreshTimer);
     }
-    stopMetricsPolling();
-    destroyMetricCharts();
   });
 </script>
 
@@ -721,7 +751,7 @@
       <!-- Header -->
       <header class="detail-header glass">
         <div class="header-left">
-          <button class="btn btn-ghost btn-sm" onclick={goBack}>
+          <button class="btn btn-ghost btn-sm header-back" onclick={goBack}>
             <ArrowLeft size={16} />
             {t('streams.title')}
           </button>
@@ -763,14 +793,15 @@
             {/if}
             <div class="header-meta">
               <span class="stream-id-badge">{stream.stream_id}</span>
-              <span class:status-active={stream.active} class:status-inactive={!stream.active} class="status-badge">
-                {#if stream.active}
+              <span class="status-badge" class:status-active={status === 'online'} class:status-offline={status === 'offline'} class:status-inactive={status === 'waiting'}>
+                {#if status === 'online'}
                   <Radio size={12} />
-                  {t('streams.active')}
-                {:else}
+                {:else if status === 'waiting'}
                   <Pause size={12} />
-                  {t('streams.idle')}
+                {:else}
+                  <WifiOff size={12} />
                 {/if}
+                {t(`streams.status.${status}`)}
               </span>
               <span class="source-badge">{sourceTypeLabel(stream.source_type)}</span>
               {#if stream.managed}
@@ -792,7 +823,7 @@
 
       <!-- Main content -->
       <div class="detail-body">
-        <!-- Player section (always visible) -->
+        {#if activeTab !== 'flow' && activeTab !== 'metrics'}
         <section class="player-section glass">
           <div class="section-header">
             <h2>
@@ -843,8 +874,8 @@
 
           {#if selectedVariantJobID}
             <div class="player-container">
-              {#if selectedVariant?.state === 'running' && (selectedVariant.run_policy !== 'on_demand' || currentDemandLease)}
-                {#key stream.stream_id + ':' + selectedVariantJobID}
+              {#if derivedPlayable}
+                {#key previewKey}
                   <FlvPlayer
                     cameraId={encodedStreamId}
                     cameraName={displayName + ' · ' + t('transcode.derivedStream')}
@@ -852,6 +883,7 @@
                     allowSnapshotFallback={false}
                     protocol="flv"
                     expanded={true}
+                    qoe={previewQuality}
                   />
                 {/key}
               {:else}
@@ -868,13 +900,14 @@
                   <!-- Resolving the configured default protocol -->
                   <div class="player-loading"><div class="spinner"></div></div>
                 {:else}
-                {#key selectedProtocol + ':' + getPlayerURL(selectedProtocol)}
+                {#key previewKey}
                   {#if selectedProtocol === 'webrtc'}
                     <WebRTCPlayer
                       cameraId={encodedStreamId}
                       cameraName={displayName}
                       whepUrl={streamMediaURL(stream.stream_id, 'webrtc')}
-                                            expanded={true}
+                      expanded={true}
+                      qoe={previewQuality}
                     />
                   {:else if selectedProtocol === 'flv' || selectedProtocol === 'ws-flv'}
                     <FlvPlayer
@@ -883,6 +916,7 @@
                       streamUrl={getPlayerURL(selectedProtocol)}
                       protocol={selectedProtocol === 'ws-flv' ? 'ws-flv' : 'flv'}
                       expanded={true}
+                      qoe={previewQuality}
                     />
                   {:else if selectedProtocol === 'wasm' && WasmPlayerComponent}
                     {@const WasmPlayer = WasmPlayerComponent}
@@ -891,16 +925,12 @@
                       cameraName={displayName}
                       wsPath={streamMediaURL(stream.stream_id, 'ws')}
                       expanded={true}
+                      qoe={previewQuality}
                       onFallbackNeeded={() => {
                         const fallback = getAvailableProtocols().find(p => p !== 'wasm');
                         if (fallback) selectedProtocol = fallback;
                       }}
                     />
-                  {:else if selectedProtocol === 'wasm'}
-                    <!-- WasmPlayer chunk still loading — avoid falling through to HLS -->
-                    <div class="player-loading">
-                      <div class="spinner"></div>
-                    </div>
                   {:else if selectedProtocol === 'fmp4' && FMP4PlayerComponent}
                     {@const FMP4Player = FMP4PlayerComponent}
                     <FMP4Player
@@ -908,7 +938,10 @@
                       cameraName={displayName}
                       streamUrl={streamMediaURL(stream.stream_id, 'fmp4')}
                       expanded={true}
+                      qoe={previewQuality}
                     />
+                  {:else if selectedProtocol === 'wasm' || selectedProtocol === 'fmp4'}
+                    <div class="player-loading"><div class="spinner"></div></div>
                   {:else}
                     <VideoPlayer
                       cameraId={encodedStreamId}
@@ -917,35 +950,53 @@
                       cameraProtocol={selectedProtocol}
                       protocol={selectedProtocol}
                       expanded={true}
+                      qoe={previewQuality}
                     />
                   {/if}
                 {/key}
                 {/if}
               </div>
           {:else}
-            <div class="player-inactive">
+            <div class="player-inactive" role="status">
               <WifiOff size={48} />
-              <p>{t('streams.streamInactive')}</p>
-              <p class="hint">{t('streams.streamInactiveHint')}</p>
+              {#if status === 'offline'}
+                <p>{t('streams.streamOffline')}</p>
+                <p class="hint">{t('streams.streamOfflineHint')}</p>
+              {:else if status === 'waiting'}
+                <p>{t('streams.streamInactive')}</p>
+                <p class="hint">{t('streams.streamInactiveHint')}</p>
+              {:else}
+                <p>{t('streams.noBrowserPlayback')}</p>
+              {/if}
+            </div>
+          {/if}
+          {#if previewQuality}
+            <div class="player-quality">
+              <PlaybackQualityPanel session={previewQuality} protocol={selectedVariantJobID ? 'flv' : selectedProtocol} />
             </div>
           {/if}
         </section>
+        {/if}
 
         <!-- Tab navigation -->
         <nav class="detail-tabs">
-          <button class="detail-tab" class:active={activeTab === 'detail'} onclick={() => switchTab('detail')}>
+          <button class="detail-tab" class:active={activeTab === 'detail'} aria-current={activeTab === 'detail' ? 'page' : undefined} onclick={() => switchTab('detail')}>
             <Activity size={15} />
             {t('streams.tabDetail')}
           </button>
-          <button class="detail-tab" class:active={activeTab === 'metrics'} onclick={() => switchTab('metrics')}>
+          <button class="detail-tab" class:active={activeTab === 'flow'} aria-current={activeTab === 'flow' ? 'page' : undefined} onclick={() => switchTab('flow')}>
+            <GitFork size={15} />
+            {t('flow.title')}
+          </button>
+          <button class="detail-tab" class:active={activeTab === 'metrics'} aria-current={activeTab === 'metrics' ? 'page' : undefined} onclick={() => switchTab('metrics')}>
             <BarChart3 size={15} />
             {t('streams.tabMetrics')}
           </button>
-          <button class="detail-tab" class:active={activeTab === 'urls'} onclick={() => switchTab('urls')}>
+          <button class="detail-tab" class:active={activeTab === 'urls'} aria-current={activeTab === 'urls' ? 'page' : undefined} onclick={() => switchTab('urls')}>
             <Copy size={15} />
             {t('streams.tabUrls')}
           </button>
-          <button class="detail-tab" class:active={activeTab === 'actions'} onclick={() => switchTab('actions')}>
+          <button class="detail-tab" class:active={activeTab === 'actions'} aria-current={activeTab === 'actions' ? 'page' : undefined} onclick={() => switchTab('actions')}>
             <Trash2 size={15} />
             {t('streams.tabActions')}
           </button>
@@ -986,14 +1037,14 @@
             <div class="info-item">
               <Activity size={16} />
               <div>
-                <span class="info-label">{t('streams.bitrate')}</span>
-                <strong>{formatBitrate(stream.publisher?.bitrate_kbits || stream.publisher?.read_bitrate_kbits)}</strong>
+                <span class="info-label">{t('streams.metricIngress')}</span>
+                <strong>{formatBitrate(stream.publisher?.read_bitrate_kbits)}</strong>
               </div>
             </div>
             <div class="info-item">
               <Users size={16} />
               <div>
-                <span class="info-label">{t('streams.viewers')}</span>
+                <span class="info-label">{t('streams.metricSubscribers')}</span>
                 <strong>{stream.subscribers?.length || 0}</strong>
               </div>
             </div>
@@ -1104,7 +1155,7 @@
                         <td>
                           {#if session.ended_at}
                             {formatTime(session.ended_at)}
-                          {:else if stream && !stream.active}
+                          {:else if status !== 'online'}
                             {t('streams.sessionOpenMediaIdle')}
                           {:else}
                             {t('streams.onlineNow')}
@@ -1132,50 +1183,69 @@
             {/if}
           </div>
         </section>
+        {:else if activeTab === 'flow'}
+          <CameraFlowTree id="stream-distribution-path" streamId={stream.stream_id} />
         {:else if activeTab === 'metrics'}
         <!-- Live metrics section -->
         <section class="metrics-section glass">
-          <div class="section-header">
+          <div class="section-header metrics-header">
             <h2>
               <BarChart3 size={18} />
               {t('streams.metrics')}
             </h2>
             <div class="protocol-selector">
-              <button class="protocol-btn" class:active={metricsPeriod === '5m'} onclick={() => changeMetricsPeriod('5m')}>
+              <button class="protocol-btn" class:active={metricsPeriod === '5m'} aria-pressed={metricsPeriod === '5m'} onclick={() => { metricsPeriod = '5m'; }}>
                 {t('streams.metricsPeriod5m')}
               </button>
-              <button class="protocol-btn" class:active={metricsPeriod === '15m'} onclick={() => changeMetricsPeriod('15m')}>
+              <button class="protocol-btn" class:active={metricsPeriod === '15m'} aria-pressed={metricsPeriod === '15m'} onclick={() => { metricsPeriod = '15m'; }}>
                 {t('streams.metricsPeriod15m')}
               </button>
-              <button class="protocol-btn" class:active={metricsPeriod === '30m'} onclick={() => changeMetricsPeriod('30m')}>
+              <button class="protocol-btn" class:active={metricsPeriod === '30m'} aria-pressed={metricsPeriod === '30m'} onclick={() => { metricsPeriod = '30m'; }}>
                 {t('streams.metricsPeriod30m')}
               </button>
             </div>
           </div>
 
           <p class="metrics-hint">{t('streams.metricsHint')}</p>
+          {#if metricsError}
+            <p class="metrics-hint th-color-danger" role="alert">{t('streams.metricsLoadError')} {metricsError}</p>
+          {/if}
 
-          {#if !metricsLoading && metricSamples.length === 0}
+          {#if metricsLoading}
+            <div class="metrics-empty" role="status">{t('common.loading')}</div>
+          {:else if !latestMetric && !metricsError}
             <div class="metrics-empty">
               <Activity size={32} />
               <p>{t('streams.metricsEmpty')}</p>
             </div>
           {/if}
 
-          <div class="metrics-charts" class:hidden={!metricsLoading && metricSamples.length === 0}>
+          {#if latestMetric}
+          <dl class="metric-summary">
+            <div><dt>{t('streams.metricIngress')}</dt><dd>{formatBitrate(latestMetric.in_kbps)}</dd></div>
+            <div>
+              <dt>{t('streams.metricEgress')}</dt><dd>{formatBitrate(latestMetric.out_kbps)}</dd>
+              {#if latestMetric.unknown_out}<small>{t('streams.metricsMissingEgress', { count: String(latestMetric.unknown_out) })}</small>{/if}
+            </div>
+            <div><dt>{t('streams.metricFps')}</dt><dd>{latestMetric.in_fps > 0 ? `${latestMetric.in_fps.toFixed(1)} fps` : '—'}</dd></div>
+            <div><dt>{t('streams.metricSubscribers')}</dt><dd>{latestMetric.subscribers}</dd></div>
+          </dl>
+          <p class="metrics-hint metrics-sample-time">{t('streams.metricsSampleTime', { time: formatTime(new Date(latestMetric.ts * 1000).toISOString()) })}</p>
+          <div class="metrics-charts">
             <div class="metric-chart-card">
               <span class="metric-chart-title"><Activity size={14} /> {t('streams.metricFps')}</span>
-              <div class="metric-chart-canvas"><canvas id="streamFpsChart"></canvas></div>
+              <div class="metric-chart-canvas" role="img" aria-label={t('streams.metricFps')}><canvas bind:this={fpsCanvas} aria-hidden="true"></canvas></div>
             </div>
             <div class="metric-chart-card">
               <span class="metric-chart-title"><Radio size={14} /> {t('streams.metricBitrate')}</span>
-              <div class="metric-chart-canvas"><canvas id="streamBitrateChart"></canvas></div>
+              <div class="metric-chart-canvas" role="img" aria-label={t('streams.metricBitrate')}><canvas bind:this={bitrateCanvas} aria-hidden="true"></canvas></div>
             </div>
             <div class="metric-chart-card">
               <span class="metric-chart-title"><Users size={14} /> {t('streams.metricSubscribers')}</span>
-              <div class="metric-chart-canvas"><canvas id="streamSubsChart"></canvas></div>
+              <div class="metric-chart-canvas" role="img" aria-label={t('streams.metricSubscribers')}><canvas bind:this={subscribersCanvas} aria-hidden="true"></canvas></div>
             </div>
           </div>
+          {/if}
         </section>
         {:else if activeTab === 'urls'}
         <!-- Play URLs section -->
@@ -1342,8 +1412,7 @@
 
 <style>
   .stream-detail-page {
-    min-height: 100vh;
-    padding-top: 68px;
+    min-height: calc(100vh - 56px);
     background:
       radial-gradient(circle at top left, rgba(37, 99, 235, 0.14), transparent 30%),
       radial-gradient(circle at top right, rgba(14, 165, 233, 0.14), transparent 28%),
@@ -1395,12 +1464,17 @@
     display: flex;
     align-items: flex-start;
     gap: 1rem;
+    min-width: 0;
   }
+
+  .header-info { min-width: 0; }
+  .header-back, .header-actions { flex-shrink: 0; white-space: nowrap; }
 
   .header-info h1 {
     margin: 0;
     font-size: 1.5rem;
     font-weight: 700;
+    overflow-wrap: anywhere;
   }
 
   .header-title-row {
@@ -1446,6 +1520,8 @@
     background: var(--bg-secondary);
     border: 1px solid var(--border);
     font-family: monospace;
+    overflow-wrap: anywhere;
+    min-width: 0;
   }
 
   .status-badge {
@@ -1462,6 +1538,11 @@
     color: var(--text-secondary);
   }
 
+  .status-offline {
+    background: color-mix(in srgb, var(--color-danger) 12%, var(--bg-secondary));
+    color: var(--color-danger);
+  }
+
   .source-badge {
     background: rgba(14, 165, 233, 0.15);
     color: var(--color-primary);
@@ -1475,6 +1556,21 @@
   .header-actions {
     display: flex;
     gap: 0.5rem;
+  }
+
+  @media (max-width: 639px) {
+    .detail-header {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) auto;
+      align-items: center;
+      gap: 0.5rem;
+      padding: 0.9rem;
+    }
+
+    .header-left { display: contents; }
+    .header-back { grid-area: 1 / 1; justify-self: start; }
+    .header-actions { grid-area: 1 / 2; }
+    .header-info { grid-area: 2 / 1 / 3 / -1; }
   }
 
   .detail-body {
@@ -1543,6 +1639,11 @@
   }
 
   /* Live metrics tab */
+  .metrics-header {
+    flex-wrap: wrap;
+    gap: 0.75rem;
+  }
+
   .metrics-hint {
     margin: 0;
     padding: 0.75rem 1.25rem 0;
@@ -1550,15 +1651,43 @@
     color: var(--text-secondary);
   }
 
-  .metrics-charts {
+  .metric-summary {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+    grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 1rem;
-    padding: 1rem 1.25rem 1.25rem;
+    margin: 1rem 1.25rem 0;
+    padding: 1rem;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+    background: var(--bg-secondary);
   }
 
-  .metrics-charts.hidden {
-    display: none;
+  .metric-summary dt,
+  .metric-summary small {
+    color: var(--text-secondary);
+    font-size: 0.75rem;
+  }
+
+  .metric-summary dd {
+    margin: 0.25rem 0 0;
+    font-size: 1.25rem;
+    font-weight: 650;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .metrics-sample-time {
+    font-size: 0.75rem;
+  }
+
+  @media (min-width: 640px) {
+    .metric-summary { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  }
+
+  .metrics-charts {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr));
+    gap: 1rem;
+    padding: 1rem 1.25rem 1.25rem;
   }
 
   .metric-chart-card {
@@ -1569,6 +1698,7 @@
     border-radius: var(--radius-md);
     border: 1px solid var(--border);
     background: rgba(255, 255, 255, 0.02);
+    min-width: 0;
   }
 
   .metric-chart-title {
@@ -1635,6 +1765,8 @@
     border-radius: 0 0 var(--radius-lg) var(--radius-lg);
     overflow: hidden;
   }
+
+  .player-quality { padding: 0.75rem; }
 
   .player-inactive {
     display: flex;

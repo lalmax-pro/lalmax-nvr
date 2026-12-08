@@ -7,6 +7,7 @@
   import { captureFrame } from '$lib/freeze-frame';
   import { sendTelemetry } from '$lib/telemetry';
   import { whepPlaybackReady, whepFirstVideoFrameTimedOut, sdpHasActiveVideoMedia } from '$lib/whep-readiness';
+  import { WebRTCQualitySampler, type PlaybackQualitySession } from '$lib/playback-quality';
   import type { StreamState } from '$lib/hls-errors';
   import type { ReconnectCoordinator } from '$lib/reconnect-coordinator.svelte';
 
@@ -18,6 +19,7 @@
     tabVisible = true,
     whepUrl = '',
     expectVideo,
+    qoe,
   }: {
     cameraId: string;
     cameraName: string;
@@ -26,6 +28,7 @@
     tabVisible?: boolean;
     whepUrl?: string;
     expectVideo?: boolean; // false for legitimate audio-only VoIP/standalone streams
+    qoe?: PlaybackQualitySession;
   } = $props();
 
   // Reconnection coordinator from Dashboard context
@@ -86,6 +89,10 @@
   let sessionUrl: string | null = null;
   let connectionEpoch = 0;
   let activeWhepRequest: AbortController | null = null;
+  let stopQualityVideo: (() => void) | null = null;
+  let stopQualityStats: (() => void) | null = null;
+  let refreshQualityStats: (() => void) | null = null;
+  let qualityStatsInFlight = false;
 
   function releaseWhep(url: string) {
     const auth = getAuthHeader();
@@ -211,6 +218,63 @@ let destroyed = false;
     }
   }
 
+  function startQualityStats(peer: RTCPeerConnection, epoch: number, quality: PlaybackQualitySession | undefined) {
+    const element = videoEl;
+    if (!quality || !element || typeof peer.getStats !== 'function') return;
+    stopQualityStats?.();
+    let timer: ReturnType<typeof setInterval> | null = null;
+    let sampler: WebRTCQualitySampler | null = null;
+
+    const canSample = () => {
+      return !destroyed && epoch === connectionEpoch && pc === peer && peer.connectionState === 'connected' &&
+        tabVisible && !document.hidden && !element.paused;
+    };
+
+    const sample = async () => {
+      const activeSampler = sampler;
+      if (!activeSampler || qualityStatsInFlight || !canSample()) return;
+      qualityStatsInFlight = true;
+      try {
+        const report = await peer.getStats();
+        if (sampler === activeSampler && canSample()) quality.setMetrics(activeSampler.sample(report));
+      } catch {
+        // Stats can be unavailable during a transport transition.
+      } finally {
+        qualityStatsInFlight = false;
+      }
+    };
+
+    function pause() {
+      if (timer !== null) clearInterval(timer);
+      timer = null;
+      sampler = null;
+    }
+
+    function refresh() {
+      if (!canSample()) {
+        pause();
+      } else if (timer === null) {
+        sampler = new WebRTCQualitySampler();
+        void sample();
+        timer = setInterval(sample, 2000);
+      }
+    }
+
+    element.addEventListener('play', refresh);
+    element.addEventListener('pause', refresh);
+    document.addEventListener('visibilitychange', refresh);
+    refreshQualityStats = refresh;
+    stopQualityStats = () => {
+      pause();
+      element.removeEventListener('play', refresh);
+      element.removeEventListener('pause', refresh);
+      document.removeEventListener('visibilitychange', refresh);
+      refreshQualityStats = null;
+      stopQualityStats = null;
+    };
+    refresh();
+  }
+
   function getBackoffDelay(): number {
     if (reconnectAttempts >= maxReconnectAttempts) return reconnectDelays[reconnectDelays.length - 1];
     return reconnectDelays[reconnectAttempts];
@@ -304,6 +368,8 @@ let destroyed = false;
 
   function destroyPeerConnection() {
     connectionEpoch++;
+    stopQualityStats?.();
+    stopQualityVideo?.();
     if (videoFrameCallbackId !== null && videoEl && 'cancelVideoFrameCallback' in videoEl) {
       videoEl.cancelVideoFrameCallback(videoFrameCallbackId);
     }
@@ -340,7 +406,7 @@ let destroyed = false;
     if (videoEl) videoEl.srcObject = null;
   }
 
-  function startZombieDetector() {
+  function startZombieDetector(markQualityFailure: () => void) {
     if (zombieInterval) clearInterval(zombieInterval);
     lastPlaybackTime = videoEl?.currentTime ?? 0;
     zombieCount = 0;
@@ -359,6 +425,7 @@ let destroyed = false;
       if (whepFirstVideoFrameTimedOut(connectedAt, now, shouldExpectVideo(), hasFirstVideoFrame, tabVisible && !document.hidden)) {
         console.warn(`WebRTC connected without first video frame for ${cameraId}, retrying`);
         sendTelemetry('stream_degradation', cameraId, undefined, { protocol: 'webrtc', reason: 'first_video_frame_timeout' });
+        markQualityFailure();
         scheduleReconnect();
         return;
       }
@@ -375,6 +442,7 @@ let destroyed = false;
           // ~20s stuck — reconnect
           console.warn(`WebRTC zombie detected for ${cameraId}, reconnecting`);
           zombieCount = 0;
+          markQualityFailure();
           captureFreezeFrame();
           destroyPeerConnection();
           initWebRTC();
@@ -390,6 +458,7 @@ let destroyed = false;
           console.warn(`WebRTC zombie (no progress) for ${cameraId}, reconnecting`);
           zombieCount = 0;
           reconnectAttempts = 0;
+          markQualityFailure();
           captureFreezeFrame();
           destroyPeerConnection();
           initWebRTC();
@@ -415,6 +484,25 @@ let destroyed = false;
     connectedAt = 0;
     const epoch = ++connectionEpoch;
     const isCurrent = (candidate: RTCPeerConnection) => !destroyed && epoch === connectionEpoch && pc === candidate;
+    const quality = qoe;
+    quality?.startAttempt();
+    let qualityFailed = false;
+    const markQualityFailure = () => {
+      if (!quality || qualityFailed || destroyed || epoch !== connectionEpoch) return;
+      qualityFailed = true;
+      quality.markFailure();
+    };
+    const observeQualityVideo = (element: HTMLVideoElement) => {
+      if (!quality) return;
+      stopQualityVideo?.();
+      const cleanup = quality.observeVideo(element);
+      element.addEventListener('error', markQualityFailure);
+      stopQualityVideo = () => {
+        cleanup();
+        element.removeEventListener('error', markQualityFailure);
+        stopQualityVideo = null;
+      };
+    };
 
     try {
       const iceServers: RTCConfiguration = {
@@ -432,6 +520,9 @@ let destroyed = false;
       // Handle incoming tracks
       peerConnection.ontrack = (event) => {
         if (!isCurrent(peerConnection) || !videoEl) return;
+        if (!stopQualityVideo && event.track.kind === 'video' && shouldExpectVideo()) {
+          observeQualityVideo(videoEl);
+        }
         // WHEP can deliver streamless tracks (msid omitted). A track is
         // still valid in that case and must be attached to the video element.
         if (event.streams[0]) {
@@ -463,26 +554,39 @@ let destroyed = false;
             finishCoordinatedReconnect();
             webrtcState = 'connected';
             connectedAt = Date.now();
+            if (quality && qualityFailed) {
+              qualityFailed = false;
+              quality.startAttempt();
+              if (videoEl && stopQualityVideo) observeQualityVideo(videoEl);
+            }
             watchFirstVideoFrame(peerConnection, epoch);
             if (!shouldExpectVideo() || hasFirstVideoFrame) reconnectAttempts = 0;
-            startZombieDetector();
+            startQualityStats(peerConnection, epoch, quality);
+            startZombieDetector(markQualityFailure);
             break;
           case 'disconnected':
             webrtcState = 'disconnected';
+            stopQualityStats?.();
             // Allow transient ICE interruptions from background throttling to recover.
             if (!disconnectGraceTimer) {
               disconnectGraceTimer = setTimeout(() => {
                 disconnectGraceTimer = null;
-                if (isCurrent(peerConnection) && peerConnection.connectionState === 'disconnected') scheduleReconnect();
+                if (isCurrent(peerConnection) && peerConnection.connectionState === 'disconnected') {
+                  markQualityFailure();
+                  scheduleReconnect();
+                }
               }, 5000);
             }
             break;
           case 'failed':
             if (disconnectGraceTimer) { clearTimeout(disconnectGraceTimer); disconnectGraceTimer = null; }
+            stopQualityStats?.();
+            markQualityFailure();
             webrtcState = 'failed';
             scheduleReconnect();
             break;
           case 'closed':
+            stopQualityStats?.();
             scheduleReconnect();
             break;
         }
@@ -542,7 +646,7 @@ let destroyed = false;
 
       // Parse SDP answer
       const answerSDP = await response.text();
-      if (destroyed) return;
+      if (!isCurrent(peerConnection)) return;
       // Audio-only streams are valid WHEP sessions. Use negotiated media
       // capabilities rather than source_type labels to decide whether a frame is required.
       negotiatedHasVideo = sdpHasActiveVideoMedia(answerSDP);
@@ -551,10 +655,11 @@ let destroyed = false;
         sdp: answerSDP,
       });
 
-      if (!isCurrent(peerConnection)) return;
       await peerConnection.setRemoteDescription(answer);
     } catch (e) {
-      if (pc && !isCurrent(pc)) return;
+      if (destroyed || epoch !== connectionEpoch) return;
+      stopQualityStats?.();
+      markQualityFailure();
       console.warn('WebRTC init failed:', e);
       webrtcState = 'failed';
       scheduleReconnect();
@@ -593,6 +698,7 @@ let destroyed = false;
   // the subscriber and causing a black frame on every focus change.
   $effect(() => {
     const visible = tabVisible;
+    refreshQualityStats?.();
     const becameVisible = visible && !lastTabVisible;
     lastTabVisible = visible;
     if (becameVisible && !destroyed) {

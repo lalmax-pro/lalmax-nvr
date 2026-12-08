@@ -144,7 +144,7 @@
         } catch {
           // keep raw segment when decoding fails
         }
-        return { route: 'stream-detail', params: { id: streamId } };
+        return { route: 'stream-detail', params: { id: streamId, tab: query.get('tab') || '' } };
       }
       const createMode = query.get('create') === 'pull' || query.get('create') === 'push' ? query.get('create') || '' : '';
       return { route: 'streams', params: { createMode } };
@@ -303,7 +303,9 @@
       {:else if currentRoute === 'streams'}
         <Streams initialCreateMode={params.createMode === 'pull' || params.createMode === 'push' ? params.createMode : undefined} />
       {:else if currentRoute === 'stream-detail'}
-        <StreamDetail streamId={params.id} />
+        {#key params.id}
+          <StreamDetail streamId={params.id} initialTab={params.tab} />
+        {/key}
       {:else if currentRoute === 'stats'}
         <Stats initialTab={params.tab} />
       {:else if currentRoute === 'settings'}

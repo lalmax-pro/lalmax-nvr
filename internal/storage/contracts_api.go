@@ -198,6 +198,7 @@ type StatisticsRepository interface {
 // StreamManagementRepository manages stream history, snapshots, and bans.
 type StreamManagementRepository interface {
 	DeleteStreamHistory(ctx context.Context, streamID string) error
+	FindStreamsWithHistory(ctx context.Context, streamIDs []string) (map[string]bool, error)
 	ListRecentStreamSnapshots(ctx context.Context, since time.Time, limit int) ([]RecentStreamSnapshot, error)
 	ListStreamBans(ctx context.Context) ([]StreamBan, error)
 	ListStreamHistory(ctx context.Context, streamID string, limit, offset int) ([]StreamHistory, int, error)

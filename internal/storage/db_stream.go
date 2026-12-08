@@ -3,6 +3,8 @@ package storage
 import (
 	"context"
 	"database/sql"
+	"slices"
+	"strings"
 	"time"
 )
 
@@ -206,8 +208,38 @@ type RecentStreamSnapshot struct {
 	EndedAt    *time.Time
 }
 
+// FindStreamsWithHistory checks all provided stream IDs without loading session rows.
+func (d *DB) FindStreamsWithHistory(ctx context.Context, streamIDs []string) (map[string]bool, error) {
+	found := make(map[string]bool)
+	for chunk := range slices.Chunk(streamIDs, 500) {
+		args := make([]any, len(chunk))
+		for i, id := range chunk {
+			args[i] = id
+		}
+		placeholders := strings.TrimSuffix(strings.Repeat("?,", len(chunk)), ",")
+		rows, err := d.queryContext(ctx, `SELECT DISTINCT stream_id FROM stream_history WHERE stream_id IN (`+placeholders+`)`, args...)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var id string
+			if err := rows.Scan(&id); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			found[id] = true
+		}
+		err = rows.Err()
+		rows.Close()
+		if err != nil {
+			return nil, err
+		}
+	}
+	return found, nil
+}
+
 // ListRecentStreamSnapshots returns the most recent history record per stream_id
-// where started_at is on or after since, ordered by last activity descending.
+// that started or ended on or after since, ordered by last activity descending.
 func (d *DB) ListRecentStreamSnapshots(ctx context.Context, since time.Time, limit int) ([]RecentStreamSnapshot, error) {
 	if limit <= 0 {
 		limit = 200
@@ -217,12 +249,12 @@ func (d *DB) ListRecentStreamSnapshots(ctx context.Context, since time.Time, lim
 	      INNER JOIN (
 	        SELECT stream_id, MAX(id) AS max_id
 	        FROM stream_history
-	        WHERE started_at >= ?
+	        WHERE started_at >= ? OR ended_at >= ?
 	        GROUP BY stream_id
 	      ) latest ON h.id = latest.max_id
 	      ORDER BY COALESCE(h.ended_at, h.started_at) DESC
 	      LIMIT ?;`
-	rows, err := d.queryContext(ctx, q, timeToDB(since), limit)
+	rows, err := d.queryContext(ctx, q, timeToDB(since), timeToDB(since), limit)
 	if err != nil {
 		return nil, err
 	}
