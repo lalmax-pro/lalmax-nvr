@@ -1155,7 +1155,8 @@ func TestCam2RestartAndSetCameraStreamBranches(t *testing.T) {
 	repo := &cam2Repo{}
 	mgr := NewCameraManager(cfg, nil, repo, "", metrics.NewMetrics())
 	cam2StopMachinery(t, mgr)
-	mgr.SetMediaEngine(&stubMediaEngine{})
+	engine := &stubMediaEngine{}
+	mgr.SetMediaEngine(engine)
 
 	var notFound *model.CameraNotFoundError
 	err := mgr.RestartRecorder(ctx, "missing")
@@ -1176,6 +1177,28 @@ func TestCam2RestartAndSetCameraStreamBranches(t *testing.T) {
 	require.EqualError(t, mgr.SetCameraStream(ctx, "cam-rs", ""), "stream ID is required")
 	require.ErrorAs(t, mgr.SetCameraStream(ctx, "missing", "new-ingest"), &notFound)
 
+	// Rebinding with a recorder must finish without re-acquiring its lock.
+	active := &cam2Recorder{status: model.StatusRecording}
+	mgr.recorders["cam-rs"] = active
+	repo.failSetStream = true
+	repo.err = errors.New("set stream failed")
+	require.EqualError(t, mgr.SetCameraStream(ctx, "cam-rs", "uncommitted"), "set stream failed")
+	require.Equal(t, "rs-ingest", mgr.GetCameraConfig("cam-rs").StreamID)
+	require.Zero(t, active.stopped)
+	repo.failSetStream = false
+	stopCount := len(engine.stopPulls)
+	done := make(chan error, 1)
+	go func() { done <- mgr.SetCameraStream(ctx, "cam-rs", "active-rebound") }()
+	select {
+	case err := <-done:
+		require.NoError(t, err)
+	case <-time.After(2 * time.Second):
+		t.Fatal("active rebind did not finish (camera lock re-entry)")
+	}
+	require.Equal(t, 1, active.stopped)
+	require.Len(t, engine.stopPulls, stopCount, "rebind must not stop a shared upstream")
+	require.Equal(t, "active-rebound", mgr.GetCameraConfig("cam-rs").StreamID)
+
 	// Rebinding an idle camera updates the ingest stream and the binding index.
 	require.NoError(t, mgr.StopCamera(ctx, "cam-rs"))
 	require.NoError(t, mgr.SetCameraStream(ctx, "cam-rs", "rebound-ingest"))
@@ -1186,6 +1209,7 @@ func TestCam2RestartAndSetCameraStreamBranches(t *testing.T) {
 	repo.failSetStream = true
 	repo.err = errors.New("set stream failed")
 	require.EqualError(t, mgr.SetCameraStream(ctx, "cam-rs", "another-ingest"), "set stream failed")
+	require.Equal(t, "rebound-ingest", mgr.GetCameraConfig("cam-rs").StreamID)
 }
 
 func TestCam2ONVIFAccessorBranches(t *testing.T) {
