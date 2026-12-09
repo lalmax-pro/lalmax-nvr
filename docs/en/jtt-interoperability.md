@@ -5,7 +5,7 @@ The run used four synthetic terminals in two external simulator processes. The e
 | Path | Verified with the external simulator |
 | --- | --- |
 | JT/T 808 | Mixed 2011, 2013 and 2019 registration and authentication; a Chinese license plate; position and heartbeat replies; 2019 UTC time query; media capabilities; reassembly of a fragmented resource list with 68 recordings across four channels |
-| JT/T 1078 (TCP) | Live start/stop (`0x9101/0x9102`) with a 6-byte BCD SIM, playback (`0x9201/0x9202`) with a 10-byte BCD SIM, and two-way talk (verified simulator echo). Live and playback produced FLV via the lal publish hook; FFprobe checked both tracks and FFmpeg decoded H.264 at 480×270 and 8 kHz mono G.711A. The recognized device header is removed to yield 320 samples per audio packet. Signaling disconnect revoked publishing permission and stopped media. |
+| JT/T 1078 (TCP) | Live start/stop (`0x9101/0x9102`) with a 6-byte BCD SIM, playback (`0x9201/0x9202`) with a 10-byte BCD SIM, and two-way talk (verified simulator echo). Live and playback produced FLV via the lal publish hook; FFprobe checked both tracks and FFmpeg decoded H.264 at 480×270 and 8 kHz mono G.711A. The recognized device header is removed to yield 320 samples per audio packet. After a stop command, the test verified that publishing permission was revoked and the media session closed. |
 
 The repository's separate Go simulator covers UDP, 6/10-byte SIM headers and rejection of unauthorized media. The external WuSim run did not cover UDP, physical terminals, H.265, AAC, PTZ, FTP uploads, on-disk NVR recording or HTTP playback.
 
@@ -20,4 +20,4 @@ go test -race ./internal/jt808 ./tools/jtsim
 go -C third/lalmax test -race ./jt1078
 ```
 
-The external simulator case is skipped if `WUSIM_JAR` is unset. A skip is not a passed interoperability test.
+Ordinary Go test runs do not include this case. When explicitly run with `-tags wusim`, it fails if `WUSIM_JAR` is unset or the JAR checksum does not match.
