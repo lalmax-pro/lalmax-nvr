@@ -20,6 +20,8 @@ const (
 	cmdRegister      = 0x0100
 	cmdAuth          = 0x0102
 	cmdHeartbeat     = 0x0002
+	cmdQueryTime     = 0x0004
+	cmdServerTime    = 0x8004
 	cmdGeneralReply  = 0x0001
 	cmdRegisterReply = 0x8100
 	cmdGeneralAck    = 0x8001
@@ -117,6 +119,10 @@ func (s *Server) Start() error {
 	if err != nil {
 		return fmt.Errorf("jt808 listen: %w", err)
 	}
+	return s.startListener(ln)
+}
+
+func (s *Server) startListener(ln net.Listener) error {
 	s.mu.Lock()
 	if s.listener != nil || s.stopped {
 		s.mu.Unlock()
@@ -556,6 +562,17 @@ func (s *Server) handlePacket(ss *session, p packet) {
 		if !p.noAck {
 			_ = ss.writeReply(cmdGeneralAck, ackBody(p.seq, p.id, 0))
 		}
+	case cmdQueryTime:
+		// JT/T 808-2019 0x8004 is six UTC BCD bytes, not a general ACK or local time.
+		if p.version == 0 {
+			_ = ss.writeReply(cmdGeneralAck, ackBody(p.seq, p.id, 3)) // unsupported in this revision
+			return
+		}
+		if len(p.body) != 0 {
+			_ = ss.writeReply(cmdGeneralAck, ackBody(p.seq, p.id, 2))
+			return
+		}
+		_ = ss.writeReply(cmdServerTime, bcdTime(time.Now().UTC()))
 	case cmdHeartbeat:
 		_ = ss.writeReply(cmdGeneralAck, ackBody(p.seq, p.id, 0))
 	default:
