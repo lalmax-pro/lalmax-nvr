@@ -101,7 +101,8 @@ type CameraManager struct {
 	// Adaptive plans stay on recordTasks.
 	groupWriter    *recorder.GroupWriter
 	lifecycleMu    sync.Mutex
-	lifecycleLocks map[string]*sync.Mutex // per-camera Start/Stop/Restart serialization
+	lifecycleLocks map[string]*sync.Mutex  // per-camera Start/Stop/Restart serialization
+	bindingRetries map[string]bindingRetry // under mu; each mutation holds the camera lock
 }
 
 func NewCameraManager(cfg *config.Config, store *storage.Manager, db storage.CameraManagerRepository, configPath string, opts ...interface{}) *CameraManager {
@@ -130,21 +131,27 @@ func NewCameraManager(cfg *config.Config, store *storage.Manager, db storage.Cam
 		streamRecorders:  make(map[string]model.Recorder),
 		streamConfigs:    make(map[string]config.CameraConfig),
 		lifecycleLocks:   make(map[string]*sync.Mutex),
+		bindingRetries:   make(map[string]bindingRetry),
 	}
 }
 
 // lockCamera serializes lifecycle operations for one camera.
 // Lock order: camera lifecycle lock, then cm.mu. Never acquire a camera lock while holding cm.mu.
 func (cm *CameraManager) lockCamera(cameraID string) func() {
+	lk := cm.cameraLock(cameraID)
+	lk.Lock()
+	return lk.Unlock
+}
+
+func (cm *CameraManager) cameraLock(cameraID string) *sync.Mutex {
 	cm.lifecycleMu.Lock()
+	defer cm.lifecycleMu.Unlock()
 	lk, ok := cm.lifecycleLocks[cameraID]
 	if !ok {
 		lk = &sync.Mutex{}
 		cm.lifecycleLocks[cameraID] = lk
 	}
-	cm.lifecycleMu.Unlock()
-	lk.Lock()
-	return lk.Unlock
+	return lk
 }
 
 // SetEventBus injects the application event bus used by recorders.
@@ -1006,7 +1013,11 @@ func (cm *CameraManager) startRecorder(ctx context.Context, cam config.CameraCon
 
 // startRecorderHeld is startRecorder with the per-camera lifecycle lock already held.
 func (cm *CameraManager) startRecorderHeld(ctx context.Context, cam config.CameraConfig, segDur time.Duration) error {
-	return cm.startRecorderWithPullCleanupHeld(ctx, cam, segDur, true)
+	if err := cm.startRecorderWithPullCleanupHeld(ctx, cam, segDur, true); err != nil {
+		return err
+	}
+	cm.clearBindingRetry(cam.ID)
+	return nil
 }
 
 func (cm *CameraManager) startRecorderWithPullCleanupHeld(ctx context.Context, cam config.CameraConfig, segDur time.Duration, stopPullOnFailure bool) (retErr error) {
@@ -1323,7 +1334,16 @@ func (cm *CameraManager) Start(ctx context.Context) error {
 	}
 
 	var toStart []config.CameraConfig
-	for _, cam := range cameras {
+	for _, snapshot := range cameras {
+		// Startup must not write stale extras over a bind that committed after
+		// the initial camera snapshot.
+		unlock := cm.lockCamera(snapshot.ID)
+		current := cm.GetCameraConfig(snapshot.ID)
+		if current == nil {
+			unlock()
+			continue
+		}
+		cam := *current
 		if err := cm.db.UpsertCamera(ctx, cam.ID, cam.Name, string(cam.Protocol), cam.Encoding, cam.URL, cam.Username, cam.Password, cam.Enabled, cam.ONVIFEndpoint, cam.ProfileToken, cam.StreamEncoding, cameraRTSPTransport(cam)); err != nil {
 			logger.Error("failed to insert camera record", "camera_id", cam.ID, "error", err)
 		} else if err := cm.db.SaveCameraExtras(ctx, cam); err != nil {
@@ -1331,6 +1351,7 @@ func (cm *CameraManager) Start(ctx context.Context) error {
 		} else {
 			logger.Info("inserted camera record", "camera_id", cam.ID)
 		}
+		unlock()
 
 		if !cam.Enabled {
 			logger.Info("camera disabled, skipping", "camera_id", cam.ID, "protocol", cam.Protocol)
@@ -1353,7 +1374,16 @@ func (cm *CameraManager) Start(ctx context.Context) error {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			if err := cm.startRecorder(ctx, cam, segDur); err != nil {
+			unlock := cm.lockCamera(cam.ID)
+			current := cm.GetCameraConfig(cam.ID)
+			if current == nil || !current.Enabled || current.ActivationState == config.ActivationPending || cm.GetRecorder(cam.ID) != nil {
+				unlock()
+				return
+			}
+			cam = *current
+			err := cm.startRecorderHeld(ctx, cam, segDur)
+			unlock()
+			if err != nil {
 				logger.Error("failed to start recorder", "camera_id", cam.ID, "protocol", cam.Protocol, "error", err)
 				return
 			}
@@ -1764,6 +1794,7 @@ func (cm *CameraManager) RemoveCamera(ctx context.Context, cameraID string) (ret
 		return nil
 	}
 	cm.cfg.Cameras = append(cm.cfg.Cameras[:idx], cm.cfg.Cameras[idx+1:]...)
+	delete(cm.bindingRetries, cameraID)
 	if err := cm.persistConfig(); err != nil {
 		logger.Error("failed to persist config", "error", err)
 	}
@@ -1834,6 +1865,7 @@ func (cm *CameraManager) ArchiveCamera(ctx context.Context, cameraID string) err
 			logger.Error("failed to persist config after archive", "camera_id", cameraID, "error", err)
 		}
 	}
+	delete(cm.bindingRetries, cameraID)
 	logger.Info("archived camera", "camera_id", cameraID)
 	return nil
 }
@@ -2218,12 +2250,11 @@ func (cm *CameraManager) RestartRecorder(ctx context.Context, cameraID string) (
 	unlockCam := cm.lockCamera(cameraID)
 	defer unlockCam()
 
-	return cm.restartRecorderHeld(ctx, cameraID, true)
+	return cm.restartRecorderHeld(ctx, cameraID)
 }
 
-// restartRecorderHeld requires the per-camera lock; callers performing a
-// binding change keep commit and runtime reconciliation ordered for this camera.
-func (cm *CameraManager) restartRecorderHeld(ctx context.Context, cameraID string, restartUpstream bool) error {
+// restartRecorderHeld requires the per-camera lock.
+func (cm *CameraManager) restartRecorderHeld(ctx context.Context, cameraID string) error {
 	cm.mu.Lock()
 	var cam *config.CameraConfig
 	for i := range cm.cfg.Cameras {
@@ -2241,9 +2272,7 @@ func (cm *CameraManager) restartRecorderHeld(ctx context.Context, cameraID strin
 		return &model.CameraDisabledError{CameraID: cameraID}
 	}
 	rec := cm.detachRecorderLocked(cameraID)
-	if restartUpstream {
-		_ = cm.stopMediaPullLocked(ctx, cameraID)
-	}
+	_ = cm.stopMediaPullLocked(ctx, cameraID)
 	if rec != nil && cm.metrics != nil {
 		cm.metrics.ActiveCameras.Dec()
 	}
@@ -2257,10 +2286,8 @@ func (cm *CameraManager) restartRecorderHeld(ctx context.Context, cameraID strin
 	}
 	cm.mu.Unlock()
 	stopDetachedRecorder(cameraID, rec)
-	if restartUpstream {
-		cm.stopRecordTask(ctx, camCopy, recorder.ReasonDeviceStopped)
-	}
-	return cm.startRecorderWithPullCleanupHeld(ctx, camCopy, segDur, restartUpstream)
+	cm.stopRecordTask(ctx, camCopy, recorder.ReasonDeviceStopped)
+	return cm.startRecorderHeld(ctx, camCopy, segDur)
 }
 
 // StartCamera manually starts the recorder for the given camera.
@@ -2396,6 +2423,7 @@ func (cm *CameraManager) StopCamera(ctx context.Context, cameraID string) (retEr
 	if err := errors.Join(lookupErr, pullErr, recErr, taskErr); err != nil {
 		return err
 	}
+	cm.clearBindingRetry(cameraID)
 	logger.Info("stopped recorder for camera", "camera_id", cameraID)
 	return nil
 }
@@ -2485,7 +2513,16 @@ func (cm *CameraManager) ResumeRecording(ctx context.Context, cameraID string) e
 		}
 	}
 	rec, ok := cm.recorders[cameraID]
+	retry, rebindPending := cm.bindingRetries[cameraID]
+	if paused && rebindPending {
+		delete(cm.pausedRecorders, cameraID)
+		retry.oldWasPaused = haveCam && rec != nil
+		cm.bindingRetries[cameraID] = retry
+	}
 	cm.mu.Unlock()
+	if paused && rebindPending {
+		return cm.reconcileCameraBindingHeld(ctx, cameraID)
+	}
 
 	if haveCam && cm.groupCovers(camCopy) {
 		if !paused {
@@ -3239,46 +3276,6 @@ func (cm *CameraManager) handleStreamEvent(ctx context.Context, ev media.Event) 
 		logger.Info("stream came online, starting recorder", "camera_id", camCopy.ID, "stream_id", ev.StreamID, "event", ev.Type)
 		cm.StartCamera(ctx, camCopy.ID)
 	}
-}
-
-// SetCameraStream points a camera at a lalmax stream and keeps the binding index
-// in sync. The recorder is restarted so the change takes effect immediately.
-func (cm *CameraManager) SetCameraStream(ctx context.Context, cameraID, streamID string) error {
-	if streamID == "" {
-		return fmt.Errorf("stream ID is required")
-	}
-	unlock := cm.lockCamera(cameraID)
-	defer unlock()
-
-	cm.mu.RLock()
-	exists := cm.getCameraConfigByID(cameraID) != nil
-	cm.mu.RUnlock()
-	if !exists {
-		return &model.CameraNotFoundError{CameraID: cameraID}
-	}
-
-	// Never publish an uncommitted stream to the runtime configuration.
-	if cm.db != nil {
-		if err := cm.db.SetCameraStream(ctx, cameraID, streamID); err != nil {
-			return err
-		}
-	}
-
-	cm.mu.Lock()
-	if cam := cm.getCameraConfigByID(cameraID); cam != nil {
-		cam.StreamID = streamID
-	}
-	running := cm.recorders[cameraID] != nil
-	cm.mu.Unlock()
-
-	if running {
-		// Only replace the recorder attached to this camera. After the commit,
-		// stopping by stream name could stop the new or a shared upstream.
-		if err := cm.restartRecorderHeld(ctx, cameraID, false); err != nil {
-			logger.Warn("failed to restart recorder after stream change", "camera_id", cameraID, "stream_id", streamID, "error", err)
-		}
-	}
-	return nil
 }
 
 // getCameraConfigByStream returns the camera that ingests from streamID.

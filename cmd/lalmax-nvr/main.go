@@ -431,6 +431,8 @@ type App struct {
 	startCtx     context.Context
 	apiHandler   *api.Handler
 
+	bindingReconcileDone chan struct{}
+
 	// Optional network services (nil when disabled)
 	mqttClient  *mqtt.Client
 	ftpServer   *ftp.Server
@@ -1496,6 +1498,12 @@ func (a *App) Start() error {
 		}
 	}()
 
+	a.bindingReconcileDone = make(chan struct{})
+	go func(done chan struct{}) {
+		defer close(done)
+		a.camMgr.RunBindingReconciler(ctx)
+	}(a.bindingReconcileDone)
+
 	// Start recording scheduler: any lalmax stream with an active plan gets a record task.
 	a.recSched = recorder.NewRecordingScheduler(a.db)
 	a.recSched.SetPlanner(a.recPlanner)
@@ -1758,6 +1766,10 @@ func (a *App) Stop() error {
 		log.Info("stopping HTTP server")
 		if err := a.httpServer.Shutdown(shutdownCtx); err != nil {
 			log.Warn("HTTP server shutdown error", "error", err)
+		}
+
+		if a.bindingReconcileDone != nil {
+			<-a.bindingReconcileDone
 		}
 
 		// 2. FTP server

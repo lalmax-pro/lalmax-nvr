@@ -37,6 +37,7 @@ type StreamBindingRepository interface {
 	BindStreamToCamera(ctx context.Context, streamID, cameraID string) error
 	GetBindingByCameraID(ctx context.Context, cameraID string) (*StreamBinding, error)
 	SetCameraStream(ctx context.Context, cameraID, streamID string) error
+	SetCameraStreamIfCurrent(ctx context.Context, cameraID, streamID, expectedStream string) error
 }
 
 // CameraArchiveRepository manages soft-archiving camera records.

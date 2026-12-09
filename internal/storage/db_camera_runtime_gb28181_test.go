@@ -138,6 +138,7 @@ func TestCheckCameraStreamBinding(t *testing.T) {
 	require.ErrorIs(t, db.CheckCameraStreamBinding(ctx, id, id), ErrCameraStreamBindingChanged)
 
 	// Older cameras can have a binding index entry and no stream ID in extras.
+	require.NoError(t, db.UnbindStreamFromCamera(ctx, id))
 	require.NoError(t, db.BindStreamToCamera(ctx, id, id))
 	require.NoError(t, db.CheckCameraStreamBinding(ctx, id, id))
 

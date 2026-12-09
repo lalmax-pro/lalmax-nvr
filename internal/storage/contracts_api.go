@@ -59,6 +59,7 @@ type APICameraRepository interface {
 	ListCameras(ctx context.Context) ([]CameraRow, error)
 	ListStreamBindings(ctx context.Context) ([]StreamBinding, error)
 	SetCameraStream(ctx context.Context, cameraID, streamID string) error
+	SetCameraStreamIfCurrent(ctx context.Context, cameraID, streamID, expectedStream string) error
 	SetCameraStreamIfUnbound(ctx context.Context, cameraID, streamID string) error
 	UnbindStreamFromCamera(ctx context.Context, streamID string) error
 	UpdateCameraMetadata(ctx context.Context, id, description, location, brand, model, serialNumber string, retentionDays int) error
