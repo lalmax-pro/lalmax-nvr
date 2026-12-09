@@ -2,6 +2,7 @@ package jt808
 
 import (
 	"encoding/binary"
+	"encoding/hex"
 	"net"
 	"testing"
 	"time"
@@ -199,5 +200,29 @@ func TestFailedAuthenticationRevokesMedia(t *testing.T) {
 	defer s.mu.RUnlock()
 	if len(s.grants) != 0 {
 		t.Fatal("failed authentication left grants")
+	}
+}
+
+func TestQueryTimeReturnsUTCInVersionedHeader(t *testing.T) {
+	s, err := NewServer(Config{Enabled: true, MediaIP: "127.0.0.1", AuthCode: "local"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	server, client := net.Pipe()
+	done := make(chan struct{})
+	go func() { s.handle(server); close(done) }()
+	t.Cleanup(func() { client.Close(); <-done })
+	before := time.Now().UTC().Truncate(time.Second)
+	sendPacket(t, client, packet{id: cmdQueryTime, sim: "13000000001", seq: 11, version: 1})
+	resp := readFrame(t, client)
+	if resp.id != cmdServerTime || resp.version != 1 || len(resp.body) != 6 {
+		t.Fatalf("0x8004 reply: %+v", resp)
+	}
+	got, err := time.Parse("060102150405", hex.EncodeToString(resp.body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Before(before) || got.After(time.Now().UTC()) {
+		t.Fatalf("server time %s outside request window", got)
 	}
 }

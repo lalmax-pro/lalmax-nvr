@@ -786,3 +786,25 @@ func TestPublishBareNALGetsStartCode(t *testing.T) {
 		t.Fatalf("payload=%x", got)
 	}
 }
+
+func TestRawG711HiSiliconEnvelope(t *testing.T) {
+	raw := bytes.Repeat([]byte{0xd5}, 320)
+	for _, tc := range []struct {
+		name     string
+		in, want []byte
+	}{
+		{"wrapped", append([]byte{0, 1, 160, 0}, raw...), raw},
+		{"bare", raw, raw},
+		{"truncated", []byte{0, 1, 160}, []byte{0, 1, 160}},
+		{"empty envelope not proven", []byte{0, 1, 0, 0}, []byte{0, 1, 0, 0}},
+		{"incorrect word count", []byte{0, 1, 160, 0, 5, 6}, []byte{0, 1, 160, 0, 5, 6}},
+		{"wrong signature", []byte{0, 2, 1, 0, 5, 6}, []byte{0, 2, 1, 0, 5, 6}},
+		{"nonzero reserved", []byte{0, 1, 1, 1, 5, 6}, []byte{0, 1, 1, 1, 5, 6}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := rawG711(tc.in); !bytes.Equal(got, tc.want) {
+				t.Fatalf("got % x; want % x", got, tc.want)
+			}
+		})
+	}
+}

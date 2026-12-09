@@ -31,7 +31,7 @@
 | 编码器推流 | OBS、编码器或设备主动连接 NVR | RTMP / SRT / WHIP 等 → 媒体组 | 本文第 5 节 |
 | GB28181 | 国标设备注册到平台 | SIP 控制 + 设备推 PS/RTP | [GB28181](gb28181-guide.md) |
 | SIP VoIP | 门禁、SIP 电话、PBX 分机 | SIP 呼叫 + RTP/SRTP 桥接 | [VoIP](voip.md) |
-| JT1078/JT808 | 车载终端 | JT808 控制（可选）+ JT1078 媒体 | [配置规范](configuration.md#jt1078--jt808实验性) |
+| JT1078/JT808 | 车载终端 | JT808 控制（可选）+ JT1078 媒体 | [配置规范](configuration.md#jt1078--jt808) |
 | 小米 | 支持的小米设备 | 云/厂商传输 → 注入媒体组 | [小米摄像头](xiaomi-setup.md) |
 | IPTV | M3U 直播频道 | 同源 HLS 代理，或服务端 HLS 拉流发布 | [IPTV](iptv.md) |
 | Emby | 电影和剧集作为直播内容 | Emby HLS → NVR 实时流 | [Emby](emby.md) |

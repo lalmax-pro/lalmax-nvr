@@ -16,7 +16,8 @@ lalmax-nvr 是基于 lal/lalmax 媒体引擎的网络视频录像机。本 Wiki 
 - 默认端口、默认值和功能开关以当前配置及运行响应为准。
 - 完整接口 schema 以运行实例 `/docs/` 的 OpenAPI 页面为准。
 - 历史 design、plan、validation 和 issue 跟踪文档不代表当前行为承诺。
-- JT1078/JT808、SFU 等实验能力不应被视为已完成所有真实设备验证。
+- JT1078/JT808 的模拟器互通范围见[验收记录](../zh/jtt-interoperability.md)，不等同于真实设备认证。
+- SFU 仍为实验能力。
 
 ## 常用专题
 

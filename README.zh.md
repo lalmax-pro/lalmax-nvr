@@ -167,9 +167,9 @@ G.711 包括 A-law（PCMA）和 µ-law（PCMU）。表中未列出的音频不�
 - **录像回放**：24 小时时间轴、小时缩放、单文件播放，或 **连续 VOD**（按天 HLS fMP4，缺口可 seek）
 - **实时直播**：WebCodecs、fMP4、WebRTC、HTTP-FLV、WS-FLV、HLS、LL-HLS，可复制 **RTSP**（`:15544`）和 **RTMP**（`:11935`）
 - **RTMP / SRT / WHIP 接入**：接收摄像头或编码器推送的流（WHIP：`http://host:12090/webrtc/whip?streamid={id}`）
-- **JT1078 接入（实验性）**：内嵌 lalmax 在 TCP/UDP `:1078` 收流，流名为 `{sim}_{channel}`，视频 H.264/H.265，音频 AAC/G.711。可选 JT808 信令负责注册鉴权、直播、回放、检索、FTP 上传、云台和对讲下行；启用后只有已下发的通道能推上来。详见 [配置](docs/zh/configuration.md)
+- **JT1078 接入**：内嵌 lalmax 在 TCP/UDP `:1078` 收流，流名为 `{sim}_{channel}`，视频 H.264/H.265，音频 AAC/G.711。可选 JT808 信令负责注册鉴权、直播、回放、检索、FTP 上传、云台和对讲下行；启用后只有已下发的通道能推上来。详见 [配置](docs/zh/configuration.md)
 
-  > **实验性功能**：JT1078/JT808 当前仅通过软件模拟终端和自动化测试验证，尚未使用真实车载终端验证。设备兼容性及实际运行稳定性仍需验证。
+  > **互通验证范围**：808 信令及 1078 直播、回放和对讲已通过 [WuSim v0.2.0](https://github.com/xiaowu-iot/wusim/releases/tag/v0.2.0) 联调；见[覆盖矩阵与复测命令](docs/zh/jtt-interoperability.md)。不代表对全部车载设备、编码和控制路径的认证。
 
 - **片段合并**：周期补齐，加上 **滚动合并** 写入当前 UTC 小时文件
 - **ONVIF**：WS-Discovery / Hello、云台、成像、流地址、编码检测、IP 自愈、可选子码流
@@ -277,7 +277,7 @@ media:
 | [GB28181](docs/zh/gb28181-guide.md) | 国标设备、回放、对讲 |
 | [VoIP 呼叫与对讲](docs/zh/voip.md) | SIP 终端、PBX、网页外呼、WebRTC 双向对讲和通话记录 |
 | [实时转码](docs/zh/transcoding-deployment.md) · [转码架构](docs/zh/transcoding-design.md) | FFmpeg / GStreamer、任务启停和派生输出 |
-| [JT1078 / JT808](docs/zh/configuration.md#jt1078--jt808实验性) | `:1078` 媒体收流，以及可选的 `:808` 信令 |
+| [JT1078 / JT808](docs/zh/configuration.md#jt1078--jt808) | `:1078` 媒体收流，以及可选的 `:808` 信令 |
 | [ONVIF](docs/zh/onvif-guide.md) | 发现、云台 |
 | [摄像头指南](docs/zh/camera-guide.md) | RTSP / HTTP 接入 |
 | [Home Assistant / HACS](docs/zh/home-assistant.md) | 安装、流发布、事件、录像、云台与 WebRTC |
