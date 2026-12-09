@@ -40,12 +40,10 @@ type AlarmRuleManagementRepository interface {
 
 // ArchiveManagementRepository manages camera archive state and archive statistics.
 type ArchiveManagementRepository interface {
-	ArchiveAllRecordings(ctx context.Context, cameraID string) (int64, error)
-	ArchiveCameraDB(ctx context.Context, cameraID string) error
+	ArchiveCameraRuntime(ctx context.Context, cameraID string) (int64, error)
 	GetArchiveGroupStats(ctx context.Context, cameraID string) (count int, totalSize int64, err error)
 	GetCameraRecordingStats(ctx context.Context, cameraID string) (count int, totalSize int64, err error)
 	SetArchiveRetention(ctx context.Context, cameraID string, retentionDays int) error
-	UnarchiveCameraDB(ctx context.Context, cameraID string) error
 }
 
 // APICameraRepository manages camera records and their stream bindings.

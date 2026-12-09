@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -61,17 +62,35 @@ func scanRecordingRow(rows interface {
 }
 
 func (d *DB) InsertRecording(ctx context.Context, r *model.Recording) error {
-	q := `INSERT INTO recordings(id, camera_id, stream_id, file_path, format, started_at, ended_at, duration, file_size, frame_count, merged, merge_status, reconnected_at, gap_reason) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?);`
-	mergeStatus := mergeStatusFromBool(r.Merged)
-	var reconnectedAt interface{}
+	tx, err := d.beginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	archived, _, err := lockCameraArchiveState(ctx, tx, r.CameraID)
+	if err != nil {
+		return err
+	}
+	if _, err := insertRecordingIndex(ctx, tx, r, archived, false); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	d.invalidateRecordingsCache()
+	return nil
+}
+
+func insertRecordingIndex(ctx context.Context, tx *dialectTx, r *model.Recording, archived, ignoreDuplicate bool) (sql.Result, error) {
+	q := `INSERT INTO recordings(id, camera_id, stream_id, file_path, format, started_at, ended_at, duration, file_size, frame_count, merged, merge_status, reconnected_at, gap_reason, archived) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
+	if ignoreDuplicate {
+		q = strings.Replace(q, "INSERT INTO", "INSERT OR IGNORE INTO", 1)
+	}
+	var reconnectedAt any
 	if !r.ReconnectedAt.IsZero() {
 		reconnectedAt = timeToDB(r.ReconnectedAt)
 	}
-	_, err := d.execContext(ctx, q, r.ID, r.CameraID, recordingStreamID(r), r.FilePath, r.Format, timeToDB(r.StartedAt), timeToDB(r.EndedAt), r.Duration, r.FileSize, r.FrameCount, boolToDBInt(r.Merged), mergeStatus, reconnectedAt, r.GapReason)
-	if err == nil {
-		d.invalidateRecordingsCache()
-	}
-	return err
+	return tx.ExecContext(ctx, q, r.ID, r.CameraID, recordingStreamID(r), r.FilePath, r.Format, timeToDB(r.StartedAt), timeToDB(r.EndedAt), r.Duration, r.FileSize, r.FrameCount, boolToDBInt(r.Merged), mergeStatusFromBool(r.Merged), reconnectedAt, r.GapReason, boolToDBInt(archived))
 }
 
 // InsertRecordingWithRetry wraps InsertRecording with retry logic for SQLITE_BUSY errors.
@@ -343,14 +362,26 @@ func (d *DB) InsertOrphanRecordings(ctx context.Context, recordings []*model.Rec
 	}
 	defer tx.Rollback()
 
-	q := `INSERT OR IGNORE INTO recordings(id, camera_id, stream_id, file_path, format, started_at, ended_at, duration, file_size, frame_count, merged, merge_status, reconnected_at, gap_reason) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?);`
+	states := make(map[string]bool)
+	var cameraIDs []string
+	for _, r := range recordings {
+		if _, seen := states[r.CameraID]; !seen {
+			cameraIDs = append(cameraIDs, r.CameraID)
+			states[r.CameraID] = false
+		}
+	}
+	// Lock cameras in a stable order when multiple recovery batches overlap.
+	slices.Sort(cameraIDs)
+	for _, id := range cameraIDs {
+		archived, _, err := lockCameraArchiveState(ctx, tx, id)
+		if err != nil {
+			return 0, err
+		}
+		states[id] = archived
+	}
 	inserted := 0
 	for _, r := range recordings {
-		var reconnectedAt interface{}
-		if !r.ReconnectedAt.IsZero() {
-			reconnectedAt = timeToDB(r.ReconnectedAt)
-		}
-		result, err := tx.ExecContext(ctx, q, r.ID, r.CameraID, recordingStreamID(r), r.FilePath, r.Format, timeToDB(r.StartedAt), timeToDB(r.EndedAt), r.Duration, r.FileSize, r.FrameCount, boolToDBInt(r.Merged), mergeStatusFromBool(r.Merged), reconnectedAt, r.GapReason)
+		result, err := insertRecordingIndex(ctx, tx, r, states[r.CameraID], true)
 		if err != nil {
 			return 0, err
 		}

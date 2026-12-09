@@ -179,32 +179,18 @@ func (r *cam2Repo) UpdateCameraStableID(context.Context, string, string) error {
 	return nil
 }
 
-func (r *cam2Repo) ArchiveCameraDB(context.Context, string) error {
-	if r.failArchiveDB {
-		return r.record("archive-db")
-	}
-	return nil
-}
-
-func (r *cam2Repo) UnarchiveCameraDB(context.Context, string) error {
-	if r.failUnarchiveDB {
-		return r.record("unarchive-db")
-	}
-	return nil
-}
-
-func (r *cam2Repo) ArchiveAllRecordings(context.Context, string) (int64, error) {
-	if r.failArchiveRecs {
-		return 0, r.record("archive-recordings")
+func (r *cam2Repo) ArchiveCameraRuntime(context.Context, string) (int64, error) {
+	if r.failArchiveDB || r.failArchiveRecs {
+		return 0, r.record("archive-db")
 	}
 	return 3, nil
 }
 
-func (r *cam2Repo) UnarchiveAllRecordings(context.Context, string) (int64, error) {
-	if r.failUnarchiveRecs {
-		return 0, r.record("unarchive-recordings")
+func (r *cam2Repo) RestoreCameraRuntime(_ context.Context, id string) (*config.CameraConfig, error) {
+	if r.failUnarchiveDB || r.failUnarchiveRecs {
+		return nil, r.record("unarchive-db")
 	}
-	return 2, nil
+	return &config.CameraConfig{ID: id, Protocol: "rtsp", Enabled: true}, nil
 }
 
 // cam2NewManager builds a pure in-memory manager (no storage, no database).
@@ -957,8 +943,8 @@ func TestCam2ArchiveCameraBranches(t *testing.T) {
 			Cameras: []config.CameraConfig{{ID: "cam-arch", Protocol: "rtsp", Encoding: "h264", Enabled: false}},
 		}
 		mgr := NewCameraManager(cfg, nil, repo, filepath.Join(t.TempDir(), "missing", "config.yaml"))
-		require.NoError(t, mgr.ArchiveCamera(ctx, "cam-arch"))
-		require.Nil(t, mgr.GetCameraConfig("cam-arch"))
+		require.ErrorContains(t, mgr.ArchiveCamera(ctx, "cam-arch"), "archive recordings failed")
+		require.NotNil(t, mgr.GetCameraConfig("cam-arch"))
 	})
 }
 
@@ -969,14 +955,18 @@ func TestCam2RestoreArchivedCameraBranches(t *testing.T) {
 
 	require.EqualError(t, mgr.RestoreArchivedCamera(ctx, nil), "archived camera not found")
 
-	require.NoError(t, db.UpsertCamera(ctx, "restored", "Restored", "rtsp", "", "rtsp://127.0.0.1:1/r", "", "", true, "", "", ""))
+	require.NoError(t, db.UpsertCamera(ctx, "restored", "Restored", "rtsp", "", "rtsp://127.0.0.1:1/r", "camera-user", "stored-secret", true, "", "", ""))
+	require.NoError(t, db.SaveCameraExtras(ctx, config.CameraConfig{ID: "restored", StreamID: "restored-alias"}))
 	require.NoError(t, db.ArchiveCameraDB(ctx, "restored"))
 	row := &storage.CameraRow{
 		ID: "restored", Name: "Restored", Protocol: "rtsp", Encoding: "",
 		URL: "rtsp://127.0.0.1:1/r", Enabled: true,
 	}
 	require.NoError(t, mgr.RestoreArchivedCamera(ctx, row))
-	require.NotNil(t, mgr.GetCameraConfig("restored"))
+	restored := mgr.GetCameraConfig("restored")
+	require.NotNil(t, restored)
+	require.Equal(t, "restored-alias", restored.StreamID)
+	require.Equal(t, "stored-secret", restored.Password)
 	// An unsupported encoding fails to start, which is logged rather than returned.
 	require.Equal(t, 0, mgr.RecorderCount())
 
@@ -992,16 +982,15 @@ func TestCam2RestoreArchivedCameraBranches(t *testing.T) {
 		mgr := NewCameraManager(&config.Config{Storage: config.StorageConfig{SegmentDuration: "1m"}}, nil, repo, "")
 		err := mgr.RestoreArchivedCamera(ctx, &storage.CameraRow{ID: "cam-restore", URL: "rtsp://127.0.0.1:1/r"})
 		require.ErrorContains(t, err, "failed to restore camera in DB")
+		require.Nil(t, mgr.GetCameraConfig("cam-restore"))
 	})
 
-	t.Run("recording restore failure and persist failure", func(t *testing.T) {
+	t.Run("recording restore failure does not publish runtime", func(t *testing.T) {
 		repo := &cam2Repo{failUnarchiveRecs: true, err: errors.New("unarchive recordings failed")}
 		mgr := NewCameraManager(&config.Config{Storage: config.StorageConfig{SegmentDuration: "1m"}}, nil, repo,
 			filepath.Join(t.TempDir(), "missing", "config.yaml"))
-		require.NoError(t, mgr.RestoreArchivedCamera(ctx, &storage.CameraRow{
-			ID: "cam-restore-2", Protocol: "rtsp", Encoding: "", URL: "rtsp://127.0.0.1:1/r",
-		}))
-		require.NotNil(t, mgr.GetCameraConfig("cam-restore-2"))
+		require.ErrorContains(t, mgr.RestoreArchivedCamera(ctx, &storage.CameraRow{ID: "cam-restore-2"}), "unarchive recordings failed")
+		require.Nil(t, mgr.GetCameraConfig("cam-restore-2"))
 	})
 }
 

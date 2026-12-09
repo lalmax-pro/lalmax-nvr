@@ -40,16 +40,10 @@ type StreamBindingRepository interface {
 	SetCameraStreamIfCurrent(ctx context.Context, cameraID, streamID, expectedStream string) error
 }
 
-// CameraArchiveRepository manages soft-archiving camera records.
+// CameraArchiveRepository commits the camera and its recording visibility together.
 type CameraArchiveRepository interface {
-	ArchiveCameraDB(ctx context.Context, cameraID string) error
-	UnarchiveCameraDB(ctx context.Context, cameraID string) error
-}
-
-// RecordingArchiveRepository archives recordings together with a camera.
-type RecordingArchiveRepository interface {
-	ArchiveAllRecordings(ctx context.Context, cameraID string) (int64, error)
-	UnarchiveAllRecordings(ctx context.Context, cameraID string) (int64, error)
+	ArchiveCameraRuntime(ctx context.Context, cameraID string) (int64, error)
+	RestoreCameraRuntime(ctx context.Context, id string) (*config.CameraConfig, error)
 }
 
 // RecordingRepository contains the write operations required by recorders.
@@ -303,12 +297,10 @@ type GB28181Repository interface {
 type CameraManagerRepository interface {
 	CreateGB28181Camera(ctx context.Context, id, name, url string) (*config.CameraConfig, error)
 	CheckCameraStreamBinding(ctx context.Context, cameraID, streamID string) error
-	RestoreCameraRuntime(ctx context.Context, id string) (*config.CameraConfig, error)
 	GetCameraIngestConfig(ctx context.Context, cameraID string) (*config.CameraConfig, error)
 	CameraRepository
 	StreamBindingRepository
 	CameraArchiveRepository
-	RecordingArchiveRepository
 	RecordingRepository
 }
 

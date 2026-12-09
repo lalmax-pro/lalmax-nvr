@@ -29,8 +29,13 @@ func (d *DB) MergeAndReplaceRecordings(ctx context.Context, merged *model.Record
 	}
 	defer tx.Rollback()
 
-	q := `INSERT INTO recordings(id, camera_id, stream_id, file_path, format, started_at, ended_at, duration, file_size, frame_count, merged, merge_status) VALUES(?,?,?,?,?,?,?,?,?,?,?,?);`
-	_, err = tx.ExecContext(ctx, q, merged.ID, merged.CameraID, recordingStreamID(merged), merged.FilePath, merged.Format, timeToDB(merged.StartedAt), timeToDB(merged.EndedAt), merged.Duration, merged.FileSize, merged.FrameCount, 1, model.MergeStatusMerged)
+	archived, _, err := lockCameraArchiveState(ctx, tx, merged.CameraID)
+	if err != nil {
+		return err
+	}
+	recording := *merged
+	recording.Merged = true
+	_, err = insertRecordingIndex(ctx, tx, &recording, archived, false)
 	if err != nil {
 		return err
 	}

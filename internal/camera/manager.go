@@ -1823,6 +1823,13 @@ func (cm *CameraManager) ArchiveCamera(ctx context.Context, cameraID string) err
 		return fmt.Errorf("camera %q not found", cameraID)
 	}
 	camCopy := cm.cfg.Cameras[idx]
+	cm.mu.Unlock()
+
+	affected, err := cm.db.ArchiveCameraRuntime(ctx, cameraID)
+	if err != nil {
+		return fmt.Errorf("failed to archive camera in DB: %w", err)
+	}
+	cm.mu.Lock()
 	rec := cm.detachRecorderLocked(cameraID)
 	if rec != nil && cm.metrics != nil {
 		cm.metrics.ActiveCameras.Dec()
@@ -1840,15 +1847,7 @@ func (cm *CameraManager) ArchiveCamera(ctx context.Context, cameraID string) err
 			logger.Warn("merge before archive failed", "camera_id", cameraID, "error", err)
 		}
 	}
-	if err := cm.db.ArchiveCameraDB(ctx, cameraID); err != nil {
-		return fmt.Errorf("failed to archive camera in DB: %w", err)
-	}
-	affected, err := cm.db.ArchiveAllRecordings(ctx, cameraID)
-	if err != nil {
-		logger.Warn("failed to archive recordings", "camera_id", cameraID, "error", err)
-	} else {
-		logger.Info("archived recordings", "camera_id", cameraID, "count", affected)
-	}
+	logger.Info("archived recordings", "camera_id", cameraID, "count", affected)
 
 	cm.mu.Lock()
 	defer cm.mu.Unlock()
@@ -1983,23 +1982,15 @@ func (cm *CameraManager) RestoreArchivedCamera(ctx context.Context, row *storage
 		}
 	}
 
-	cam := config.CameraConfig{
-		ID:             row.ID,
-		Name:           row.Name,
-		Protocol:       row.Protocol,
-		Encoding:       row.Encoding,
-		URL:            row.URL,
-		RTSPTransport:  row.RTSPTransport,
-		Username:       row.Username,
-		Enabled:        row.Enabled,
-		ONVIFEndpoint:  row.ONVIFEndpoint,
-		ProfileToken:   row.ProfileToken,
-		StreamEncoding: row.StreamEncoding,
+	cm.mu.Unlock()
+	restored, err := cm.db.RestoreCameraRuntime(ctx, row.ID)
+	if err != nil {
+		return fmt.Errorf("failed to restore camera in DB: %w", err)
 	}
-	cam.RTSPTransport = cameraRTSPTransport(cam)
-
+	cam := *restored
+	cm.mu.Lock()
 	cm.cfg.Cameras = append(cm.cfg.Cameras, cam)
-	shouldStart := cam.Enabled
+	shouldStart := cam.Enabled && cam.ActivationState != config.ActivationPending
 	segDur, err := time.ParseDuration(cm.cfg.Storage.SegmentDuration)
 	if err != nil {
 		segDur = recorder.DefaultSegmentDur
@@ -2008,15 +1999,6 @@ func (cm *CameraManager) RestoreArchivedCamera(ctx context.Context, row *storage
 		logger.Error("failed to persist config after restore", "camera_id", cam.ID, "error", err)
 	}
 	cm.mu.Unlock()
-
-	if cm.db != nil {
-		if err := cm.db.UnarchiveCameraDB(ctx, row.ID); err != nil {
-			return fmt.Errorf("failed to restore camera in DB: %w", err)
-		}
-		if _, err := cm.db.UnarchiveAllRecordings(ctx, row.ID); err != nil {
-			logger.Warn("failed to restore archived recordings", "camera_id", row.ID, "error", err)
-		}
-	}
 
 	if shouldStart {
 		if err := cm.startRecorderHeld(ctx, cam, segDur); err != nil {

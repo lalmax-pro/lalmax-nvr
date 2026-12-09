@@ -705,32 +705,15 @@ func (h *Handler) handleDeleteCamera(w http.ResponseWriter, r *http.Request) {
 
 // archiveCameraRecord stops recording and archives a camera in DB/config.
 func (h *Handler) archiveCameraRecord(ctx context.Context, id string) error {
-	if h.camMgr != nil {
-		if h.camMgr.GetCameraConfig(id) != nil {
-			if err := h.camMgr.ArchiveCamera(ctx, id); err != nil {
-				logger.Warn("failed to archive camera via manager, archiving in DB", "camera_id", id, "error", err)
-				if dbErr := h.db.ArchiveCameraDB(ctx, id); dbErr != nil {
-					return dbErr
-				}
-				if _, recErr := h.db.ArchiveAllRecordings(ctx, id); recErr != nil {
-					logger.Warn("failed to archive recordings", "camera_id", id, "error", recErr)
-				}
-			}
-			return nil
-		}
-		logger.Info("archiving orphaned camera directly in DB", "camera_id", id)
+	if h.camMgr != nil && h.camMgr.GetCameraConfig(id) != nil {
+		// Don't fall back to a second write after a managed transition fails.
+		return h.camMgr.ArchiveCamera(ctx, id)
 	}
-
 	if h.db == nil {
 		return nil
 	}
-	if err := h.db.ArchiveCameraDB(ctx, id); err != nil {
-		return err
-	}
-	if _, err := h.db.ArchiveAllRecordings(ctx, id); err != nil {
-		logger.Warn("failed to archive recordings", "camera_id", id, "error", err)
-	}
-	return nil
+	_, err := h.db.ArchiveCameraRuntime(ctx, id)
+	return err
 }
 
 func (h *Handler) handlePermanentDeleteCamera(w http.ResponseWriter, r *http.Request) {

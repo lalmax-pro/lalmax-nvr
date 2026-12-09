@@ -96,6 +96,13 @@ func (d *DB) RestoreCameraRuntime(ctx context.Context, id string) (*config.Camer
 		return nil, err
 	}
 	defer tx.Rollback()
+	archived, exists, err := lockCameraArchiveState(ctx, tx, id)
+	if err != nil {
+		return nil, err
+	}
+	if !exists || !archived {
+		return nil, sql.ErrNoRows
+	}
 	configs, err := listCameraConfigs(ctx, tx.QueryContext, id, "")
 	if err != nil {
 		return nil, err
