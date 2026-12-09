@@ -107,7 +107,7 @@ svg text{fill:var(--fg)}.card-title{font-size:22px;font-weight:720}.body{font-si
 <text x="875" y="144" class="body">不回放过期请求</text>
 <rect x="16" y="217" width="1088" height="103" rx="13" class="node risk"/>
 <text x="40" y="254" class="card-title">设计提案 · 提交成功但运行态同步失败</text>
-<text x="40" y="283" class="body">显示“待同步”，按已提交的最新状态重试；不回滚已提交绑定，不让旧任务覆盖新绑定。恢复机制单独评审。</text>
+<text x="40" y="283" class="body">按已提交的最新状态重试，启动与有界对账补偿丢提示；不能按会话条件停止时，不盲停共享会话。</text>
 <text x="16" y="29" class="section">01  控制流程 · 绑定／解绑先收敛为同一个写入者</text>
 <text x="16" y="367" class="section">02  媒体数据流 · 走数据通道，不经过应用用例</text>
 <rect x="16" y="410" width="302" height="129" rx="13" class="node input"/>
@@ -132,6 +132,9 @@ svg text{fill:var(--fg)}.card-title{font-size:22px;font-weight:720}.body{font-si
 <article class="item"><h3>一个写入者</h3><p>同一种绑定变更只走一个应用用例。数据库是持久事实来源；运行态按版本同步，不另立一套真相。</p></article>
 <article class="item"><h3>资源各有主人</h3><p>SIP 管 dialog，lalmax 管媒体会话，录像执行器管 writer。用例组合它们，不接管底层状态机。</p></article>
 <article class="item"><h3>策略与执行分离</h3><p>计划决定是否写，执行器只落实；停写不切断直播。同一流的各消费者仍复用媒体组。</p></article>
-</div><h3 style="margin-top:20px">迁移边界</h3>
+</div><h3 style="margin-top:20px">v4 评审结论</h3>
+<p><strong>采纳：</strong>先修换绑同锁重入、先改内存的问题；再收拢绑定写入和运行态对账。录像必须逐轨验证完整 AU、DTS/PTS 和音轨，不静默丢音。</p>
+<p><strong>不作为默认：</strong>RTMP、HTTP-FLV、HTTP-fMP4 先作为实验候选，现有选路不变；G.726 sidecar、MKV/MOV 和衍生音轨不是本轮交付。首期不引入 Outbox。</p>
+<h3>迁移边界</h3>
 <p>已落地的样板仅是国标实时点播；停止、回放、设备流绑定和录像仍不是图中的目标态。评审通过后先做绑定／解绑，再迁归档／恢复，再收敛录像计划与执行，最后整理启动和扩展。</p>
 <p>本设计不要求修改公开 API、数据库结构、部署方式或媒体协议。待同步的记录方式、故障恢复和兼容性若需变更，另开设计。</p></div></section></main></body></html>
