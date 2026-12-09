@@ -206,7 +206,7 @@ curl -u 'admin:replace-with-a-private-password' \
 | `/api/onvif`、`/api/cameras/{id}/onvif`、`.../ptz` | 发现、设备管理、录像和 PTZ | [ONVIF](onvif-guide.md) |
 | `/api/gb28181` | 国标设备、目录、级联、回放、下载和对讲 | [GB28181](gb28181-guide.md) |
 | `/api/voip`、`/api/settings/voip` | SIP 状态、外呼、接听、DTMF、对讲和历史 | [VoIP](voip.md) |
-| `/api/jt808` | 实验性车载信令 | [配置规范](configuration.md#jt1078--jt808实验性) |
+| `/api/jt808` | 车载终端信令 | [配置规范](configuration.md#jt1078--jt808) |
 | `/api/transcoding` | 转码能力、模板、任务、租约和派生录像 | [转码部署](transcoding-deployment.md) |
 | `/api/relay` | 中继任务与统计 | 代码路由和 OpenAPI |
 | `/api/integrations/home-assistant` | HA 发布流、快照、录像、事件、WebRTC 和 PTZ | [Home Assistant](home-assistant.md) |

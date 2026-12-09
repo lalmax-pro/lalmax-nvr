@@ -678,7 +678,7 @@ srt:
 
 ## JT1078 Ingest Configuration
 
-> **Experimental feature**: JT1078/JT808 has only been validated with simulated terminals and automated tests. It has not been tested with real vehicle devices; device compatibility and operational stability still require validation.
+> Verified against WuSim for the [listed interoperability cases](jtt-interoperability.md). Check physical-device compatibility separately.
 
 JT/T 1078 is ingested by embedded lalmax on **TCP and UDP `:1078`**. Packets are demuxed by `SIM + logic channel`, published as `{sim}_{channel}`, then fed into the group with `FeedAvPacket`. Video is H.264 / H.265. Audio is AAC / G.711A / G.711U. MP3 and G.726 frames are dropped and are not fed into lal. Embedded mode enables this by default when the field is missing. Idle UDP streams are reclaimed after 15 seconds. `phone_len` 0 auto-detects 2016 (6-byte) and 2019 (10-byte) terminal phones; set 6 or 10 to force one width.
 
