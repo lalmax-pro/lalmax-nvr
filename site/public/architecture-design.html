@@ -1,0 +1,137 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>lalmax-nvr 目标架构 · 评审稿</title>
+<style>
+:root{color-scheme:light;--bg:#f3f6f9;--fg:#102638;--muted:#445a6b;--line:#45647d;--neutral:#edf2f7;--input:#e3effa;--process:#e2f2ee;--external:#fff3dc;--risk:#fff4e9}
+*{box-sizing:border-box}html{scroll-behavior:smooth}
+body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.6 system-ui,"Noto Sans CJK SC",sans-serif}
+main{max-width:1190px;margin:auto;padding:36px 24px 62px}
+header{padding:0 8px 18px}h1{font-size:clamp(30px,4.8vw,55px);line-height:1.15;letter-spacing:-.035em;margin:12px 0}
+h2{font-size:27px;line-height:1.3;margin:4px 0 8px}h3{margin:0 0 6px}
+p{margin:0 0 14px;color:var(--muted)}.eyebrow{letter-spacing:.13em;font-size:13px;font-weight:750;color:#006d64}
+nav{display:flex;flex-wrap:wrap;gap:8px 20px;margin-top:18px}a{color:#145f86;text-underline-offset:3px}
+.panel{background:white;border:1px solid #d7e1e9;border-radius:16px;margin:18px 0;padding:20px 16px}
+.text{padding:0 8px}.viewport{overflow-x:auto}svg{width:100%;height:auto;display:block;min-width:900px}.markers{position:absolute;width:0;height:0;min-width:0}
+.node{stroke:#95aabd;stroke-width:1.3}.shell{fill:var(--neutral)}.input{fill:var(--input)}
+.app{fill:var(--process);stroke:#4f9086}.adapter{fill:#eaf2f7}.external{fill:var(--external);stroke:#b79a65}.risk{fill:var(--risk);stroke:#b89165}
+svg text{fill:var(--fg)}.card-title{font-size:22px;font-weight:720}.body{font-size:15.5px;fill:var(--muted)}.strong{font-size:18px;font-weight:700}
+.section{font-size:20px;font-weight:730}.tag{font-size:13px;font-weight:750;letter-spacing:.09em;fill:#38627a}.tiny{font-size:13px;fill:var(--muted)}.accent{font-size:14px;font-weight:650;fill:#17665d}
+.edge,.dep-edge,.media-edge,.assemble-edge{stroke:var(--line);stroke-width:2}.dep-edge{stroke:#276b86}.assemble-edge{stroke:#8ca3b6;stroke-dasharray:5 5}.media-edge{stroke:#0c766c;stroke-width:3}
+.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:12px}.item{background:#f3f7f9;border:1px solid #d9e4ed;padding:14px;border-radius:12px}.item p{margin:0}
+@media(max-width:760px){main{padding:22px 10px}.grid{grid-template-columns:1fr}.panel{padding:16px 8px}}
+@media print{main{padding:0}.panel{break-inside:avoid}svg{min-width:0}}
+</style></head><body>
+<svg class="markers" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+<defs>
+<marker id="tip" viewBox="0 0 8 8" refX="8" refY="4" markerWidth="7" markerHeight="7" orient="auto">
+<path d="M0 0L8 4L0 8Z" fill="#45647d"/>
+</marker>
+<marker id="dep-tip" viewBox="0 0 8 8" refX="8" refY="4" markerWidth="7" markerHeight="7" orient="auto">
+<path d="M0 0L8 4L0 8Z" fill="#276b86"/>
+</marker>
+<marker id="media-tip" viewBox="0 0 8 8" refX="8" refY="4" markerWidth="6" markerHeight="6" orient="auto">
+<path d="M0 0L8 4L0 8Z" fill="#0c766c"/>
+</marker>
+</defs>
+</svg><main><header><p class="eyebrow">LALMAX NVR / 架构评审 / 目标态</p><h1>NVR 目标架构</h1>
+<p>先分清谁接请求、谁做决定、谁操作外部系统。保留 NVR 默认单进程，lalmax 仍可内嵌或外置。</p><nav aria-label="评审视图"><a href="#layers">01 分层与依赖</a><a href="#flows">02 内部流程与媒体链路</a><a href="#review">03 评审与迁移</a></nav></header><section class="panel" id="layers"><div class="text"><h2>01 / 分层与依赖</h2><p>中央主链路是运行时调用；底部单独画源码依赖，不把两种箭头混用。</p></div><div class="viewport"><svg viewBox="0 0 1120 690" role="img" aria-label="全局目标分层与依赖方向" xmlns="http://www.w3.org/2000/svg">
+<title>全局目标分层与依赖方向</title>
+<desc>请求从入口经过应用用例和出站适配到外部系统；源码中出站适配反向依赖应用拥有的端口。</desc>
+<path d="M276 318 H340" class="edge" fill="none" marker-end="url(#tip)"/>
+<path d="M772 318 H836" class="edge" fill="none" marker-end="url(#tip)"/>
+<path d="M966 463 V503" class="edge" fill="none" marker-end="url(#tip)"/>
+<path d="M162 92 V153 M556 92 V153 M971 92 V153" class="assemble-edge" fill="none"/>
+<rect x="16" y="12" width="1088" height="80" rx="13" class="node shell"/>
+<text x="40" y="49" class="card-title">启动组装 · cmd/lalmax-nvr</text>
+<text x="40" y="78" class="body">选择适配实现、注入端口，统一管理启停与重载；不做点播、绑定或录像决策。</text>
+<text x="29" y="133" class="tiny">虚线：启动时组装，不是运行时调用</text>
+<rect x="16" y="153" width="260" height="310" rx="13" class="node input"/>
+<text x="40" y="180" class="tag">01  接收请求</text>
+<text x="40" y="211" class="card-title">入口适配</text>
+<text x="40" y="240" class="body">HTTP API · 鉴权、校验、响应</text>
+<text x="40" y="266" class="body">媒体事件 · 缺流、上线、下线</text>
+<text x="40" y="292" class="body">定时／事件 · 把触发转换成请求</text>
+<rect x="340" y="153" width="432" height="310" rx="13" class="node app"/>
+<text x="364" y="180" class="tag">02  做业务决策</text>
+<text x="364" y="211" class="card-title">应用用例</text>
+<text x="364" y="240" class="body">设备与流：绑定、解绑、归档、恢复</text>
+<text x="364" y="266" class="body">实时点播：解析别名、请求会话、确认结果</text>
+<text x="364" y="292" class="body">录像：由计划和事件决定启／停写盘</text>
+<rect x="836" y="153" width="268" height="310" rx="13" class="node adapter"/>
+<text x="860" y="180" class="tag">03  执行副作用</text>
+<text x="860" y="211" class="card-title">出站适配</text>
+<text x="860" y="240" class="body">设备信令：SIP／ONVIF</text>
+<text x="860" y="266" class="body">媒体控制及状态：lalmax</text>
+<text x="860" y="292" class="body">持久化：数据库／文件执行器</text>
+<text x="40" y="400" class="accent">不直接改绑或启动录像</text>
+<text x="364" y="400" class="accent">由用例定义端口和业务错误</text>
+<text x="860" y="400" class="accent">翻译 SDK、SQL 和 I/O 错误</text>
+<rect x="836" y="503" width="268" height="154" rx="13" class="node external"/>
+<text x="860" y="540" class="card-title">外部系统／资源</text>
+<text x="860" y="569" class="body">设备协议端、lalmax 实现</text>
+<text x="860" y="595" class="body">数据库、录像文件系统</text>
+<rect x="16" y="503" width="756" height="154" rx="13" class="node shell"/>
+<path d="M203 585 H315" class="dep-edge" fill="none" marker-end="url(#dep-tip)"/>
+<path d="M564 585 H453" class="dep-edge" fill="none" marker-end="url(#dep-tip)"/>
+<text x="40" y="540" class="card-title">Go 源码依赖方向（与运行时调用不同）</text>
+<text x="75" y="591" class="strong">入口适配</text>
+<text x="339" y="591" class="strong">应用端口</text>
+<text x="589" y="591" class="strong">出站适配</text>
+<text x="40" y="628" class="body">应用层不 import 适配器、SDK 或数据库包；只有组装层同时认识两边。</text>
+</svg></div></section><section class="panel" id="flows"><div class="text"><h2>02 / 内部流程与媒体链路</h2><p>绑定写入、运行态同步、媒体流转是不同的流程；播放器和录像是媒体组的两个消费方。</p></div><div class="viewport"><svg viewBox="0 0 1120 719" role="img" aria-label="绑定写入与媒体数据两条运行链路" xmlns="http://www.w3.org/2000/svg">
+<title>绑定写入与媒体数据两条运行链路</title>
+<desc>绑定流程先校验版本、提交，再协调运行态；直播和录像共用媒体组，但录像启停不控制直播。</desc>
+<path d="M264 117 H295" class="edge" fill="none" marker-end="url(#tip)"/>
+<path d="M542 117 H573" class="edge" fill="none" marker-end="url(#tip)"/>
+<path d="M820 117 H851" class="edge" fill="none" marker-end="url(#tip)"/>
+<path d="M976 187 V217" class="edge" fill="none"/>
+<path d="M318 474 H432" class="media-edge" fill="none" marker-end="url(#media-tip)"/>
+<path d="M674 453 H731 V432 H788" class="media-edge" fill="none" marker-end="url(#media-tip)"/>
+<path d="M674 493 H731 V549 H788" class="media-edge" fill="none" marker-end="url(#media-tip)"/>
+<rect x="16" y="52" width="248" height="135" rx="13" class="node input"/>
+<text x="40" y="89" class="card-title">接收绑定变更</text>
+<text x="40" y="118" class="body">REST 或设备事件</text>
+<text x="40" y="144" class="body">统一调用绑定用例</text>
+<rect x="295" y="52" width="247" height="135" rx="13" class="node app"/>
+<text x="319" y="89" class="card-title">校验预期绑定</text>
+<text x="319" y="118" class="body">拒绝冲突或过期请求</text>
+<text x="319" y="144" class="body">不得覆盖更新的绑定</text>
+<rect x="573" y="52" width="247" height="135" rx="13" class="node adapter"/>
+<text x="597" y="89" class="card-title">提交持久化</text>
+<text x="597" y="118" class="body">数据库是绑定的事实来源</text>
+<text x="597" y="144" class="body">提交失败不改运行态</text>
+<rect x="851" y="52" width="253" height="135" rx="13" class="node adapter"/>
+<text x="875" y="89" class="card-title">按最新版本同步</text>
+<text x="875" y="118" class="body">重复执行结果一致</text>
+<text x="875" y="144" class="body">不回放过期请求</text>
+<rect x="16" y="217" width="1088" height="103" rx="13" class="node risk"/>
+<text x="40" y="254" class="card-title">设计提案 · 提交成功但运行态同步失败</text>
+<text x="40" y="283" class="body">显示“待同步”，按已提交的最新状态重试；不回滚已提交绑定，不让旧任务覆盖新绑定。恢复机制单独评审。</text>
+<text x="16" y="29" class="section">01  控制流程 · 绑定／解绑先收敛为同一个写入者</text>
+<text x="16" y="367" class="section">02  媒体数据流 · 走数据通道，不经过应用用例</text>
+<rect x="16" y="410" width="302" height="129" rx="13" class="node input"/>
+<text x="40" y="447" class="card-title">媒体来源</text>
+<text x="40" y="476" class="body">设备拉流／国标 RTP</text>
+<text x="40" y="502" class="body">主动推流 RTMP／RTSP／WHIP 等</text>
+<rect x="432" y="410" width="242" height="129" rx="13" class="node app"/>
+<text x="456" y="447" class="card-title">lalmax 媒体组</text>
+<text x="456" y="476" class="body">以 stream_id 为键</text>
+<text x="456" y="502" class="body">可内嵌或独立部署</text>
+<rect x="788" y="389" width="316" height="94" rx="13" class="node adapter"/>
+<text x="812" y="426" class="card-title">直播订阅 → 播放器</text>
+<text x="812" y="455" class="body">不依赖录像计划</text>
+<rect x="788" y="503" width="316" height="106" rx="13" class="node adapter"/>
+<text x="812" y="540" class="card-title">录像写入器 → 文件＋索引</text>
+<text x="812" y="569" class="body">录像计划控制是否写盘</text>
+<text x="16" y="579" class="strong">设备注册  ≠  媒体可播  ≠  正在写盘</text>
+<text x="16" y="610" class="body">普通外部推流需由设备主动发布；缺流不等于平台可以唤醒。</text>
+<rect x="16" y="641" width="1088" height="63" rx="13" class="node shell"/>
+<text x="40" y="681" class="body">旁路保留：部分 JPEG／MJPEG 直录；仅代理播放的 IPTV 不强制进入 lalmax 媒体组。</text>
+</svg></div></section><section class="panel" id="review"><div class="text"><h2>03 / 先审哪几个决定</h2><div class="grid">
+<article class="item"><h3>一个写入者</h3><p>同一种绑定变更只走一个应用用例。数据库是持久事实来源；运行态按版本同步，不另立一套真相。</p></article>
+<article class="item"><h3>资源各有主人</h3><p>SIP 管 dialog，lalmax 管媒体会话，录像执行器管 writer。用例组合它们，不接管底层状态机。</p></article>
+<article class="item"><h3>策略与执行分离</h3><p>计划决定是否写，执行器只落实；停写不切断直播。同一流的各消费者仍复用媒体组。</p></article>
+</div><h3 style="margin-top:20px">迁移边界</h3>
+<p>已落地的样板仅是国标实时点播；停止、回放、设备流绑定和录像仍不是图中的目标态。评审通过后先做绑定／解绑，再迁归档／恢复，再收敛录像计划与执行，最后整理启动和扩展。</p>
+<p>本设计不要求修改公开 API、数据库结构、部署方式或媒体协议。待同步的记录方式、故障恢复和兼容性若需变更，另开设计。</p></div></section></main></body></html>
