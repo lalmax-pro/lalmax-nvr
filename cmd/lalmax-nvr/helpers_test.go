@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/lalmax-pro/lalmax-nvr/internal/adapter/streamhook"
 	"github.com/lalmax-pro/lalmax-nvr/internal/config"
 	"github.com/lalmax-pro/lalmax-nvr/internal/gb28181"
 	"github.com/lalmax-pro/lalmax-nvr/internal/media"
@@ -135,7 +136,7 @@ func TestEventActiveWithoutManager(t *testing.T) {
 }
 
 func TestRestartGB28181DisabledAndEmptyID(t *testing.T) {
-	hook := newGBWHEPOnDemandHook(nil, nil)
+	hook := streamhook.NewGBOnDemand(nil, nil)
 	hook.SetEnabled(true)
 	app := &App{gbWHEPHook: hook, gb28181Svr: &gb28181.Server{}}
 

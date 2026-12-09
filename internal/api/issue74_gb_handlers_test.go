@@ -28,6 +28,8 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/gorilla/websocket"
+	"github.com/lalmax-pro/lalmax-nvr/internal/adapter/gbplaydeps"
+	"github.com/lalmax-pro/lalmax-nvr/internal/application/gbplay"
 	"github.com/lalmax-pro/lalmax-nvr/internal/camera"
 	"github.com/lalmax-pro/lalmax-nvr/internal/civilcode"
 	"github.com/lalmax-pro/lalmax-nvr/internal/config"
@@ -336,7 +338,33 @@ func gb74NewHandler(db *storage.DB, engine media.Engine, srv *gb28181.Server) *H
 	if srv != nil {
 		h.SetGB28181ServerInstance(srv)
 	}
+	gb74WireLivePlayback(h, db)
 	return h
+}
+
+// Integration tests wire the same ports as the app, with injectable fakes
+// for races at the persistence and camera-manager boundaries.
+type gb74LiveRepository struct {
+	storage.APIRepository
+	db *storage.DB
+}
+
+func (r gb74LiveRepository) CheckCameraStreamBinding(ctx context.Context, cameraID, streamID string) error {
+	return r.db.CheckCameraStreamBinding(ctx, cameraID, streamID)
+}
+
+func gb74WireLivePlayback(h *Handler, db *storage.DB) {
+	s := gbplay.Service{Media: gbplaydeps.Media{Engine: h.mediaEngine}}
+	if h.db != nil {
+		s.Bindings = gbplaydeps.Bindings(gb74LiveRepository{APIRepository: h.db, db: db})
+	}
+	if h.gb28181Server != nil {
+		s.SIP = gbplaydeps.Signaling{Server: h.gb28181Server}
+	}
+	if h.camMgr != nil {
+		s.Cameras = gbplaydeps.Cameras(h.camMgr)
+	}
+	h.SetGBLivePlayback(s)
 }
 
 // gb74NewServer starts an in-process GB28181 SIP server on an ephemeral port.
@@ -1096,6 +1124,7 @@ func TestIssue74GB28181ArchivedPlayRestoresRuntimeState(t *testing.T) {
 	}, nil, f.db, "")
 	h := gb74NewHandler(f.db, f.engine, f.srv)
 	h.camMgr = camMgr
+	gb74WireLivePlayback(h, f.db)
 
 	body := fmt.Sprintf(`{"device_id":%q,"channel_id":%q}`, deviceID, channelID)
 	gb74Status(t, gb74Call(h.handleGB28181Play, "POST", "/play", body, nil), http.StatusOK)
@@ -2433,6 +2462,7 @@ func TestIssue74GB28181ConfigFailurePreservesArchiveAndStopsOwnedEnsure(t *testi
 	}
 	h := gb74NewHandler(f.db, f.engine, f.srv)
 	h.camMgr = camera.NewCameraManager(&config.Config{Storage: config.StorageConfig{SegmentDuration: "1m"}}, nil, f.db, "")
+	gb74WireLivePlayback(h, f.db)
 	body := fmt.Sprintf(`{"device_id":%q,"channel_id":%q,"ensure":true}`, device, device)
 	gb74Status(t, gb74Call(h.handleGB28181Play, "POST", "/play", body, nil), http.StatusInternalServerError)
 	if cam, err := f.db.GetCamera(ctx, id); err != nil || cam == nil || !cam.Archived {
@@ -2498,6 +2528,7 @@ func TestGB28181PlayRejectsImplicitAliasChangedDuringInvite(t *testing.T) {
 			return nil
 		},
 	}
+	gb74WireLivePlayback(h, f.db)
 	body := fmt.Sprintf(`{"device_id":%q,"channel_id":%q}`, device, channel)
 	gb74Status(t, gb74Call(h.handleGB28181Play, http.MethodPost, "/play", body, nil), http.StatusConflict)
 
@@ -2549,9 +2580,11 @@ func TestIssue74GB28181EnsureDoesNotReuseProvisionalSession(t *testing.T) {
 	a, b := f.handler(), f.handler()
 	for _, h := range []*Handler{a, b} {
 		h.camMgr = camera.NewCameraManager(&config.Config{Storage: config.StorageConfig{SegmentDuration: "1m"}}, nil, f.db, "")
+		gb74WireLivePlayback(h, f.db)
 	}
 	gate := &gb74PlayWriteGate{CameraManagerRepository: f.db, entered: make(chan context.Context, 1), release: make(chan struct{}), err: errors.New("test provisioning failure")}
 	a.camMgr = camera.NewCameraManager(&config.Config{}, nil, gate, "")
+	gb74WireLivePlayback(a, f.db)
 	release := sync.OnceFunc(func() { close(gate.release) })
 	defer release()
 	body := fmt.Sprintf(`{"device_id":%q,"channel_id":%q,"ensure":true}`, device, device)
@@ -2637,6 +2670,7 @@ func TestIssue74GB28181StopDoesNotWaitForArchiveRestore(t *testing.T) {
 	}
 	h := f.handler()
 	h.camMgr = camera.NewCameraManager(&config.Config{Storage: config.StorageConfig{SegmentDuration: "1m"}}, nil, f.db, "")
+	gb74WireLivePlayback(h, f.db)
 	body := fmt.Sprintf(`{"device_id":%q,"channel_id":%q}`, device, device)
 
 	// Stop wins before the API's configuration phase. The guarded sync
@@ -2646,8 +2680,9 @@ func TestIssue74GB28181StopDoesNotWaitForArchiveRestore(t *testing.T) {
 		t.Fatal(err)
 	}
 	gb74Status(t, gb74Call(h.handleGB28181StopPlay, "POST", "/stop", body, nil), http.StatusOK)
-	if err := prepare(ctx, func(syncCtx context.Context) error {
-		return h.ensureGB28181Camera(syncCtx, device, device, id, false)
+	if err := prepare(ctx, func(context.Context) error {
+		t.Error("ended dialog admitted camera setup")
+		return nil
 	}); !errors.Is(err, gb28181.ErrPlaySessionEnded) {
 		t.Fatalf("expected the ended dialog to reject setup, got %v", err)
 	}
@@ -2659,6 +2694,7 @@ func TestIssue74GB28181StopDoesNotWaitForArchiveRestore(t *testing.T) {
 	release := sync.OnceFunc(func() { close(gate.release) })
 	defer release()
 	h.camMgr = camera.NewCameraManager(&config.Config{Storage: config.StorageConfig{SegmentDuration: "1m"}}, nil, gate, "")
+	gb74WireLivePlayback(h, f.db)
 	playDone := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
 		r := gb74Request("POST", "/play", body, nil).WithContext(ctx)
@@ -2705,6 +2741,7 @@ func TestIssue74GB28181StopDoesNotWaitForArchiveRestore(t *testing.T) {
 	releaseCommitted := sync.OnceFunc(func() { close(committed.release) })
 	defer releaseCommitted()
 	h.camMgr = camera.NewCameraManager(&config.Config{Storage: config.StorageConfig{SegmentDuration: "1m"}}, nil, committed, "")
+	gb74WireLivePlayback(h, f.db)
 	go func() { playDone <- gb74Call(h.handleGB28181Play, "POST", "/play", body, nil) }()
 	select {
 	case <-committed.entered:
@@ -2747,6 +2784,7 @@ func TestIssue74GB28181StopDuringFirstCameraCreation(t *testing.T) {
 			release := sync.OnceFunc(func() { close(gate.release) })
 			defer release()
 			h.camMgr = camera.NewCameraManager(&config.Config{}, nil, gate, "")
+			gb74WireLivePlayback(h, f.db)
 
 			playDone := make(chan *httptest.ResponseRecorder, 1)
 			go func() { playDone <- gb74Call(h.handleGB28181Play, "POST", "/play", body, nil) }()
@@ -2809,6 +2847,7 @@ func TestIssue74GB28181StopDuringFirstCameraCreation(t *testing.T) {
 				}
 				// A canceled first Play leaves the channel usable.
 				h.camMgr = camera.NewCameraManager(&config.Config{}, nil, f.db, "")
+				gb74WireLivePlayback(h, f.db)
 				gb74Status(t, gb74Call(h.handleGB28181Play, "POST", "/play", body, nil), http.StatusOK)
 			}
 		})

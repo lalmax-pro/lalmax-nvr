@@ -204,6 +204,7 @@ type Handler struct {
 	gb28181Svr        GB28181StreamStatus
 	gb28181Restarter  GB28181Restarter
 	gb28181Server     *gb28181.Server
+	gbLivePlayback    GBLivePlayback
 	jt808Server       jt808Signaling
 	snapshotMgr       *camera.SnapshotManager
 	relayMgr          *relay.Manager

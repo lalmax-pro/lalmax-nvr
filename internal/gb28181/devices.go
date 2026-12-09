@@ -65,6 +65,9 @@ func (d *Device) messagingSnapshot() messagingSnapshot {
 	return messagingSnapshot{online: d.IsOnline, address: d.Address, transport: d.Transport}
 }
 
+// Online reports registration state without racing with SIP login or logout.
+func (d *Device) Online() bool { return d.messagingSnapshot().online }
+
 func (d *Device) Conn() sip.Connection {
 	return d.conn
 }

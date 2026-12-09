@@ -26,6 +26,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 	_ "net/http/pprof"
 
+	"github.com/lalmax-pro/lalmax-nvr/internal/adapter/streamhook"
 	"github.com/lalmax-pro/lalmax-nvr/internal/ai"
 	"github.com/lalmax-pro/lalmax-nvr/internal/ai/webhook"
 	"github.com/lalmax-pro/lalmax-nvr/internal/api"
@@ -438,7 +439,7 @@ type App struct {
 	whipIngest  *media.IngestHandler
 	gb28181Svr  *gb28181.Server
 	gb28181Mu   sync.RWMutex
-	gbWHEPHook  *gbWHEPOnDemandHook
+	gbWHEPHook  *streamhook.GBOnDemand
 	jt808Svr    *jt808.Server
 	voipSvr     *voip.Server
 	voipMu      sync.Mutex
@@ -790,7 +791,7 @@ func NewApp(cfg *config.Config, configPath string) (*App, error) {
 	// toggle this capability. HTTP requests are authorized by lalmax before
 	// producing the hook; the hook itself only admits known online channels.
 	if emb, ok := engine.(*media.EmbeddedLalmax); ok {
-		hook := newGBWHEPOnDemandHook(a.gbWHEPEligible, a.startGBWHEP)
+		hook := streamhook.NewGBOnDemand(a.resolveGBOnDemand, a.startGBOnDemand)
 		hook.SetEnabled(cfg.GB28181.WHEPOnDemandEnabled)
 		_, hookErr := emb.RegisterHookPlugin(hook, lalmaxserver.HookPluginOptions{
 			Filter: lalmaxserver.NewHookEventFilter("", "", "", []string{lalmaxserver.HookEventStreamNotFound}),
@@ -1083,6 +1084,7 @@ func (a *App) buildRouter() http.Handler {
 	if a.jt808Svr != nil {
 		handler.SetJT808Server(a.jt808Svr)
 	}
+	handler.SetGBLivePlayback(gbLiveHTTP{app: a})
 	handler.SetGB28181Restarter(a)
 	handler.SetVoIPRestarter(a)
 	handler.SetWSManager(a.media.WS())

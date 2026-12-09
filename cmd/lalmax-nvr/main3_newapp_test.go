@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/lalmax-pro/lalmax-nvr/internal/adapter/streamhook"
 	"github.com/lalmax-pro/lalmax-nvr/internal/config"
 	"github.com/lalmax-pro/lalmax-nvr/internal/storage"
 	"github.com/stretchr/testify/require"
@@ -120,7 +121,7 @@ func TestMain3RestartGB28181ReenablesHook(t *testing.T) {
 	require.NoError(t, err)
 	defer func() { require.NoError(t, app.Stop()) }()
 
-	hook := newGBWHEPOnDemandHook(nil, nil)
+	hook := streamhook.NewGBOnDemand(nil, nil)
 	hook.SetEnabled(false)
 	app.gbWHEPHook = hook
 
