@@ -163,6 +163,7 @@ type Handler struct {
 	homeAssistantMu       sync.Mutex
 	homeAssistantWHEPKey  []byte
 	voipSettingsMu        sync.Mutex
+	gbSettingsMu          sync.Mutex
 	xiaomiMu              sync.Mutex
 	xiaomiAuthMu          sync.Mutex
 	xiaomiChallenges      map[string]xiaomiChallenge
@@ -1070,6 +1071,25 @@ type BanManager interface {
 	Ban(ctx context.Context, streamID, reason string, expiresAt *time.Time) error
 	Unban(ctx context.Context, streamID string) error
 	ListBans(ctx context.Context) ([]storage.StreamBan, error)
+}
+
+// Runtime lookups use a synchronized provider when GB can be hot-reloaded.
+// Tests and standalone handlers may install a fixed instance instead.
+func (h *Handler) gbServerSnapshot() *gb28181.Server {
+	if provider, ok := h.gb28181Restarter.(GB28181ServerProvider); ok {
+		return provider.CurrentGB28181Server()
+	}
+	return h.gb28181Server
+}
+
+func (h *Handler) gbStatusSnapshot() GB28181StreamStatus {
+	if provider, ok := h.gb28181Restarter.(GB28181ServerProvider); ok {
+		if server := provider.CurrentGB28181Server(); server != nil {
+			return server
+		}
+		return nil
+	}
+	return h.gb28181Svr
 }
 
 func (h *Handler) SetGB28181Server(svr GB28181StreamStatus) {

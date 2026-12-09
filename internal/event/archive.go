@@ -35,30 +35,36 @@ func (a *Archiver) Start(ctx context.Context) {
 	if a == nil {
 		return
 	}
-	topics := []string{TopicRecorderReconnected, TopicAIDetection, TopicMQTTTrigger}
-	ch := make(chan Event, 128)
-	subscribed := make([]string, 0, len(topics))
-	for _, topic := range topics {
-		if err := a.bus.Subscribe(topic, ch, 128); err != nil {
+	// An AI burst must not evict recorder or MQTT history in the same queue.
+	// Each queue is intentionally bounded; this remains best-effort until
+	// producers gain an explicit durable event/outbox contract.
+	subscribe := func(topic string) chan Event {
+		ch := make(chan Event, 128)
+		if err := a.bus.Subscribe(topic, ch, cap(ch)); err != nil {
 			slog.Warn("event archiver subscribe failed", "topic", topic, "error", err)
-			continue
+			return nil
 		}
-		subscribed = append(subscribed, topic)
+		return ch
 	}
-	defer func() {
-		for _, topic := range subscribed {
-			a.bus.Unsubscribe(topic, ch)
-		}
-	}()
-	if len(subscribed) == 0 {
+	recorder := subscribe(TopicRecorderReconnected)
+	ai := subscribe(TopicAIDetection)
+	mqtt := subscribe(TopicMQTTTrigger)
+	if recorder == nil && ai == nil && mqtt == nil {
 		return
 	}
+	defer a.bus.Unsubscribe(TopicRecorderReconnected, recorder)
+	defer a.bus.Unsubscribe(TopicAIDetection, ai)
+	defer a.bus.Unsubscribe(TopicMQTTTrigger, mqtt)
 
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case evt := <-ch:
+		case evt := <-recorder:
+			a.handle(ctx, evt)
+		case evt := <-ai:
+			a.handle(ctx, evt)
+		case evt := <-mqtt:
 			a.handle(ctx, evt)
 		}
 	}

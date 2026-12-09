@@ -4,8 +4,6 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
-	"os"
-	"path/filepath"
 	"runtime"
 	"sync"
 	"sync/atomic"
@@ -385,61 +383,30 @@ func (r *MJPEGRecorder) closeCurrentSegment() {
 	if r.curTempPath == "" {
 		return
 	}
-	if err := r.store.CloseSegment(r.curTempPath, r.curFinalPath); err != nil {
-		mjpegLogger.Error("failed to close segment", "camera_id", r.cfg.CameraID, "error", err)
-	}
+	defer func() {
+		r.curTempPath, r.curFinalPath = "", ""
+		r.frameCount = 0
 
-	// Insert recording entry into database
-	var totalSize int64
-	var recordingID string
-	if r.cfg.DB != nil && r.curFinalPath != "" && r.frameCount > 0 {
-		now := time.Now()
-		duration := now.Sub(r.segStart).Seconds()
-		rec := &model.Recording{
-			ID:         fmt.Sprintf("%d", now.UnixNano()),
-			CameraID:   r.cfg.CameraID,
-			FilePath:   r.curFinalPath,
-			Format:     model.FormatMJPEG,
-			StartedAt:  r.segStart,
-			EndedAt:    now,
-			Duration:   duration,
-			FrameCount: r.frameCount,
-		}
-		// Populate reconnection metadata if this is the first segment after recovery.
-		if r.hasPendingReconnect {
-			rec.ReconnectedAt = r.reconnectTime
-			rec.GapReason = r.gapReason
-		}
-		recordingID = rec.ID
-		// Get file size from disk
-		// For MJPEG, the finalPath is a directory; calculate total size
-		filepath.Walk(r.curFinalPath, func(path string, info os.FileInfo, err error) error {
-			if err == nil && !info.IsDir() {
-				totalSize += info.Size()
-			}
-			return nil
-		})
-		rec.FileSize = totalSize
-		if err := r.cfg.DB.InsertRecordingWithRetry(context.Background(), rec, 3, 500*time.Millisecond); err != nil {
-			mjpegLogger.Error("failed to insert recording", "camera_id", r.cfg.CameraID, "error", err)
-		}
-	}
+	}()
 
-	// Publish SegmentCompleted event.
-	if r.cfg.EventBus != nil && recordingID != "" {
-		r.cfg.EventBus.Publish(context.Background(), event.TopicSegmentCompleted, event.SegmentCompleted{
-			CameraID:    r.cfg.CameraID,
-			FilePath:    r.curFinalPath,
-			Format:      string(model.FormatMJPEG),
-			StartedAt:   r.segStart.Format(time.RFC3339Nano),
-			EndedAt:     time.Now().Format(time.RFC3339Nano),
-			FileSize:    totalSize,
-			RecordingID: recordingID,
-		})
+	if r.frameCount == 0 {
+		if err := r.store.CloseSegment(r.curTempPath, r.curFinalPath); err != nil {
+			mjpegLogger.Error("failed to close empty segment", "error", err)
+		}
+		return
+	}
+	rec := segmentMetadata(r.cfg.CameraID, "", r.curFinalPath, model.FormatMJPEG, r.segStart, r.frameCount)
+	if r.hasPendingReconnect {
+		rec.ReconnectedAt = r.reconnectTime
+		rec.GapReason = r.gapReason
+	}
+	if err := commitSegment(context.Background(), r.store, r.cfg.DB, r.cfg.EventBus, r.curTempPath, rec); err != nil {
+		mjpegLogger.ErrorContext(context.Background(), "failed to commit recording segment", "camera_id", r.cfg.CameraID, "error", err)
+		return
 	}
 
 	// Publish RecorderReconnected event if this was the first segment after recovery.
-	if r.hasPendingReconnect && r.cfg.EventBus != nil && recordingID != "" {
+	if r.hasPendingReconnect && r.cfg.EventBus != nil && r.cfg.DB != nil {
 		downtime := r.reconnectTime.Sub(r.disconnectedAt)
 		r.cfg.EventBus.Publish(context.Background(), event.TopicRecorderReconnected, event.RecorderReconnected{
 			CameraID:       r.cfg.CameraID,
@@ -448,7 +415,7 @@ func (r *MJPEGRecorder) closeCurrentSegment() {
 			Downtime:       downtime.String(),
 			RetryCount:     r.retryCount,
 			GapReason:      r.gapReason,
-			RecordingID:    recordingID,
+			RecordingID:    rec.ID,
 		})
 		// Clear pending state — only the first segment carries reconnection metadata.
 		r.hasPendingReconnect = false
@@ -463,7 +430,4 @@ func (r *MJPEGRecorder) closeCurrentSegment() {
 		r.recordSegmentCreated()
 	}
 
-	r.curTempPath = ""
-	r.curFinalPath = ""
-	r.frameCount = 0
 }

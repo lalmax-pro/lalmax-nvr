@@ -2,7 +2,6 @@ package recorder
 
 import (
 	"context"
-	"fmt"
 	"log/slog"
 	"os"
 	"sync"
@@ -10,8 +9,8 @@ import (
 	"time"
 
 	"github.com/lalmax-pro/lalmax-nvr/internal/event"
-	"github.com/lalmax-pro/lalmax-nvr/internal/model"
 	"github.com/lalmax-pro/lalmax-nvr/internal/metrics"
+	"github.com/lalmax-pro/lalmax-nvr/internal/model"
 	"github.com/lalmax-pro/lalmax-nvr/internal/muxer"
 	"github.com/lalmax-pro/lalmax-nvr/internal/observability"
 	"github.com/q191201771/lal/pkg/base"
@@ -43,15 +42,15 @@ type recSession struct {
 	livePPS   []byte
 	liveVPS   []byte
 
-	queue   chan base.RtmpMsg
-	stop    chan struct{}
-	done    chan struct{}
-	once    sync.Once
-	writing atomic.Bool
-	queueDrops atomic.Uint64
-	mediaGap atomic.Bool
+	queue         chan base.RtmpMsg
+	stop          chan struct{}
+	done          chan struct{}
+	once          sync.Once
+	writing       atomic.Bool
+	queueDrops    atomic.Uint64
+	mediaGap      atomic.Bool
 	awaitKeyframe bool
-	rotate  atomic.Bool
+	rotate        atomic.Bool
 
 	flushed  bool
 	videoSeq base.RtmpMsg
@@ -401,43 +400,12 @@ func (s *recSession) closeSegment() {
 		os.Remove(tempPath)
 		return
 	}
-	if err := s.store.CloseSegment(tempPath, finalPath); err != nil {
+	rec := segmentMetadata(s.cameraID, s.cameraID, finalPath, model.Format(codec), start, frames)
+	if err := commitSegment(baseCtx, s.store, s.db, s.bus, tempPath, rec); err != nil {
 		finalizeErr = err
-		slog.Default().ErrorContext(baseCtx, "group recorder failed to publish segment", "camera_id", s.cameraID, "error", err)
-		return
+		slog.Default().ErrorContext(baseCtx, "group recorder failed to commit segment", "camera_id", s.cameraID, "error", err)
 	}
-	now := time.Now()
-	rec := &model.Recording{
-		ID:         fmt.Sprintf("%d", now.UnixNano()),
-		CameraID:   s.cameraID,
-		StreamID:   s.cameraID,
-		FilePath:   finalPath,
-		Format:     model.Format(codec),
-		StartedAt:  start,
-		EndedAt:    now,
-		Duration:   now.Sub(start).Seconds(),
-		FrameCount: frames,
-	}
-	if info, err := os.Stat(finalPath); err == nil {
-		rec.FileSize = info.Size()
-	}
-	if s.db != nil {
-		if err := s.db.InsertRecordingWithRetry(baseCtx, rec, 3, 500*time.Millisecond); err != nil {
-			finalizeErr = err
-			slog.Default().ErrorContext(baseCtx, "group recorder failed to insert recording", "camera_id", s.cameraID, "error", err)
-		}
-	}
-	if s.bus != nil {
-		s.bus.Publish(baseCtx, event.TopicSegmentCompleted, event.SegmentCompleted{
-			CameraID:    s.cameraID,
-			FilePath:    finalPath,
-			Format:      codec,
-			StartedAt:   start.Format(time.RFC3339Nano),
-			EndedAt:     now.Format(time.RFC3339Nano),
-			FileSize:    rec.FileSize,
-			RecordingID: rec.ID,
-		})
-	}
+
 }
 
 func (s *recSession) resetSegment() {

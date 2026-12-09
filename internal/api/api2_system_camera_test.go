@@ -781,14 +781,14 @@ func TestApi2SysGB28181SettingsUpdate(t *testing.T) {
 	if len(failing.calls) != 1 {
 		t.Fatalf("expected one restart call, got %d", len(failing.calls))
 	}
-	if cfg.GB28181.Port != 5070 || cfg.GB28181.StandardVersion != "2022" {
-		t.Fatalf("GB28181 config not updated before restart: %+v", cfg.GB28181)
+	if cfg.GB28181.Port != 5060 || cfg.GB28181.StandardVersion != "" || *cfg.GB28181.Enabled {
+		t.Fatalf("failed restart must leave configuration unchanged: %+v", cfg.GB28181)
 	}
 
 	// Successful restart (with the server provider branch) returns 200.
 	h2, cfg2, _, _ := api2sysNewHandler(t)
 	enabled2 := false
-	cfg2.GB28181 = config.GB28181Config{Enabled: &enabled2, Port: 5060}
+	cfg2.GB28181 = config.GB28181Config{Enabled: &enabled2, Port: 5060, WHEPOnDemandEnabled: true}
 	restarter := &api2sysGBRestarter{}
 	h2.gb28181Restarter = &api2sysGBProvider{api2sysGBRestarter: restarter}
 	rr = doRequest(t, h2.Routes(), "PUT", "/api/settings/gb28181", strings.NewReader(body), "", "")
@@ -797,8 +797,23 @@ func TestApi2SysGB28181SettingsUpdate(t *testing.T) {
 	if resp["status"] != "updated" {
 		t.Fatalf("unexpected response: %v", resp)
 	}
-	if len(restarter.calls) != 1 || !*restarter.calls[0].Enabled {
-		t.Fatalf("unexpected restarter calls: %+v", restarter.calls)
+	if len(restarter.calls) != 1 || !*restarter.calls[0].Enabled || !restarter.calls[0].WHEPOnDemandEnabled {
+		t.Fatalf("restart must preserve untouched fields: %+v", restarter.calls)
+	}
+}
+
+func TestGB28181SettingsRollbackAfterSaveFailure(t *testing.T) {
+	h, cfg, _, _ := api2sysNewHandler(t)
+	h.configPath = t.TempDir() // an existing directory cannot be replaced by a config file
+	enabled := true
+	cfg.GB28181 = config.GB28181Config{Enabled: &enabled, Port: 5060, WHEPOnDemandEnabled: true}
+	restart := &api2sysGBRestarter{}
+	h.SetGB28181Restarter(restart)
+	rr := doRequest(t, h.Routes(), "PUT", "/api/settings/gb28181", strings.NewReader(`{"port":5070}`), "", "")
+	api2sysStatus(t, rr, http.StatusInternalServerError)
+	if len(restart.calls) != 2 || restart.calls[0].Port != 5070 || restart.calls[1].Port != 5060 ||
+		!restart.calls[1].WHEPOnDemandEnabled || cfg.GB28181.Port != 5060 {
+		t.Fatalf("expected candidate then original snapshot, got calls=%+v config=%+v", restart.calls, cfg.GB28181)
 	}
 }
 

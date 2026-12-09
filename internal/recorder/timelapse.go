@@ -240,21 +240,26 @@ func (r *TimelapseRecorder) mergeSegment(tempPath, finalPath string, segStart ti
 		}
 	}()
 
-	// Close segment (atomic rename)
-	if err := r.store.CloseSegment(tempPath, finalPath); err != nil {
+	// The input is not a finished MJPEG recording. A named staging directory
+	// preserves the source on encoder/index failures without legacy recovery
+	// accidentally treating the frames as a second recording.
+	sourceDir := finalPath + ".timelapse-frames"
+	if err := r.store.CloseSegment(tempPath, sourceDir); err != nil {
 		mergeErr = err
 		timelapseLogger.ErrorContext(ctx, "failed to close timelapse segment", "camera_id", cameraID, "error", err)
 		return
 	}
 
 	outputPath := finalPath + "_timelapse.mp4"
+	// Keep a partially encoded MP4 invisible to playback and reconciliation.
+	outputTemp := outputPath + ".tmp"
 	ffmpeg := "ffmpeg"
 
 	// Build FFmpeg args
 	args := []string{
 		"-framerate", strconv.Itoa(r.outputFPS),
 		"-pattern_type", "glob",
-		"-i", filepath.Join(finalPath, "*.jpg"),
+		"-i", filepath.Join(sourceDir, "*.jpg"),
 	}
 
 	switch r.videoCodec {
@@ -263,7 +268,7 @@ func (r *TimelapseRecorder) mergeSegment(tempPath, finalPath string, segStart ti
 	default:
 		args = append(args, "-c:v", "libx264", "-preset", "faster", "-crf", "23")
 	}
-	args = append(args, "-pix_fmt", "yuv420p", "-y", outputPath)
+	args = append(args, "-pix_fmt", "yuv420p", "-f", "mp4", "-y", outputTemp)
 
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
@@ -277,7 +282,8 @@ func (r *TimelapseRecorder) mergeSegment(tempPath, finalPath string, segStart ti
 		"codec", r.videoCodec,
 	)
 
-	if err := r.runFF(ctx, ffmpeg, args, outputPath); err != nil {
+	if err := r.runFF(ctx, ffmpeg, args, outputTemp); err != nil {
+		_ = os.Remove(outputTemp)
 		mergeErr = err
 		timelapseLogger.WarnContext(ctx, "timelapse FFmpeg merge failed",
 			"camera_id", cameraID,
@@ -287,58 +293,27 @@ func (r *TimelapseRecorder) mergeSegment(tempPath, finalPath string, segStart ti
 		return
 	}
 
-	// Verify output exists
-	if _, err := os.Stat(outputPath); err != nil {
+	rec := segmentMetadata(cameraID, "", outputPath, "timelapse", segStart, frameCount)
+	rec.ID = "tl_" + rec.ID
+	if err := commitSegment(ctx, r.store, r.cfg.DB, nil, outputTemp, rec); err != nil {
 		mergeErr = err
-		timelapseLogger.WarnContext(ctx, "timelapse output missing after merge",
-			"camera_id", cameraID,
-			"output", outputPath,
-		)
+		timelapseLogger.ErrorContext(ctx, "failed to commit timelapse recording", "camera_id", cameraID, "error", err)
 		return
 	}
-
-	// Register in DB with format="timelapse"
-	var fileSize int64
-	if info, err := os.Stat(outputPath); err == nil {
-		fileSize = info.Size()
-	}
-
-	now := time.Now()
-	recording := &model.Recording{
-		ID:         fmt.Sprintf("tl_%d", now.UnixNano()),
-		CameraID:   cameraID,
-		FilePath:   outputPath,
-		Format:     "timelapse",
-		StartedAt:  segStart,
-		EndedAt:    now,
-		Duration:   now.Sub(segStart).Seconds(),
-		FileSize:   fileSize,
-		FrameCount: frameCount,
-		Merged:     false,
-	}
-
-	if r.cfg.DB != nil {
-		if err := r.cfg.DB.InsertRecordingWithRetry(ctx, recording, 3, 500*time.Millisecond); err != nil {
-			mergeErr = err
-			timelapseLogger.ErrorContext(ctx, "failed to insert timelapse recording", "camera_id", cameraID, "error", err)
-			return
-		}
-	}
-
 	r.recordSegmentCreated()
 
 	timelapseLogger.InfoContext(ctx, "timelapse merge completed",
 		"camera_id", cameraID,
 		"output", outputPath,
-		"size", fileSize,
+		"size", rec.FileSize,
 		"frames", frameCount,
 	)
 
 	// Clean up original JPEG directory
-	if err := os.RemoveAll(finalPath); err != nil {
+	if err := os.RemoveAll(sourceDir); err != nil {
 		timelapseLogger.Warn("failed to cleanup timelapse JPEG dir",
 			"camera_id", cameraID,
-			"path", finalPath,
+			"path", sourceDir,
 			"error", err,
 		)
 	}

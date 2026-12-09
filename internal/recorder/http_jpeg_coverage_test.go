@@ -613,8 +613,11 @@ func TestCovHTTPJPEG_CloseCurrentSegmentEdgeCases(t *testing.T) {
 		store := newHJStore(t)
 		db := &hjDB{err: errors.New("db down")}
 		r := NewHTTPJPEGRecorder(HTTPJPEGConfig{CameraID: "cam-db-err", DB: db}, store, metrics.NewMetrics())
-		r.curTempPath = "/tmp/tmp-path"
-		r.curFinalPath = filepath.Join(t.TempDir(), "final")
+		var err error
+		r.curTempPath, r.curFinalPath, err = store.CreateSegment(r.cfg.CameraID, "mjpeg")
+		require.NoError(t, err)
+		_, err = store.WriteFrame(r.curTempPath, []byte("frame"))
+		require.NoError(t, err)
 		r.frameCount = 2
 		r.segStart = time.Now().Add(-time.Second)
 		r.closeCurrentSegment()

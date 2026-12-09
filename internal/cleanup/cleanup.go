@@ -38,6 +38,7 @@ type CleanupManager struct {
 	healthEnabled   bool
 	healthRetention time.Duration
 	ffprobePath     string // empty = skip repair
+	recoverRecordings func(context.Context) error
 	orphanMu sync.Mutex
 	orphanLastCameraID string // round-robin scan cursor for large fleets
 }
@@ -64,6 +65,11 @@ func NewCleanupManager(db storage.CleanupRepository, store *storage.Manager, cfg
 		interval:      interval,
 		metrics:       m,
 	}, nil
+}
+
+// SetRecordingRecovery installs the pending index recovery pass before cleanup starts.
+func (cm *CleanupManager) SetRecordingRecovery(recover func(context.Context) error) {
+	cm.recoverRecordings = recover
 }
 
 // SetHealthConfig enables or disables health event retention cleanup.
@@ -102,6 +108,11 @@ func (cm *CleanupManager) Run(ctx context.Context) {
 // errors. Successful phases still run when another phase fails.
 func (cm *CleanupManager) RunOnce(ctx context.Context) error {
 	var problems []error
+	if cm.recoverRecordings != nil {
+		if err := cm.recoverRecordings(ctx); err != nil {
+			problems = append(problems, fmt.Errorf("recover pending recordings: %w", err))
+		}
+	}
 	if err := cm.timeBasedCleanup(ctx); err != nil {
 		logger.Error("time-based cleanup error", "error", err)
 		problems = append(problems, fmt.Errorf("time-based cleanup: %w", err))
@@ -360,17 +371,19 @@ func (cm *CleanupManager) orphanFileCleanup(ctx context.Context) {
 	}
 	cm.orphanLastCameraID = ids[len(ids)-1]
 	cm.orphanMu.Unlock()
-	var totalDeleted int
+	var totalRetained int
 	for _, cameraID := range ids {
 		if ctx.Err() != nil { return }
-		totalDeleted += cm.cleanOrphansForCamera(ctx, cameraID)
+		totalRetained += cm.cleanOrphansForCamera(ctx, cameraID)
 	}
-	if totalDeleted > 0 {
-		logger.Info("orphan files cleaned up", "deleted", totalDeleted)
+	if totalRetained > 0 {
+		logger.Warn("unindexed recordings retained for recovery", "count", totalRetained)
 	}
 }
 
-// cleanOrphansForCamera scans a single camera directory for orphans.
+// cleanOrphansForCamera reports existing final files missing from the index.
+// Absence from SQL is not proof of safe deletion and age is not proof a writer
+// has finished. Ordinary retention still removes indexed recordings.
 func (cm *CleanupManager) cleanOrphansForCamera(ctx context.Context, cameraID string) int {
 	dbBasenames, err := cm.db.ListRecordingPathsByCamera(ctx, cameraID)
 	if err != nil {
@@ -381,48 +394,23 @@ func (cm *CleanupManager) cleanOrphansForCamera(ctx context.Context, cameraID st
 	if err != nil {
 		return 0 // directory may not exist
 	}
-	var deleted int
+	var retained int
 	for _, entry := range entries {
+		if ctx.Err() != nil { break }
 		name := entry.Name()
+		if dbBasenames[name] || !strings.HasPrefix(name, cm.store.CameraRecordingPrefix(cameraID)) {
+			continue
+		}
 		info, err := entry.Info()
-		if err != nil {
+		if err != nil || time.Since(info.ModTime()) < time.Hour {
 			continue
 		}
-		// Skip items younger than 1 hour
-		if time.Since(info.ModTime()) < time.Hour {
-			continue
-		}
-		// Skip known recordings
-		if dbBasenames[name] {
-			continue
-		}
-		fullPath := filepath.Join(cm.store.CameraDirPath(cameraID), name)
-		if info.IsDir() {
-			// MJPEG directories or .tmp directories
-			if strings.HasPrefix(name, cm.store.CameraRecordingPrefix(cameraID)) || strings.HasSuffix(name, ".tmp") {
-				if err := os.RemoveAll(fullPath); err != nil {
-					logger.Warn("orphan cleanup: failed to remove dir", "path", fullPath, "error", err)
-					continue
-				}
-				logger.Info("deleted orphan directory", "camera_id", cameraID, "dir", name)
-				if cm.metrics != nil {
-					cm.metrics.CleanupDeleted.WithLabelValues("orphan").Add(1)
-				}
-				deleted++
-			}
-		} else if strings.HasSuffix(name, ".mp4") && strings.HasPrefix(name, cm.store.CameraRecordingPrefix(cameraID)) {
-			if err := os.Remove(fullPath); err != nil {
-				logger.Warn("orphan cleanup: failed to delete file", "path", fullPath, "error", err)
-				continue
-			}
-			logger.Info("deleted orphan file", "camera_id", cameraID, "file", name)
-			if cm.metrics != nil {
-				cm.metrics.CleanupDeleted.WithLabelValues("orphan").Add(1)
-			}
-			deleted++
+		ext := filepath.Ext(name)
+		if (info.IsDir() && ext == "") || (info.Mode().IsRegular() && (ext == ".mp4" || ext == ".jpg" || ext == ".jpeg")) {
+			retained++
 		}
 	}
-	return deleted
+	return retained
 }
 
 // staleRecordCleanup scans DB for MJPEG recordings with merge_status='pending'

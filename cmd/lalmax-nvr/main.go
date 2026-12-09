@@ -6,9 +6,9 @@ import (
 	"crypto/rand"
 	"crypto/subtle"
 	"encoding/hex"
+	"errors"
 	"flag"
 	"fmt"
-	"io/fs"
 	"log/slog"
 	"net"
 	"net/http"
@@ -21,13 +21,9 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/go-chi/chi/v5"
-	"github.com/go-chi/chi/v5/middleware"
-	"github.com/prometheus/client_golang/prometheus/promhttp"
 	_ "net/http/pprof"
+	"github.com/prometheus/client_golang/prometheus"
 
-	"github.com/lalmax-pro/lalmax-nvr/internal/ai"
-	"github.com/lalmax-pro/lalmax-nvr/internal/ai/webhook"
 	"github.com/lalmax-pro/lalmax-nvr/internal/api"
 	coreauth "github.com/lalmax-pro/lalmax-nvr/internal/auth"
 	"github.com/lalmax-pro/lalmax-nvr/internal/autodiscover"
@@ -36,7 +32,6 @@ import (
 	"github.com/lalmax-pro/lalmax-nvr/internal/cleanup"
 	"github.com/lalmax-pro/lalmax-nvr/internal/config"
 	"github.com/lalmax-pro/lalmax-nvr/internal/dlna"
-	"github.com/lalmax-pro/lalmax-nvr/internal/docsportal"
 	"github.com/lalmax-pro/lalmax-nvr/internal/emby"
 	"github.com/lalmax-pro/lalmax-nvr/internal/event"
 	"github.com/lalmax-pro/lalmax-nvr/internal/ftp"
@@ -57,10 +52,7 @@ import (
 	"github.com/lalmax-pro/lalmax-nvr/internal/storage"
 	"github.com/lalmax-pro/lalmax-nvr/internal/streamhistory"
 	"github.com/lalmax-pro/lalmax-nvr/internal/transcode"
-	ui "github.com/lalmax-pro/lalmax-nvr/internal/ui"
-	"github.com/lalmax-pro/lalmax-nvr/internal/upload"
 	"github.com/lalmax-pro/lalmax-nvr/internal/voip"
-	"github.com/lalmax-pro/lalmax-nvr/internal/webdav"
 	_ "github.com/lalmax-pro/lalmax-nvr/internal/xiaomi"
 	lalmaxserver "github.com/q191201771/lalmax/server"
 )
@@ -438,6 +430,7 @@ type App struct {
 	whipIngest  *media.IngestHandler
 	gb28181Svr  *gb28181.Server
 	gb28181Mu   sync.RWMutex
+	gbApplied   config.GB28181Config
 	gbWHEPHook  *gbWHEPOnDemandHook
 	jt808Svr    *jt808.Server
 	voipSvr     *voip.Server
@@ -464,19 +457,33 @@ type App struct {
 
 	// Lifecycle
 	cancel context.CancelFunc
+	lifecycleMu sync.Mutex
+	stopping bool
+	stopOnce sync.Once
+	stopErr error
+	previousLogger, installedLogger *slog.Logger
+	restartRequest chan struct{}
 }
 
 // NewApp constructs the application with all dependencies initialized in
-// correct order. It opens the database, runs migrations, creates storage
-// and all managers but does NOT start any goroutines — call Start() for that.
-func NewApp(cfg *config.Config, configPath string) (*App, error) {
+// dependency order. Some protocol constructors activate resources eagerly;
+// construction owns those resources until the complete App is returned.
+func NewApp(cfg *config.Config, configPath string) (_ *App, errResult error) {
 	if err := cfg.Media.ValidateRTSPAuth(); err != nil {
 		return nil, fmt.Errorf("invalid media config: %w", err)
 	}
 	a := &App{
 		cfg:        cfg,
 		configPath: configPath,
+		restartRequest: make(chan struct{}, 1),
 	}
+	defer func() {
+		if errResult != nil {
+			if err := a.Stop(); err != nil {
+				errResult = errors.Join(errResult, fmt.Errorf("rollback application initialization: %w", err))
+			}
+		}
+	}()
 
 	// Step 0: Ensure storage root directory exists
 	if err := os.MkdirAll(cfg.Storage.RootDir, 0755); err != nil {
@@ -501,11 +508,11 @@ func NewApp(cfg *config.Config, configPath string) (*App, error) {
 
 	ctx := context.Background()
 	if err := db.Init(ctx); err != nil {
-		db.Close()
+
 		return nil, fmt.Errorf("db init: %w", err)
 	}
 	if err := camera.SyncCamerasFromStorage(ctx, cfg, db, configPath); err != nil {
-		db.Close()
+
 		return nil, fmt.Errorf("sync cameras from storage: %w", err)
 	}
 	a.eventBus = event.NewEventBus(128)
@@ -513,6 +520,10 @@ func NewApp(cfg *config.Config, configPath string) (*App, error) {
 
 	// Step 2: Metrics
 	a.metrics = metrics.NewMetrics()
+	a.metrics.Registry.MustRegister(prometheus.NewCounterFunc(prometheus.CounterOpts{
+		Name: "lalmax_nvr_event_deliveries_dropped_total",
+		Help: "Number of best-effort event deliveries discarded under subscriber backpressure.",
+	}, func() float64 { return float64(a.eventBus.Dropped()) }))
 
 	// Step 2.5: Remote log handler (if enabled)
 	if cfg.RemoteLog.Enabled {
@@ -530,24 +541,31 @@ func NewApp(cfg *config.Config, configPath string) (*App, error) {
 		rh := remotelog.New(cfg.RemoteLog.Endpoint, cfg.RemoteLog.Format, logLevel, a.metrics)
 		a.remoteLogHandler = rh
 		// Wrap slog.Default() with multi-handler to fan out to both stdout and remote
-		if current := slog.Default(); current.Handler() != nil {
-			slog.SetDefault(slog.New(remotelog.MultiHandler(current.Handler(), rh)))
+		a.previousLogger = slog.Default()
+		if a.previousLogger.Handler() != nil {
+			a.installedLogger = slog.New(remotelog.MultiHandler(a.previousLogger.Handler(), rh))
 		} else {
-			slog.SetDefault(slog.New(rh))
+			a.installedLogger = slog.New(rh)
 		}
+		slog.SetDefault(a.installedLogger)
 	}
 
 	// Step 3: Storage manager
 	store, err := storage.NewManager(cfg.Storage.RootDir, a.metrics)
 	if err != nil {
-		db.Close()
+
 		return nil, fmt.Errorf("storage: %w", err)
 	}
 	a.store = store
 
-	// Cleanup temp files from previous crash
-	if err := store.CleanupTempFiles(); err != nil {
-		slog.Warn("temp cleanup", "error", err)
+	// Recover a closed recording before crash cleanup can remove its temp file.
+	if count, err := store.RecoverPendingRecordings(ctx, db); err != nil {
+		slog.Warn("pending recordings not fully recovered; retaining temp files", "error", err)
+	} else {
+		if count > 0 { slog.Info("recovered pending recording indexes", "count", count) }
+		if err := store.CleanupTempFiles(); err != nil {
+			slog.Warn("temp cleanup", "error", err)
+		}
 	}
 	if err := db.CleanupIncomplete(ctx); err != nil {
 		slog.Warn("incomplete cleanup", "error", err)
@@ -652,7 +670,7 @@ func NewApp(cfg *config.Config, configPath string) (*App, error) {
 	// after restart before the SFU runtime is enabled again.
 	bridgeOutputs, err := db.ListSFUBridgeOutputIDs(context.Background())
 	if err != nil {
-		db.Close()
+
 		return nil, fmt.Errorf("load SFU bridge output identities: %w", err)
 	}
 	for _, id := range bridgeOutputs {
@@ -670,7 +688,7 @@ func NewApp(cfg *config.Config, configPath string) (*App, error) {
 
 	internalTokenBytes := make([]byte, 32)
 	if _, err := rand.Read(internalTokenBytes); err != nil {
-		db.Close()
+
 		return nil, fmt.Errorf("generate internal media token: %w", err)
 	}
 	internalMediaToken := hex.EncodeToString(internalTokenBytes)
@@ -686,7 +704,7 @@ func NewApp(cfg *config.Config, configPath string) (*App, error) {
 		),
 	)
 	if err != nil {
-		db.Close()
+
 		return nil, fmt.Errorf("media engine: %w", err)
 	}
 	a.mediaEngine = engine
@@ -706,7 +724,7 @@ func NewApp(cfg *config.Config, configPath string) (*App, error) {
 	// Create stream history manager
 	a.historyMgr = streamhistory.NewManager(db, engine)
 	if err := a.historyMgr.Reconcile(context.Background()); err != nil {
-		db.Close()
+
 		return nil, fmt.Errorf("reconcile stream history: %w", err)
 	}
 	if emb, ok := engine.(*media.EmbeddedLalmax); ok {
@@ -768,16 +786,17 @@ func NewApp(cfg *config.Config, configPath string) (*App, error) {
 				StandardVersion: cfg.GB28181.StandardVersion,
 			}
 			if err := gbCfg.Validate(); err != nil {
-				db.Close()
+
 				return nil, fmt.Errorf("gb28181 config: %w", err)
 			}
 			gbCfg.ApplyDefaults()
 			gbSvr, err := gb28181.NewServerChecked(gbCfg, engine, db)
 			if err != nil {
-				_ = db.Close()
+
 				return nil, fmt.Errorf("start GB28181 SIP listeners: %w", err)
 			}
 			a.gb28181Svr = gbSvr
+			a.gbApplied = cfg.GB28181.Clone()
 			if cfg.GB28181.MediaPort > 0 {
 				slog.Info("GB28181 SIP server started (single port mode)", "port", cfg.GB28181.Port, "media_port", cfg.GB28181.MediaPort, "id", cfg.GB28181.ID)
 			} else {
@@ -808,9 +827,14 @@ func NewApp(cfg *config.Config, configPath string) (*App, error) {
 	// Step 8: Cleanup manager
 	a.cleanupMgr, err = cleanup.NewCleanupManager(db, store, cfg.Cleanup, a.metrics)
 	if err != nil {
-		db.Close()
+
 		return nil, fmt.Errorf("cleanup: %w", err)
 	}
+	a.cleanupMgr.SetRecordingRecovery(func(ctx context.Context) error {
+		count, err := store.RecoverPendingRecordings(ctx, db)
+		if count > 0 { slog.Info("recovered pending recording indexes", "count", count) }
+		return err
+	})
 	if cfg.Health.Enabled {
 		healthRetention, err := time.ParseDuration(cfg.Health.EventsRetention)
 		if err != nil {
@@ -876,7 +900,7 @@ func NewApp(cfg *config.Config, configPath string) (*App, error) {
 		MaxLocalTraces:        cfg.Observability.MaxLocalTraces,
 	})
 	if err != nil {
-		db.Close()
+
 		return nil, fmt.Errorf("observability: %w", err)
 	}
 
@@ -891,7 +915,7 @@ func NewApp(cfg *config.Config, configPath string) (*App, error) {
 	if cfg.SFU.Enabled {
 		a.sfuRuntime, err = newNVRSFURuntime(a)
 		if err != nil {
-			_ = db.Close()
+
 			return nil, fmt.Errorf("initialize SFU: %w", err)
 		}
 	}
@@ -905,381 +929,10 @@ func NewApp(cfg *config.Config, configPath string) (*App, error) {
 	return a, nil
 }
 
-// RestartGB28181 restarts the GB28181 SIP server with new configuration.
-func (a *App) RestartGB28181(ctx context.Context, cfg *config.GB28181Config) error {
-	a.gb28181Mu.Lock()
-	defer a.gb28181Mu.Unlock()
-	if a.gbWHEPHook != nil {
-		a.gbWHEPHook.SetEnabled(false)
-	}
-	// Dispose old server
-	if a.gb28181Svr != nil {
-		a.gb28181Svr.Stop()
-		a.gb28181Svr = nil
-	}
-
-	// If disabled, just stop
-	enabled := cfg.Enabled != nil && *cfg.Enabled
-	if !enabled {
-		slog.Info("GB28181 disabled")
-		return nil
-	}
-
-	// Validate config
-	if cfg.ID == "" {
-		slog.Warn("GB28181 enabled but id is empty, skipping")
-		return nil
-	}
-
-	// Convert config
-	gbCfg := &gb28181.Config{
-		Enabled:         enabled,
-		Host:            cfg.Host,
-		Port:            cfg.Port,
-		ID:              cfg.ID,
-		Password:        cfg.Password,
-		MediaIP:         cfg.MediaIP,
-		MediaPort:       cfg.MediaPort,
-		StandardVersion: cfg.StandardVersion,
-	}
-	if err := gbCfg.Validate(); err != nil {
-		return fmt.Errorf("gb28181 config: %w", err)
-	}
-	gbCfg.ApplyDefaults()
-
-	// Create new server
-	gbSvr, err := gb28181.NewServerChecked(gbCfg, a.mediaEngine, a.db)
-	if err != nil {
-		return fmt.Errorf("restart GB28181 SIP listeners: %w", err)
-	}
-	a.gb28181Svr = gbSvr
-	if a.gbWHEPHook != nil {
-		a.gbWHEPHook.SetEnabled(cfg.WHEPOnDemandEnabled)
-	}
-
-	slog.Info("GB28181 SIP server restarted", "port", cfg.Port, "id", cfg.ID)
-	return nil
-}
-
 func (a *App) CurrentGB28181Server() *gb28181.Server {
+	a.gb28181Mu.RLock()
+	defer a.gb28181Mu.RUnlock()
 	return a.gb28181Svr
-}
-
-// buildRouter constructs the chi router with all routes mounted.
-func (a *App) buildRouter() http.Handler {
-	cfg := a.cfg
-
-	cloudProxy := api.NewLocalXiaomiAuth(cfg)
-	handler := api.NewHandler(a.db, a.store, a.authMW, cfg, a.camMgr, a.configPath, a.mergeMgr, cloudProxy)
-	if a.sfuRuntime != nil {
-		handler.SetSFUBridgeRegistry(a.sfuRuntime.registry)
-		handler.SetSFURoomManager(a.sfuRuntime.roomAdmin)
-		handler.SetSFUSignaling(a.sfuRuntime.signal)
-		handler.SetSFUTicketIssuer(a.sfuRuntime.tickets)
-	}
-	// Capture runtime configuration at bootstrap; changes to executable paths or
-	// media listener settings require a restart before starting new transcodes.
-	transcodeCfg := *cfg
-	transcodeCfg.RTMP.Enabled = cloneBool(cfg.RTMP.Enabled)
-	transcodeCfg.RTMP.StreamKeys = cloneStringMap(cfg.RTMP.StreamKeys)
-	transcodeCfg.Auth.PlaybackTokens = make(map[string]string, len(cfg.Auth.PlaybackTokens))
-	for id, token := range cfg.Auth.PlaybackTokens {
-		transcodeCfg.Auth.PlaybackTokens[id] = token
-	}
-	// Restore trusted physical identities before requests or publishers can run.
-	if ids, err := a.db.ListTranscodeOutputIDs(context.Background()); err != nil {
-		slog.Error("load internal output registry failed")
-		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			http.Error(w, "internal media registry unavailable", http.StatusServiceUnavailable)
-		})
-	} else {
-		for _, id := range ids {
-			a.mediaAuth.RestoreInternalStream(id)
-		}
-	}
-	adapter := &media.TranscodeAdapter{
-		Engine: a.mediaEngine, Auth: a.mediaAuth, Config: &transcodeCfg,
-		RegisterOutput: a.db.RegisterTranscodeOutput,
-		StopDerivedRecording: func(ctx context.Context, outputID string) error {
-			if a.recTasks == nil { return nil }
-			return a.recTasks.Stop(ctx, outputID, recorder.ReasonStreamDown)
-		},
-	}
-	a.transcodeAdapter = adapter
-	executor := &transcode.BackendExecutor{Adapter: adapter, Config: cfg.Transcoding}
-	a.transcodeManager = transcode.NewManager(context.Background(), executor, cfg.Transcoding.MaxConcurrent)
-	a.transcodeService = transcode.NewService(a.db, a.transcodeManager, handler.TranscodeProbeService(), cfg.Transcoding)
-	handler.SetTranscodeService(a.transcodeService)
-	handler.SetTranscodePlayback(adapter)
-	handler.SetTranscodePlaybackAuthorization(a.mediaAuth)
-	handler.SetDerivedRecorder(a.recTasks)
-	if a.relayMgr != nil {
-		a.relayMgr.SetDerivedResolver(func(ctx context.Context, sourceID, jobID string) (string, string, error) {
-			source, physicalID, err := a.transcodeService.PlaybackTarget(ctx, sourceID, jobID)
-			if err != nil { return "", "", err }
-			play, err := adapter.DerivedPlayURL(ctx, source, physicalID, "rtmp")
-			if err != nil || play == nil || play.URL == "" {
-				return "", "", fmt.Errorf("derived RTMP endpoint unavailable")
-			}
-			return physicalID, play.URL, nil
-		}, a.mediaAuth.InternalPlaybackRequired)
-	}
-	if a.mediaAuth != nil {
-		handler.SetInternalMediaStreamCheck(a.mediaAuth.InternalPlaybackRequired)
-	}
-	handler.SetServiceLogPath(authmw.ResolveServiceLogPath())
-	if a.dlna != nil {
-		handler.SetDLNAApply(a.dlna.Apply)
-	}
-	if a.iptvSvc == nil {
-		var puller media.HLSPuller
-		if a.mediaEngine != nil {
-			a.hlsPuller = media.NewHLSPullManager(a.mediaEngine)
-			a.hlsPuller.SetSessionCallback(a.historyMgr.RecordHLSPullSessionState)
-			a.hlsPuller.SetPullErrorCallback(a.historyMgr.RecordHLSPullAttemptError)
-			a.hlsPuller.SetMaxTasks(a.cfg.IPTV.MaxConcurrentPulls)
-			puller = a.hlsPuller
-		}
-		a.iptvSvc = iptv.NewService(a.db, puller)
-	}
-	if a.iptvSvc != nil {
-		handler.SetIPTVService(a.iptvSvc)
-	}
-	if a.embySvc == nil {
-		var puller media.HLSPuller
-		if a.mediaEngine != nil {
-			if a.hlsPuller == nil {
-				a.hlsPuller = media.NewHLSPullManager(a.mediaEngine)
-				a.hlsPuller.SetSessionCallback(a.historyMgr.RecordHLSPullSessionState)
-				a.hlsPuller.SetPullErrorCallback(a.historyMgr.RecordHLSPullAttemptError)
-				a.hlsPuller.SetMaxTasks(a.cfg.IPTV.MaxConcurrentPulls)
-			}
-			puller = a.hlsPuller
-		}
-		a.embySvc = emby.NewService(a.db, puller)
-		if err := a.embySvc.Recover(context.Background()); err != nil {
-			slog.Warn("Emby publication recovery failed", "error", err)
-		}
-	}
-	handler.SetEmbyService(a.embySvc)
-	a.apiHandler = handler
-	handler.SetMultiUserAuthMW(a.multiUserMW)
-	handler.SetRestartFunc(func() {
-		go a.restartProcess()
-	})
-	handler.SetLocalTraceEnabled(func(enabled bool) {
-		if a.otelProvider != nil {
-			a.otelProvider.SetLocalTraceEnabled(enabled)
-		}
-	})
-
-	// Wire streaming managers
-	handler.SetMediaEngine(a.mediaEngine)
-	handler.SetRecordingPlanner(a.recPlanner)
-	if a.gb28181Svr != nil {
-		handler.SetGB28181Server(a.gb28181Svr)
-		handler.SetGB28181ServerInstance(a.gb28181Svr)
-	}
-	if a.jt808Svr != nil {
-		handler.SetJT808Server(a.jt808Svr)
-	}
-	handler.SetGB28181Restarter(a)
-	handler.SetVoIPRestarter(a)
-	handler.SetWSManager(a.media.WS())
-	if a.groupWriter != nil {
-		handler.SetGroupStreamSource(a.groupWriter)
-	}
-	handler.SetHealthManager(a.healthMgr)
-	handler.SetStabilityProvider(a.healthMgr)
-	handler.SetAutoDiscoverApply(func(cfg config.AutoDiscoverConfig) {
-		if a.autoDiscover == nil {
-			return
-		}
-		parent := a.startCtx
-		if parent == nil {
-			parent = context.Background()
-		}
-		a.autoDiscover.Apply(parent, cfg)
-	})
-	if a.banMgr != nil {
-		handler.SetBanManager(a.banMgr)
-	}
-	if a.watcher != nil {
-		handler.SetConfigWatcher(a.watcher)
-	}
-
-	// Wire AI Manager
-	aiMgr := ai.NewManager(cfg.AI)
-	handler.SetAIDetectionPublisher(func(result webhook.DetectionResult) {
-		detections := make([]event.AIDetectionObject, 0, len(result.Detections))
-		for _, detection := range result.Detections {
-			detections = append(detections, event.AIDetectionObject{
-				Label: detection.Label, Confidence: detection.Confidence, Box: detection.Box,
-				TrackID: detection.TrackID, ZoneID: detection.ZoneID,
-			})
-		}
-		a.eventBus.Publish(context.Background(), event.TopicAIDetection, event.AIDetection{
-			CameraID: result.CameraID, PTS: result.PTS, Timestamp: result.Timestamp, Detections: detections,
-		})
-	})
-	if a.db != nil {
-		aiMgr.SetStore(a.db)
-	}
-	handler.SetAIManager(aiMgr)
-	if a.relayMgr != nil {
-		handler.SetRelayManager(a.relayMgr)
-	}
-
-	// Create and populate StreamRegistry for protocol discovery
-	reg := api.NewStreamRegistry()
-	if a.mediaEngine != nil {
-		hlsCodecs := []model.Format{model.FormatH264, model.FormatH265}
-		if cfg.IsHLSEnabled() {
-			reg.Register(&api.StaticStreamHandler{Protocol: "hls", Codecs: hlsCodecs})
-			if cfg.HLS.LowLatency {
-				reg.Register(&api.StaticStreamHandler{Protocol: "ll-hls", Codecs: hlsCodecs})
-			} else {
-				reg.Register(&api.ConditionalStaticStreamHandler{
-					StaticStreamHandler: api.StaticStreamHandler{Protocol: "ll-hls", Codecs: hlsCodecs},
-					Available:           false,
-					Reason:              "Enable low-latency HLS in Settings",
-				})
-			}
-		} else {
-			reg.Register(&api.ConditionalStaticStreamHandler{
-				StaticStreamHandler: api.StaticStreamHandler{Protocol: "hls", Codecs: hlsCodecs},
-				Available:           false,
-				Reason:              "Enable HLS in Settings",
-			})
-			reg.Register(&api.ConditionalStaticStreamHandler{
-				StaticStreamHandler: api.StaticStreamHandler{Protocol: "ll-hls", Codecs: hlsCodecs},
-				Available:           false,
-				Reason:              "Enable HLS in Settings",
-			})
-		}
-		reg.Register(&api.StaticStreamHandler{
-			Protocol: "webrtc",
-			Codecs:   []model.Format{model.FormatH264, model.FormatH265},
-		})
-		reg.Register(&api.StaticStreamHandler{
-			Protocol: "flv",
-			Codecs:   []model.Format{model.FormatH264, model.FormatH265},
-		})
-		reg.Register(&api.StaticStreamHandler{
-			Protocol: "ws-flv",
-			Codecs:   []model.Format{model.FormatH264, model.FormatH265},
-		})
-		// HTTP fMP4 stream handler is available when media engine is enabled
-		reg.Register(&api.StaticStreamHandler{
-			Protocol: "rtsp",
-			Codecs:   []model.Format{model.FormatH264, model.FormatH265},
-		})
-		if cfg.IsWHIPEnabled() {
-			reg.Register(&api.StaticStreamHandler{
-				Protocol: "whip",
-				Codecs:   []model.Format{model.FormatH264, model.FormatH265},
-			})
-		} else {
-			reg.Register(&api.ConditionalStaticStreamHandler{
-				StaticStreamHandler: api.StaticStreamHandler{
-					Protocol: "whip",
-					Codecs:   []model.Format{model.FormatH264, model.FormatH265},
-				},
-				Available: false,
-				Reason:    "Enable WHIP ingest in Settings",
-			})
-		}
-		reg.Register(&api.FMP4StreamHandler{})
-	}
-	// WebSocket stream handler is always available
-	reg.Register(&api.WSStreamHandler{})
-	handler.SetStreamRegistry(reg)
-
-	// WebDAV
-	var davHandler http.Handler
-	if cfg.WebDAV.Enabled != nil && *cfg.WebDAV.Enabled {
-		davSrv := webdav.NewServer(a.store, cfg.WebDAV.PathPrefix, a.authMW, a.db, cfg.WebDAV.ReadWrite)
-		davHandler = davSrv.Handler()
-	}
-
-	// Upload handler
-	uploadHandler := upload.NewHandler(a.store, a.db, 100<<20) // 100MB max
-
-	// Register WebDAV methods with chi so it doesn't reject them as 405.
-	chi.RegisterMethod("PROPFIND")
-	chi.RegisterMethod("MKCOL")
-	chi.RegisterMethod("LOCK")
-	chi.RegisterMethod("UNLOCK")
-	chi.RegisterMethod("COPY")
-	chi.RegisterMethod("MOVE")
-
-	r := chi.NewRouter()
-	r.Use(authmw.RequestLogger(slog.Default(), "/api/health", "/api/readyz", "/api/observability/api", "/api/service-logs", "/api/service-logs/stream"))
-	r.Use(middleware.Recoverer)
-	r.Use(authmw.SecurityHeaders)
-	r.Use(authmw.COOPHeaders)
-
-	// Use dedicated metrics credentials when configured; otherwise require the
-	// same credentials as the NVR API.
-	if cfg.MetricsAuth.IsConfigured() {
-		metricsAuthMW, _ := authmw.NewAuthMiddleware(authmw.AuthProvider{
-			GetUsername: func() string { return cfg.MetricsAuth.Username },
-			GetHash:     func() string { return cfg.MetricsAuth.PasswordHash },
-		}, cfg.MetricsAuth.Password)
-		r.With(metricsAuthMW).Handle("/metrics", promhttp.HandlerFor(a.metrics.Registry, promhttp.HandlerOpts{ErrorHandling: promhttp.ContinueOnError}))
-	} else {
-		r.With(a.authMW).Handle("/metrics", promhttp.HandlerFor(a.metrics.Registry, promhttp.HandlerOpts{ErrorHandling: promhttp.ContinueOnError}))
-	}
-
-	r.Get("/docs", func(w http.ResponseWriter, r *http.Request) {
-		http.Redirect(w, r, "/docs/", http.StatusFound)
-	})
-	r.Handle("/docs/", http.StripPrefix("/docs/", http.FileServer(http.FS(docsportal.FS))))
-
-	r.Mount("/", handler.Routes())
-
-	// WebDAV
-	if davHandler != nil {
-		r.Mount(cfg.WebDAV.PathPrefix, davHandler)
-	}
-
-	// Upload routes (authenticated)
-	r.Group(func(r chi.Router) {
-		r.Use(a.authMW)
-		uploadHandler.RegisterRoutes(r)
-	})
-
-	// Static UI — serve from embedded filesystem
-	staticContent, err := fs.Sub(ui.StaticFS, "static")
-	if err != nil {
-		slog.Error("static fs", "error", err)
-		os.Exit(1)
-	}
-	fileServer := http.FileServer(http.FS(staticContent))
-	// Static files served without auth — SPA handles login flow client-side.
-	// All sensitive data is protected via API endpoints in handler.Routes().
-	r.NotFound(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		fileServer.ServeHTTP(w, r)
-	}))
-
-	return r
-}
-
-// restartProcess performs a graceful in-place process restart. Using exec
-// keeps the PID stable, which is important for scripts/unix/start.sh and
-// systemd-style supervisors that track the service by PID.
-func (a *App) restartProcess() {
-	// Give the setup response time to reach the browser before stopping HTTP.
-	time.Sleep(300 * time.Millisecond)
-	if err := a.Stop(); err != nil {
-		slog.Error("service restart shutdown failed", "error", err)
-		os.Exit(1)
-	}
-	slog.Info("restarting lalmax-nvr after initial setup")
-	if err := restartProcessInPlace(os.Args[0], os.Args, os.Environ()); err != nil {
-		slog.Error("service restart failed", "error", err)
-		os.Exit(1)
-	}
 }
 
 // aliveRecordingStreams lists lalmax inputs that can be recorded.
@@ -1455,428 +1108,6 @@ func (a *App) pauseEventRecording(ctx context.Context, cameraID string) error {
 
 // Start launches all service goroutines and blocks until a shutdown signal
 // is received or the context is cancelled.
-func (a *App) Start() error {
-	ctx, cancel := context.WithCancel(context.Background())
-	a.cancel = cancel
-	a.startCtx = ctx
-	if a.sfuRuntime != nil {
-		a.sfuRuntime.Start(ctx)
-	}
-	if a.jt808Svr != nil {
-		if err := a.jt808Svr.Start(); err != nil {
-			cancel()
-			return fmt.Errorf("start JT808 signaling: %w", err)
-		}
-	}
-
-	if a.cfg != nil && a.cfg.VoIP.Enable {
-		if err := a.RestartVoIP(ctx, &a.cfg.VoIP); err != nil {
-			cancel()
-			if a.jt808Svr != nil {
-				a.jt808Svr.Stop()
-			}
-			return fmt.Errorf("start VoIP signaling: %w", err)
-		}
-	}
-
-	// Recording plans are the only thing that starts recording. Load them before
-	// the camera manager starts so its first decision already sees them.
-	if err := a.recPlanner.Refresh(ctx); err != nil {
-		slog.Error("failed to load recording plans", "error", err)
-	}
-	a.camMgr.SetRecordingDecision(a.recPlanner.ShouldRecord)
-	a.camMgr.SetRecordingModeSource(a.recPlanner.Mode)
-
-	// Start camera manager
-	go func() {
-		if err := a.camMgr.Start(ctx); err != nil {
-			slog.Error("camera manager", "error", err)
-		}
-	}()
-
-	// Start recording scheduler: any lalmax stream with an active plan gets a record task.
-	a.recSched = recorder.NewRecordingScheduler(a.db)
-	a.recSched.SetPlanner(a.recPlanner)
-	a.recSched.SetTasks(a.recTasks)
-	a.recSched.SetEventActive(a.eventActive)
-	a.recSched.SetAliveStreams(a.aliveRecordingStreams)
-	a.camMgr.SetStreamEventsRestored(a.recSched.ReconcileNow)
-	if a.groupWriter != nil {
-		a.recSched.SetWriteSwitch(func(streamID string, want bool) bool {
-			cam := a.camMgr.CameraByStream(streamID)
-			if cam == nil || !a.groupWriter.Covers(*cam) {
-				return false
-			}
-			a.groupWriter.SetWriting(cam.ID, want)
-			a.groupWriter.AttachCamera(*cam)
-			return true
-		})
-		go a.groupWriter.Run(ctx)
-	}
-	if a.iptvSvc != nil {
-		a.recSched.SetSourceReconciler(a.iptvSvc.ReconcileSources)
-		a.iptvSvc.StartRefreshLoop(ctx)
-	}
-	a.recSched.Start(ctx)
-	if a.apiHandler != nil {
-		a.apiHandler.SetRecordingReconciler(func(context.Context) { a.recSched.ReconcileNow() })
-	}
-
-	if a.autoDiscover != nil {
-		go func() {
-			if err := a.autoDiscover.Start(ctx); err != nil {
-				slog.Error("auto-discover", "error", err)
-			}
-		}()
-	}
-
-	// Start health manager (optional, after camera manager)
-	if a.healthMgr != nil {
-		if err := a.healthMgr.Start(ctx); err != nil {
-			slog.Error("health manager", "error", err)
-		}
-	}
-
-	if a.eventArchive != nil {
-		go a.eventArchive.Start(ctx)
-	}
-
-	// Start merge manager
-	go func() {
-		if a.cfg.Merge.Enabled {
-			a.mergeMgr.Run(ctx)
-			slog.Info("merge-manager stopped")
-		}
-	}()
-	go func() {
-		if a.cfg.Merge.IsRollingEnabled() {
-			coord := merge.NewRollingCoordinator(a.mergeMgr, func() config.MergeConfig { return a.cfg.Merge }, a.eventBus)
-			coord.Start(ctx)
-			slog.Info("rolling-merge stopped")
-		}
-	}()
-
-	// Start cleanup manager
-	go a.cleanupMgr.Run(ctx)
-
-	// Start MQTT client (optional)
-	if a.mqttClient != nil {
-		go func() {
-			if err := a.mqttClient.Start(ctx); err != nil {
-				slog.Error("mqtt", "error", err)
-			}
-		}()
-	}
-
-	// Start FTP server (optional)
-	if a.ftpServer != nil {
-		go func() {
-			if err := a.ftpServer.Start(ctx); err != nil {
-				slog.Error("ftp", "error", err)
-			}
-		}()
-	}
-
-	if a.transcodeService != nil {
-		go a.transcodeService.Run(ctx)
-		if a.apiHandler != nil {
-			go a.apiHandler.RunHAPreload(ctx)
-		}
-	}
-
-	// Start media runtime (optional protocols live behind this boundary)
-	if a.media != nil {
-		go func() {
-			if err := a.media.Start(ctx); err != nil {
-				slog.Error("media runtime", "error", err)
-			}
-		}()
-	}
-	// Reconcile history from the previous process before starting the media
-	// engine, which may restore publishers immediately during startup.
-	if a.historyMgr != nil {
-		if err := a.historyMgr.Start(ctx); err != nil {
-			slog.Error("stream history manager", "error", err)
-		}
-	}
-	if a.mediaEngine != nil {
-		// Copy the scheduler before the goroutine. Stop nils the field while
-		// this startup path may still be reconciling.
-		recSched := a.recSched
-		go func() {
-			if err := a.mediaEngine.Start(ctx); err != nil {
-				slog.Error("media engine", "error", err)
-				return
-			}
-			if a.apiHandler != nil {
-				a.apiHandler.RestoreCreatedPulls(ctx)
-			}
-			if recSched != nil {
-				recSched.ReconcileNow()
-			}
-		}()
-
-		// Wire RTMP ingest via lalmax
-		if a.cfg.RTMP.Enabled != nil && *a.cfg.RTMP.Enabled {
-			resolver := func(streamName string) (string, bool) {
-				return streamName, true
-			}
-
-			a.rtmpIngest = media.NewRTMPIngestHandler(a.mediaEngine, resolver, nil, nil)
-			if err := a.rtmpIngest.Start(ctx); err != nil {
-				slog.Warn("rtmp ingest handler failed to start", "error", err)
-			}
-		}
-
-		// Wire SRT ingest via lalmax
-		if a.cfg.SRT.Enabled != nil && *a.cfg.SRT.Enabled {
-			srtResolver := func(streamName string) (string, bool) {
-				streamName = media.SRTStreamName(streamName)
-				for _, cam := range a.cfg.Cameras {
-					if cam.ID == streamName || config.IngestStreamID(cam) == streamName {
-						return cam.ID, true
-					}
-				}
-				return "", false
-			}
-
-			a.srtIngest = media.NewSRTIngestHandler(a.mediaEngine, srtResolver, nil, nil)
-			if err := a.srtIngest.Start(ctx); err != nil {
-				slog.Warn("srt ingest handler failed to start", "error", err)
-			}
-		}
-
-		if a.cfg.IsWHIPEnabled() {
-			keyToCamera := media.BuildReverseMap(a.cfg.WHIP.StreamKeys)
-			whipResolver := func(streamName string) (string, bool) {
-				if camID, ok := keyToCamera[streamName]; ok {
-					return camID, true
-				}
-				for _, cam := range a.cfg.Cameras {
-					if cam.ID == streamName {
-						return cam.ID, true
-					}
-				}
-				return "", false
-			}
-			a.whipIngest = media.NewWHIPIngestHandler(a.mediaEngine, whipResolver, nil, nil)
-			if err := a.whipIngest.Start(ctx); err != nil {
-				slog.Warn("whip ingest handler failed to start", "error", err)
-			}
-		}
-
-		// Start stream event monitoring (stops/starts recorders based on lalmax stream status)
-		go a.camMgr.MonitorStreamEvents(ctx)
-	}
-
-	if a.dlna != nil && a.dlna.Enabled() {
-		if err := a.dlna.Start(ctx); err != nil {
-			slog.Warn("DLNA service failed to start", "error", err)
-		}
-	}
-
-	// Register before the listener accepts connections. A SIGTERM that arrives
-	// in the gap after Listen succeeds and before Notify is installed kills
-	// the process instead of running graceful shutdown.
-	sigCh := make(chan os.Signal, 1)
-	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
-
-	// Start HTTP server
-	go func() {
-		slog.Info("lalmax-nvr listening", "version", appVersion, "addr", a.cfg.Server.Listen)
-		if err := a.httpServer.ListenAndServe(); err != nil && err != http.ErrServerClosed {
-			slog.Error("http", "error", err)
-			os.Exit(1)
-		}
-	}()
-
-	sig := <-sigCh
-	slog.Info("received signal, shutting down", "signal", sig.String())
-
-	return a.Stop()
-}
-
-// Stop gracefully shuts down all components in reverse dependency order
-// with a 30-second timeout. Shutdown order:
-//
-//  1. HTTP server — stop accepting new requests
-//  2. FTP server — close listener
-//  3. MQTT client — disconnect from broker
-//  4. WebDAV — handled via HTTP server shutdown
-//  5. Cleanup manager — stopped via context cancellation
-//  6. Merge manager — stopped via context cancellation
-//  7. HLS manager — stop all active streams
-//  8. Camera manager — stop all recorders
-//  9. Storage (DB) — close connection
-func (a *App) Stop() error {
-	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer shutdownCancel()
-
-	done := make(chan struct{})
-	go func() {
-		// Cancel context to signal all goroutines (FTP, cleanup, merge, MQTT)
-		if a.cancel != nil {
-			a.cancel()
-		}
-
-		log := authmw.ComponentLogger("server")
-		log.Info("shutting down...")
-		if a.transcodeManager != nil {
-			if err := a.transcodeManager.Close(shutdownCtx); err != nil {
-				log.Warn("transcoding shutdown incomplete", "error", err)
-			}
-		}
-		if a.sfuRuntime != nil {
-			if err := a.sfuRuntime.Close(shutdownCtx); err != nil {
-				log.Warn("SFU shutdown incomplete", "error", err)
-			}
-		}
-
-		// 0. Remote log handler — flush remaining logs
-		if a.remoteLogHandler != nil {
-			log.Info("flushing remote log handler")
-			a.remoteLogHandler.Close()
-		}
-
-		// Stop SSDP before the shared HTTP server.
-		if a.dlna != nil {
-			log.Info("stopping DLNA service")
-			_ = a.dlna.Stop(shutdownCtx)
-		}
-		if a.iptvSvc != nil {
-			log.Info("stopping IPTV module")
-			a.iptvSvc.Stop()
-		}
-		if a.embySvc != nil {
-			log.Info("stopping Emby module")
-			a.embySvc.Stop()
-		}
-
-		// 1. HTTP server — stop accepting new requests
-		log.Info("stopping HTTP server")
-		if err := a.httpServer.Shutdown(shutdownCtx); err != nil {
-			log.Warn("HTTP server shutdown error", "error", err)
-		}
-
-		// 2. FTP server
-		if a.ftpServer != nil {
-			log.Info("stopping FTP server")
-			a.ftpServer.Close()
-		}
-
-		if a.media != nil {
-			log.Info("stopping media runtime")
-			_ = a.media.Stop()
-		}
-		if a.historyMgr != nil {
-			log.Info("stopping stream history manager")
-			a.historyMgr.Stop()
-		}
-		if a.relayMgr != nil {
-			log.Info("stopping relay manager")
-			a.relayMgr.Stop()
-		}
-		if a.recSched != nil {
-			log.Info("stopping recording scheduler")
-			a.recSched.Stop()
-			a.recSched = nil
-		}
-		if a.recTasks != nil {
-			log.Info("stopping record tasks")
-			a.recTasks.StopAll()
-		}
-		if a.groupWriter != nil {
-			log.Info("stopping group recorder")
-			a.groupWriter.Close()
-		}
-		if a.rtmpIngest != nil {
-			log.Info("stopping RTMP ingest handler")
-			a.rtmpIngest.Stop()
-		}
-		if a.srtIngest != nil {
-			log.Info("stopping SRT ingest handler")
-			a.srtIngest.Stop()
-		}
-		if a.whipIngest != nil {
-			log.Info("stopping WHIP ingest handler")
-			a.whipIngest.Stop()
-		}
-		if a.gb28181Svr != nil {
-			log.Info("stopping GB28181 SIP server")
-			a.gb28181Svr.Stop()
-		}
-		if a.jt808Svr != nil {
-			log.Info("stopping JT808 signaling server")
-			a.jt808Svr.Stop()
-		}
-		a.stopVoIP()
-
-		if a.mediaEngine != nil {
-			log.Info("stopping media engine")
-			_ = a.mediaEngine.Shutdown(shutdownCtx)
-		}
-
-		// 6. MQTT client
-		if a.mqttClient != nil {
-			log.Info("stopping MQTT client")
-			if err := a.mqttClient.Stop(); err != nil {
-				log.Warn("MQTT stop error", "error", err)
-			}
-		}
-
-		// 4. WebDAV — no explicit stop needed (handler served by HTTP server)
-
-		// 5. Cleanup manager — stopped via context cancellation above
-		log.Info("cleanup manager stopped")
-
-		// 6. Merge manager — stopped via context cancellation above
-		log.Info("merge manager stopped")
-
-		// 7.5. Health manager (before camera manager)
-		if a.healthMgr != nil {
-			log.Info("stopping health manager")
-			a.healthMgr.Stop()
-		}
-
-		if a.eventMgr != nil {
-			log.Info("stopping event recording manager")
-			a.eventMgr.Stop()
-		}
-		if a.autoDiscover != nil {
-			log.Info("stopping auto-discover")
-			a.autoDiscover.Stop()
-		}
-
-		log.Info("stopping camera manager")
-		a.camMgr.StopAllStreamRecordings()
-		if err := a.camMgr.Stop(); err != nil {
-			log.Warn("camera manager stop error", "error", err)
-		}
-		if a.otelProvider != nil {
-			log.Info("flushing OpenTelemetry providers")
-			if err := a.otelProvider.Shutdown(shutdownCtx); err != nil {
-				log.Warn("OpenTelemetry shutdown error", "error", err)
-			}
-		}
-
-		// 9. Storage (DB)
-		log.Info("closing database")
-		a.db.Close()
-		log.Info("shutdown complete")
-		log.Info("lalmax-nvr stopped")
-
-		close(done)
-	}()
-
-	select {
-	case <-done:
-	case <-shutdownCtx.Done():
-		authmw.ComponentLogger("server").Warn("shutdown timed out, forcing exit")
-	}
-
-	return nil
-}
-
 // mediaHTTPPlaybackAuth retains account authentication unless the operator
 // explicitly disables it for embedded lalmax's direct HTTP playback routes.
 // NVR API authentication, internal media controls, and publishing credentials
@@ -2004,7 +1235,15 @@ func main() {
 	}
 	app.watcher = watcher
 
-	if err := app.Start(); err != nil {
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	if err := app.Run(ctx); err == errRestartRequested {
+		slog.Info("restarting lalmax-nvr after initial setup")
+		if err := restartProcessInPlace(os.Args[0], os.Args, os.Environ()); err != nil {
+			slog.Error("service restart failed", "error", err)
+			os.Exit(1)
+		}
+	} else if err != nil {
 		slog.Error("run", "error", err)
 		os.Exit(1)
 	}
