@@ -3,8 +3,8 @@ package storage
 import (
 	"context"
 	"encoding/hex"
-	"github.com/google/uuid"
 	"fmt"
+	"github.com/google/uuid"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -19,9 +19,11 @@ import (
 // Manager handles file system storage for camera recordings.
 // It provides atomic writes via a .tmp 闂?rename pattern.
 type Manager struct {
-	rootDir string
-	metrics *metrics.Metrics
-	mu      sync.Mutex
+	rootDir    string
+	metrics    *metrics.Metrics
+	mu         sync.Mutex
+	legacyScan sync.RWMutex // startup legacy scan must not synthesize rows while live commits run
+	indexing   sync.Map     // per-intent reservation shared by recorders and recovery
 }
 
 // NewManager creates a new storage Manager and ensures the root directory exists.
@@ -117,7 +119,7 @@ func (m *Manager) CreateSegment(cameraID string, format string) (tempPath string
 		}
 		f.Close()
 
-	case "mjpeg":
+	case "mjpeg", "timelapse":
 		tempPath = filepath.Join(cameraDir, segmentID+".tmp")
 		finalPath = filepath.Join(cameraDir, fmt.Sprintf("%s_%s_%s", recordingDiskName(cameraID), now, segmentID))
 
@@ -172,7 +174,9 @@ func (m *Manager) CloseSegment(tempPath, finalPath string) error {
 			f.Close()
 			return fmt.Errorf("storage: failed to sync temp file: %w", err)
 		}
-		f.Close()
+		if err := f.Close(); err != nil {
+			return fmt.Errorf("storage: close synced segment: %w", err)
+		}
 
 		// Atomic rename
 		if err := os.Rename(tempPath, finalPath); err != nil {
@@ -335,6 +339,18 @@ func (m *Manager) CleanupTempFiles() error {
 // ReconcileOrphanedFiles scans camera directories for .mp4 files that are not registered
 // in the database and inserts their metadata. Returns the number of reconciled files.
 func (m *Manager) ReconcileOrphanedFiles(ctx context.Context, db *DB, cameraIDs map[string]bool) (int, error) {
+	m.legacyScan.Lock()
+	defer m.legacyScan.Unlock()
+	recovered, err := m.recoverPending(ctx, db)
+	// Never substitute guessed metadata for a pending exact record.
+	if err != nil {
+		return recovered, err
+	}
+	n, err := m.reconcileLegacy(ctx, db, cameraIDs)
+	return recovered + n, err
+}
+
+func (m *Manager) reconcileLegacy(ctx context.Context, db *DB, cameraIDs map[string]bool) (int, error) {
 	entries, err := os.ReadDir(m.rootDir)
 	if err != nil {
 		return 0, err
@@ -403,18 +419,17 @@ func (m *Manager) ReconcileOrphanedFiles(ctx context.Context, db *DB, cameraIDs 
 				totalSize = info.Size()
 			}
 
-			parts := strings.SplitN(baseName, "_", 4)
-			if len(parts) != 4 {
+			suffix, ok := strings.CutPrefix(baseName, dirName+"_")
+			if !ok {
 				continue
 			}
-
-			cameraIDPart := parts[0]
-			dateStr := parts[1]
-			timeStr := parts[2]
-			nanoStr := parts[3]
-
-			if cameraIDPart != dirName {
+			parts := strings.SplitN(suffix, "_", 3)
+			if len(parts) != 3 || parts[2] == "" {
 				continue
+			}
+			dateStr, timeStr, nanoStr := parts[0], parts[1], parts[2]
+			if !f.IsDir() && strings.HasSuffix(nanoStr, "_timelapse") {
+				format = "timelapse"
 			}
 
 			startedAt, err := time.ParseInLocation("20060102_150405", dateStr+"_"+timeStr, time.Local)

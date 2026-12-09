@@ -286,7 +286,7 @@ func TestCovH264_CloseSegmentPublishesEvents(t *testing.T) {
 }
 
 func TestCovH264_CloseSegmentStoreAndMuxerErrors(t *testing.T) {
-	t.Run("store close error still inserts recording", func(t *testing.T) {
+	t.Run("rename failure never creates a recording", func(t *testing.T) {
 		store := newHXStore(t)
 		store.closeErr = errors.New("rename failed")
 		db := &hjDB{}
@@ -294,9 +294,8 @@ func TestCovH264_CloseSegmentStoreAndMuxerErrors(t *testing.T) {
 		hxFeedH264(rec, testSPS, testPPS, testIDR)
 		rec.closeCurrentSegment()
 		calls, recs := db.snapshot()
-		require.Equal(t, 1, calls)
-		require.Len(t, recs, 1)
-		require.Zero(t, recs[0].FileSize)
+		require.Zero(t, calls)
+		require.Empty(t, recs)
 	})
 
 	t.Run("muxer close error cleans state", func(t *testing.T) {

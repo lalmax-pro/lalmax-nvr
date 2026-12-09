@@ -41,6 +41,7 @@ func streamIDForCamera(row storage.CameraRow) string {
 // not mean the stream is live: the upstream may still be reconnecting or the
 // lalmax group may not exist yet.
 func (h *Handler) syncCameraStatusWithStream(ctx context.Context, row *storage.CameraRow) {
+	gbStatus := h.gbStatusSnapshot()
 	if h.mediaEngine == nil || row == nil || (row.Status != model.StatusRecording && row.Status != model.StatusReconnecting) {
 		return
 	}
@@ -51,7 +52,7 @@ func (h *Handler) syncCameraStatusWithStream(ctx context.Context, row *storage.C
 
 	streamInfo, err := h.mediaEngine.GetStream(ctx, streamID)
 	active := err == nil && streamInfo != nil && streamInfo.Active
-	if row.Protocol == "gb28181" && h.gb28181Svr != nil && h.gb28181Svr.IsStreamPlaying(streamID) {
+	if row.Protocol == "gb28181" && gbStatus != nil && gbStatus.IsStreamPlaying(streamID) {
 		active = true
 	}
 	if !active {

@@ -67,6 +67,7 @@ func (h *Handler) handleHomeAssistantPTZPresets(w http.ResponseWriter, r *http.R
 }
 
 func (h *Handler) handleHomeAssistantPTZ(w http.ResponseWriter, r *http.Request) {
+	gbServer := h.gbServerSnapshot()
 	cam := h.homeAssistantPTZCamera(w, r)
 	if cam == nil {
 		return
@@ -147,7 +148,7 @@ func (h *Handler) handleHomeAssistantPTZ(w http.ResponseWriter, r *http.Request)
 			writeError(w, 400, "GB28181 supports continuous movement and stop only")
 			return
 		}
-		if h.gb28181Server == nil {
+		if gbServer == nil {
 			writeError(w, 503, "GB28181 unavailable")
 			return
 		}

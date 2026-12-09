@@ -163,6 +163,7 @@ func (h *Handler) handleStreamFlow(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) loadStandaloneFlowMetadata(ctx context.Context, resp *flowCameraResponse) (bool, error) {
+	gbStatus := h.gbStatusSnapshot()
 	created, err := h.db.GetCreatedStream(ctx, resp.StreamID)
 	if err != nil {
 		return false, err
@@ -180,7 +181,7 @@ func (h *Handler) loadStandaloneFlowMetadata(ctx context.Context, resp *flowCame
 		}
 		return true, nil
 	}
-	if h.gb28181Svr != nil && h.gb28181Svr.IsStreamPlaying(resp.StreamID) {
+	if gbStatus != nil && gbStatus.IsStreamPlaying(resp.StreamID) {
 		resp.Protocol = "GB28181"
 		return true, nil
 	}

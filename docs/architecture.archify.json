@@ -10,7 +10,7 @@
       "url": "git@github.com:lalmax-pro/lalmax-nvr.git",
       "provider": "github",
       "link_mode": "local-only",
-      "revision": "4d34ade5046db810d19c2063fc53323a3b8c6645"
+      "revision": "33a363ef9d079c9b409a5bd454516b58fa60f757"
     }
   },
   "layout": {
@@ -61,19 +61,14 @@
       "emphasis": true,
       "sources": [
         {
-          "path": "cmd/lalmax-nvr/main.go",
-          "line": 968,
-          "end_line": 978
+          "path": "cmd/lalmax-nvr/app_http.go",
+          "line": 26,
+          "end_line": 39
         },
         {
-          "path": "cmd/lalmax-nvr/main.go",
-          "line": 1225,
-          "end_line": 1260
-        },
-        {
-          "path": "cmd/lalmax-nvr/main.go",
-          "line": 568,
-          "end_line": 595
+          "path": "internal/api/handler.go",
+          "line": 398,
+          "end_line": 411
         }
       ],
       "row": 0,
@@ -91,19 +86,19 @@
       "tag": "启停、发现、修复、流绑定",
       "sources": [
         {
-          "path": "cmd/lalmax-nvr/main.go",
-          "line": 612,
-          "end_line": 638
+          "path": "internal/camera/manager.go",
+          "line": 107,
+          "end_line": 120
         },
         {
-          "path": "cmd/lalmax-nvr/main.go",
-          "line": 1490,
-          "end_line": 1538
+          "path": "cmd/lalmax-nvr/gb28181_lifecycle.go",
+          "line": 29,
+          "end_line": 42
         },
         {
           "path": "docs/zh/architecture.md",
-          "line": 133,
-          "end_line": 151
+          "line": 135,
+          "end_line": 153
         }
       ],
       "row": 1,
@@ -121,19 +116,19 @@
       "tag": "IPTV · Emby · 小米 · VoIP · JPEG/MJPEG",
       "sources": [
         {
+          "path": "cmd/lalmax-nvr/app_playback_services.go",
+          "line": 72,
+          "end_line": 85
+        },
+        {
+          "path": "cmd/lalmax-nvr/app_lifecycle.go",
+          "line": 220,
+          "end_line": 233
+        },
+        {
           "path": "docs/zh/architecture.md",
-          "line": 90,
-          "end_line": 102
-        },
-        {
-          "path": "cmd/lalmax-nvr/main.go",
-          "line": 718,
-          "end_line": 775
-        },
-        {
-          "path": "cmd/lalmax-nvr/main.go",
-          "line": 1619,
-          "end_line": 1666
+          "line": 92,
+          "end_line": 104
         }
       ],
       "row": 2,
@@ -151,19 +146,19 @@
       "tag": "embedded 同进程 / http 外部引擎",
       "sources": [
         {
-          "path": "cmd/lalmax-nvr/main.go",
-          "line": 640,
-          "end_line": 693
+          "path": "internal/media/types.go",
+          "line": 20,
+          "end_line": 33
         },
         {
-          "path": "cmd/lalmax-nvr/main.go",
-          "line": 2013,
-          "end_line": 2064
+          "path": "internal/media/runtime.go",
+          "line": 25,
+          "end_line": 38
         },
         {
           "path": "docs/zh/architecture.md",
-          "line": 76,
-          "end_line": 88
+          "line": 78,
+          "end_line": 90
         }
       ],
       "row": 1,
@@ -183,13 +178,13 @@
       "sources": [
         {
           "path": "docs/zh/architecture.md",
-          "line": 7,
-          "end_line": 15
+          "line": 9,
+          "end_line": 17
         },
         {
           "path": "docs/zh/architecture.md",
-          "line": 37,
-          "end_line": 57
+          "line": 39,
+          "end_line": 59
         },
         {
           "path": "go.mod",
@@ -212,19 +207,19 @@
       "tag": "计划控制写盘，不等于停流",
       "sources": [
         {
+          "path": "internal/recorder/segment_commit.go",
+          "line": 19,
+          "end_line": 32
+        },
+        {
+          "path": "internal/recorder/scheduler.go",
+          "line": 37,
+          "end_line": 50
+        },
+        {
           "path": "docs/zh/architecture.md",
-          "line": 104,
-          "end_line": 129
-        },
-        {
-          "path": "cmd/lalmax-nvr/main.go",
-          "line": 1318,
-          "end_line": 1407
-        },
-        {
-          "path": "cmd/lalmax-nvr/main.go",
-          "line": 1482,
-          "end_line": 1520
+          "line": 106,
+          "end_line": 131
         }
       ],
       "row": 3,
@@ -242,19 +237,19 @@
       "tag": "可选派生流与转发",
       "sources": [
         {
-          "path": "cmd/lalmax-nvr/main.go",
-          "line": 1000,
-          "end_line": 1025
+          "path": "cmd/lalmax-nvr/app_playback_services.go",
+          "line": 18,
+          "end_line": 31
         },
         {
           "path": "docs/zh/architecture.md",
-          "line": 145,
-          "end_line": 150
+          "line": 147,
+          "end_line": 152
         },
         {
           "path": "docs/zh/architecture.md",
-          "line": 193,
-          "end_line": 197
+          "line": 195,
+          "end_line": 199
         }
       ],
       "row": 3,
@@ -272,19 +267,19 @@
       "tag": "原子落盘 / 合并 / 回放 / 保留策略",
       "sources": [
         {
-          "path": "docs/zh/architecture.md",
-          "line": 104,
-          "end_line": 112
+          "path": "internal/storage/recording_commit.go",
+          "line": 171,
+          "end_line": 184
+        },
+        {
+          "path": "internal/storage/recording_commit.go",
+          "line": 232,
+          "end_line": 245
         },
         {
           "path": "docs/zh/architecture.md",
-          "line": 133,
-          "end_line": 150
-        },
-        {
-          "path": "cmd/lalmax-nvr/main.go",
-          "line": 540,
-          "end_line": 565
+          "line": 106,
+          "end_line": 114
         }
       ],
       "row": 4,
@@ -303,8 +298,8 @@
       "sources": [
         {
           "path": "docs/zh/architecture.md",
-          "line": 178,
-          "end_line": 191
+          "line": 180,
+          "end_line": 193
         },
         {
           "path": "docker-compose.yml",
@@ -327,19 +322,14 @@
       "tag": "设备、用户、计划、事件、录像索引",
       "sources": [
         {
-          "path": "cmd/lalmax-nvr/main.go",
-          "line": 486,
-          "end_line": 506
-        },
-        {
           "path": "internal/storage/db.go",
           "line": 76,
           "end_line": 142
         },
         {
           "path": "docs/zh/architecture.md",
-          "line": 13,
-          "end_line": 15
+          "line": 15,
+          "end_line": 17
         }
       ],
       "row": 3,

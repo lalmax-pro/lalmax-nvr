@@ -223,7 +223,8 @@ func (h *Handler) getCameraByID(ctx context.Context, cameraID string) (*storage.
 // --- GB28181 PTZ handlers ---
 
 func (h *Handler) handleGB28181PTZMove(w http.ResponseWriter, r *http.Request, cameraID, mode string, pan, tilt, zoom float64) {
-	if h.gb28181Server == nil {
+	gbServer := h.gbServerSnapshot()
+	if gbServer == nil {
 		writeError(w, http.StatusServiceUnavailable, "GB28181 not enabled")
 		return
 	}
@@ -269,7 +270,8 @@ func (h *Handler) handleGB28181PTZMove(w http.ResponseWriter, r *http.Request, c
 }
 
 func (h *Handler) handleGB28181PTZStop(w http.ResponseWriter, r *http.Request, cameraID string) {
-	if h.gb28181Server == nil {
+	gbServer := h.gbServerSnapshot()
+	if gbServer == nil {
 		writeError(w, http.StatusServiceUnavailable, "GB28181 not enabled")
 		return
 	}

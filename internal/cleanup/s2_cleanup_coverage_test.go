@@ -583,7 +583,7 @@ func TestS2OrphanCleanupBranches(t *testing.T) {
 		require.Equal(t, 0, cm.cleanOrphansForCamera(ctx, "cam1"))
 	})
 
-	t.Run("orphan directories and files are removed", func(t *testing.T) {
+	t.Run("orphan final files are reported; nothing is removed", func(t *testing.T) {
 		store := s2Store(t)
 		cameraID := "cam1"
 		require.NoError(t, store.EnsureCameraDir(cameraID))
@@ -612,19 +612,14 @@ func TestS2OrphanCleanupBranches(t *testing.T) {
 			},
 		}
 		cm := s2Manager(t, repo, store, defaultCleanupConfig(), metrics.NewMetrics())
-		require.Equal(t, 2, cm.cleanOrphansForCamera(ctx, cameraID))
-
-		for _, removed := range []string{orphanFile, orphanDir} {
-			_, statErr := os.Stat(removed)
-			require.True(t, os.IsNotExist(statErr), "%s should be reclaimed", removed)
-		}
-		for _, kept := range []string{recentFile, registered, unrelated, keptDir} {
+		require.Equal(t, 1, cm.cleanOrphansForCamera(ctx, cameraID))
+		for _, kept := range []string{orphanFile, orphanDir, recentFile, registered, unrelated, keptDir} {
 			_, statErr := os.Stat(kept)
 			require.NoError(t, statErr, "%s should survive", kept)
 		}
 	})
 
-	t.Run("removal failures are logged and skipped", func(t *testing.T) {
+	t.Run("read-only paths can be reported without writes", func(t *testing.T) {
 		if runtime.GOOS == "windows" {
 			t.Skip("directory permissions behave differently on Windows")
 		}
@@ -645,7 +640,7 @@ func TestS2OrphanCleanupBranches(t *testing.T) {
 		t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
 
 		cm := s2Manager(t, &s2FakeRepo{}, store, defaultCleanupConfig(), metrics.NewMetrics())
-		require.Equal(t, 0, cm.cleanOrphansForCamera(ctx, cameraID))
+		require.Equal(t, 1, cm.cleanOrphansForCamera(ctx, cameraID))
 	})
 }
 

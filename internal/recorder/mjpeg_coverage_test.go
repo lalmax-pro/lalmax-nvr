@@ -217,7 +217,7 @@ func TestCovMJPEG_CloseSegmentDBAndEvents(t *testing.T) {
 		}
 	})
 
-	t.Run("db insert error and close error", func(t *testing.T) {
+	t.Run("rename failure skips DB insert", func(t *testing.T) {
 		store := newHJStore(t)
 		store.closeErr = errors.New("rename failed")
 		db := &hjDB{err: errors.New("db down")}
@@ -233,7 +233,7 @@ func TestCovMJPEG_CloseSegmentDBAndEvents(t *testing.T) {
 		rec.closeCurrentSegment()
 
 		calls, recs := db.snapshot()
-		require.Equal(t, 1, calls)
+		require.Zero(t, calls)
 		require.Empty(t, recs)
 		require.Zero(t, rec.frameCount)
 	})

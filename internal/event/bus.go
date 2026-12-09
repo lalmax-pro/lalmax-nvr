@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"sync"
+	"sync/atomic"
 )
 
 // Topic constants for event types.
@@ -16,7 +17,7 @@ const (
 
 var (
 	ErrDuplicateSubscriber = errors.New("subscriber already registered for this topic")
-	ErrInvalidSubscriber = errors.New("event subscriber channel must be non-nil and buffered")
+	ErrInvalidSubscriber   = errors.New("event subscriber channel must be non-nil and buffered")
 )
 
 // subscriber holds a channel and its mutex.
@@ -33,6 +34,7 @@ type EventBus struct {
 	mu          sync.RWMutex
 	bufferSize  int
 	subscribers map[string][]*subscriber
+	dropped     atomic.Uint64
 }
 
 // NewEventBus creates an EventBus with the given buffer size.
@@ -115,11 +117,25 @@ func (b *EventBus) Publish(ctx context.Context, topic string, data interface{}) 
 			s.mu.Unlock()
 			continue
 		}
-		// Ring-buffer overflow: if channel full, drain one (oldest) then send.
-		if len(s.ch) == cap(s.ch) {
-			<-s.ch // drop oldest
+		// A consumer or another topic may be using the same caller-owned
+		// channel. Never infer that a later receive or send is ready from len.
+		select {
+		case s.ch <- evt:
+		default:
+			select {
+			case <-s.ch:
+				b.dropped.Add(1)
+			default:
+			}
+			select {
+			case s.ch <- evt:
+			default:
+				b.dropped.Add(1)
+			}
 		}
-		s.ch <- evt
 		s.mu.Unlock()
 	}
 }
+
+// Dropped returns the number of discarded subscriber deliveries.
+func (b *EventBus) Dropped() uint64 { return b.dropped.Load() }

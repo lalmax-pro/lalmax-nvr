@@ -23,7 +23,8 @@ var errGB28181StreamBindingConflict = errors.New("stream already bound to anothe
 // handleGB28181DeleteDevice removes only an offline SIP device and its
 // discovered channels, never camera records, recordings or stream history.
 func (h *Handler) handleGB28181DeleteDevice(w http.ResponseWriter, r *http.Request) {
-	if h.gb28181Server == nil {
+	gbServer := h.gbServerSnapshot()
+	if gbServer == nil {
 		writeError(w, http.StatusServiceUnavailable, "GB28181 server not available")
 		return
 	}
@@ -32,7 +33,7 @@ func (h *Handler) handleGB28181DeleteDevice(w http.ResponseWriter, r *http.Reque
 		writeError(w, http.StatusBadRequest, "device ID is required")
 		return
 	}
-	err := h.gb28181Server.GetDeviceStore().DeleteOfflineDevice(deviceID)
+	err := gbServer.GetDeviceStore().DeleteOfflineDevice(deviceID)
 	switch {
 	case errors.Is(err, gb28181.ErrDeviceNotExist):
 		writeError(w, http.StatusNotFound, err.Error())
@@ -51,11 +52,12 @@ func (h *Handler) handleGB28181DeleteDevice(w http.ResponseWriter, r *http.Reque
 
 // handleGB28181ListDevices returns all registered GB28181 devices.
 func (h *Handler) handleGB28181ListDevices(w http.ResponseWriter, r *http.Request) {
-	if h.gb28181Server == nil {
+	gbServer := h.gbServerSnapshot()
+	if gbServer == nil {
 		writeJSON(w, http.StatusOK, map[string]any{"devices": []any{}})
 		return
 	}
-	devices := h.gb28181Server.ListDevices()
+	devices := gbServer.ListDevices()
 	if len(devices) > 0 && h.mediaEngine != nil {
 		ctx, cancel := context.WithTimeout(r.Context(), 750*time.Millisecond)
 		defer cancel()
@@ -80,7 +82,8 @@ func (h *Handler) handleGB28181ListDevices(w http.ResponseWriter, r *http.Reques
 }
 
 func (h *Handler) handleGB28181Play(w http.ResponseWriter, r *http.Request) {
-	if h.gb28181Server == nil {
+	gbServer := h.gbServerSnapshot()
+	if gbServer == nil {
 		writeError(w, http.StatusServiceUnavailable, "GB28181 server not available")
 		return
 	}
@@ -99,7 +102,7 @@ func (h *Handler) handleGB28181Play(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	channelCameraID := gb28181.StreamID(req.DeviceID, req.ChannelID)
-	if _, ok := h.gb28181Server.GetDeviceStore().GetChannel(req.DeviceID, req.ChannelID); !ok {
+	if _, ok := gbServer.GetDeviceStore().GetChannel(req.DeviceID, req.ChannelID); !ok {
 		writeError(w, http.StatusNotFound, "GB28181 channel not found")
 		return
 	}
@@ -134,7 +137,7 @@ func (h *Handler) handleGB28181Play(w http.ResponseWriter, r *http.Request) {
 		InternalID: streamID,
 	}
 
-	ssrc, prepareCamera, err := h.gb28181Server.PlayOwned(playInput, req.Ensure)
+	ssrc, prepareCamera, err := gbServer.PlayOwned(playInput, req.Ensure)
 	if err != nil {
 		if writeGB28181CleanupError(w, err, http.StatusConflict) {
 			return
@@ -263,6 +266,7 @@ func (h *Handler) gb28181CameraForStream(ctx context.Context, channelCameraID, s
 }
 
 func (h *Handler) ensureGB28181Camera(ctx context.Context, deviceID, channelID, streamID string, requireChannelBinding bool) error {
+	gbServer := h.gbServerSnapshot()
 	channelCameraID := gb28181.StreamID(deviceID, channelID)
 	existing, bound, err := h.gb28181CameraForStream(ctx, channelCameraID, streamID)
 	if err != nil {
@@ -277,8 +281,8 @@ func (h *Handler) ensureGB28181Camera(ctx context.Context, deviceID, channelID, 
 	defaultName := fmt.Sprintf("GB28181 %s", channelID)
 	cameraName := defaultName
 
-	if h.gb28181Server != nil {
-		store := h.gb28181Server.GetDeviceStore()
+	if gbServer != nil {
+		store := gbServer.GetDeviceStore()
 		if store != nil {
 			if ch, ok := store.GetChannel(deviceID, channelID); ok && ch != nil {
 				if name := strings.TrimSpace(ch.Name); name != "" {
@@ -333,7 +337,8 @@ func writeGB28181CleanupError(w http.ResponseWriter, err error, status int) bool
 }
 
 func (h *Handler) handleGB28181StopPlay(w http.ResponseWriter, r *http.Request) {
-	if h.gb28181Server == nil {
+	gbServer := h.gbServerSnapshot()
+	if gbServer == nil {
 		writeError(w, http.StatusServiceUnavailable, "GB28181 server not available")
 		return
 	}
@@ -349,7 +354,7 @@ func (h *Handler) handleGB28181StopPlay(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusBadRequest, "device_id and channel_id are required")
 		return
 	}
-	if err := h.gb28181Server.StopPlay(&gb28181.StopPlayInput{DeviceID: req.DeviceID, ChannelID: req.ChannelID}); err != nil {
+	if err := gbServer.StopPlay(&gb28181.StopPlayInput{DeviceID: req.DeviceID, ChannelID: req.ChannelID}); err != nil {
 		if writeGB28181CleanupError(w, err, http.StatusInternalServerError) {
 			return
 		}
@@ -361,7 +366,8 @@ func (h *Handler) handleGB28181StopPlay(w http.ResponseWriter, r *http.Request) 
 }
 
 func (h *Handler) handleGB28181RecordInfo(w http.ResponseWriter, r *http.Request) {
-	if h.gb28181Server == nil {
+	gbServer := h.gbServerSnapshot()
+	if gbServer == nil {
 		writeError(w, http.StatusServiceUnavailable, "GB28181 server not available")
 		return
 	}
@@ -389,7 +395,7 @@ func (h *Handler) handleGB28181RecordInfo(w http.ResponseWriter, r *http.Request
 		writeError(w, http.StatusBadRequest, "invalid end_time")
 		return
 	}
-	records, err := h.gb28181Server.QueryRecordInfo(req.DeviceID, req.ChannelID, startTime, endTime)
+	records, err := gbServer.QueryRecordInfo(req.DeviceID, req.ChannelID, startTime, endTime)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -398,7 +404,8 @@ func (h *Handler) handleGB28181RecordInfo(w http.ResponseWriter, r *http.Request
 }
 
 func (h *Handler) handleGB28181Playback(w http.ResponseWriter, r *http.Request) {
-	if h.gb28181Server == nil {
+	gbServer := h.gbServerSnapshot()
+	if gbServer == nil {
 		writeError(w, http.StatusServiceUnavailable, "GB28181 server not available")
 		return
 	}
@@ -431,7 +438,7 @@ func (h *Handler) handleGB28181Playback(w http.ResponseWriter, r *http.Request) 
 	if streamID == "" {
 		streamID = gb28181.StreamID(req.DeviceID, req.ChannelID) + "_pb"
 	}
-	ssrc, err := h.gb28181Server.Playback(&gb28181.PlaybackInput{
+	ssrc, err := gbServer.Playback(&gb28181.PlaybackInput{
 		DeviceID:   req.DeviceID,
 		ChannelID:  req.ChannelID,
 		StreamMode: 0,
@@ -478,7 +485,8 @@ func (h *Handler) buildGB28181PlayURLs(ctx context.Context, streamID, appName st
 }
 
 func (h *Handler) handleGB28181PlaySpeed(w http.ResponseWriter, r *http.Request) {
-	if h.gb28181Server == nil {
+	gbServer := h.gbServerSnapshot()
+	if gbServer == nil {
 		writeError(w, http.StatusServiceUnavailable, "GB28181 server not available")
 		return
 	}
@@ -499,7 +507,7 @@ func (h *Handler) handleGB28181PlaySpeed(w http.ResponseWriter, r *http.Request)
 		writeError(w, http.StatusBadRequest, "speed must be 0.5, 1, 2, or 4")
 		return
 	}
-	if err := h.gb28181Server.PlaySpeed(&gb28181.PlaySpeedInput{DeviceID: req.DeviceID, ChannelID: req.ChannelID, Speed: req.Speed}); err != nil {
+	if err := gbServer.PlaySpeed(&gb28181.PlaySpeedInput{DeviceID: req.DeviceID, ChannelID: req.ChannelID, Speed: req.Speed}); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
@@ -508,7 +516,8 @@ func (h *Handler) handleGB28181PlaySpeed(w http.ResponseWriter, r *http.Request)
 }
 
 func (h *Handler) handleGB28181PlaySeek(w http.ResponseWriter, r *http.Request) {
-	if h.gb28181Server == nil {
+	gbServer := h.gbServerSnapshot()
+	if gbServer == nil {
 		writeError(w, http.StatusServiceUnavailable, "GB28181 server not available")
 		return
 	}
@@ -525,7 +534,7 @@ func (h *Handler) handleGB28181PlaySeek(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusBadRequest, "device_id and channel_id are required")
 		return
 	}
-	if err := h.gb28181Server.PlaySeek(&gb28181.PlaySeekInput{DeviceID: req.DeviceID, ChannelID: req.ChannelID, SeekTime: req.SeekTime}); err != nil {
+	if err := gbServer.PlaySeek(&gb28181.PlaySeekInput{DeviceID: req.DeviceID, ChannelID: req.ChannelID, SeekTime: req.SeekTime}); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
@@ -542,7 +551,8 @@ func (h *Handler) handleGB28181PlayResume(w http.ResponseWriter, r *http.Request
 }
 
 func (h *Handler) handleGB28181PlayPauseState(w http.ResponseWriter, r *http.Request, resume bool) {
-	if h.gb28181Server == nil {
+	gbServer := h.gbServerSnapshot()
+	if gbServer == nil {
 		writeError(w, http.StatusServiceUnavailable, "GB28181 server not available")
 		return
 	}
@@ -561,9 +571,9 @@ func (h *Handler) handleGB28181PlayPauseState(w http.ResponseWriter, r *http.Req
 	in := &gb28181.PlayPauseInput{DeviceID: req.DeviceID, ChannelID: req.ChannelID}
 	var err error
 	if resume {
-		err = h.gb28181Server.PlayResume(in)
+		err = gbServer.PlayResume(in)
 	} else {
-		err = h.gb28181Server.PlayPause(in)
+		err = gbServer.PlayPause(in)
 	}
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
@@ -603,7 +613,8 @@ func buildGB28181PTZCommand(direction string, speed float64) string {
 }
 
 func (h *Handler) sendGB28181PTZControl(ctx context.Context, deviceID, channelID, direction string, speed float64) error {
-	if h.gb28181Server == nil {
+	gbServer := h.gbServerSnapshot()
+	if gbServer == nil {
 		return fmt.Errorf("GB28181 server not available")
 	}
 	switch h.gb28181DeviceVersion(ctx, deviceID) {
@@ -615,23 +626,26 @@ func (h *Handler) sendGB28181PTZControl(ctx context.Context, deviceID, channelID
 }
 
 func (h *Handler) sendGB28181PTZControl2016(deviceID, channelID, direction string, speed float64) error {
+	gbServer := h.gbServerSnapshot()
 	ptzCmd := buildGB28181PTZCommand(direction, speed)
 	if ptzCmd == "" {
 		return fmt.Errorf("invalid direction")
 	}
-	return h.gb28181Server.PTZControl(deviceID, channelID, ptzCmd)
+	return gbServer.PTZControl(deviceID, channelID, ptzCmd)
 }
 
 func (h *Handler) sendGB28181PTZControl2022(deviceID, channelID, direction string, speed float64) error {
+	gbServer := h.gbServerSnapshot()
 	ptzCmd := buildGB28181PTZCommand(direction, speed)
 	if ptzCmd == "" {
 		return fmt.Errorf("invalid direction")
 	}
-	return h.gb28181Server.PTZControl(deviceID, channelID, ptzCmd)
+	return gbServer.PTZControl(deviceID, channelID, ptzCmd)
 }
 
 func (h *Handler) sendGB28181RecordControl(ctx context.Context, deviceID, channelID, command string) error {
-	if h.gb28181Server == nil {
+	gbServer := h.gbServerSnapshot()
+	if gbServer == nil {
 		return fmt.Errorf("GB28181 server not available")
 	}
 	switch h.gb28181DeviceVersion(ctx, deviceID) {
@@ -643,19 +657,22 @@ func (h *Handler) sendGB28181RecordControl(ctx context.Context, deviceID, channe
 }
 
 func (h *Handler) sendGB28181RecordControl2016(deviceID, channelID, command string) error {
-	return h.gb28181Server.RecordControl(deviceID, channelID, command)
+	gbServer := h.gbServerSnapshot()
+	return gbServer.RecordControl(deviceID, channelID, command)
 }
 
 func (h *Handler) sendGB28181RecordControl2022(deviceID, channelID, command string) error {
-	return h.gb28181Server.RecordControl(deviceID, channelID, command)
+	gbServer := h.gbServerSnapshot()
+	return gbServer.RecordControl(deviceID, channelID, command)
 }
 
 func (h *Handler) handleGB28181ListPlatforms(w http.ResponseWriter, r *http.Request) {
-	if h.gb28181Server == nil {
+	gbServer := h.gbServerSnapshot()
+	if gbServer == nil {
 		writeJSON(w, http.StatusOK, map[string]any{"platforms": []any{}})
 		return
 	}
-	pm := h.gb28181Server.GetPlatforms()
+	pm := gbServer.GetPlatforms()
 	if pm == nil {
 		writeJSON(w, http.StatusOK, map[string]any{"platforms": []any{}})
 		return
@@ -680,7 +697,8 @@ func (h *Handler) handleGB28181ListPlatforms(w http.ResponseWriter, r *http.Requ
 }
 
 func (h *Handler) handleGB28181AddPlatform(w http.ResponseWriter, r *http.Request) {
-	if h.gb28181Server == nil {
+	gbServer := h.gbServerSnapshot()
+	if gbServer == nil {
 		writeError(w, http.StatusServiceUnavailable, "GB28181 server not available")
 		return
 	}
@@ -712,13 +730,13 @@ func (h *Handler) handleGB28181AddPlatform(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	if req.DeviceGBID == "" {
-		req.DeviceGBID = h.gb28181Server.GetConfig().ID
+		req.DeviceGBID = gbServer.GetConfig().ID
 	}
 	if req.DeviceIP == "" {
-		req.DeviceIP = h.gb28181Server.GetConfig().MediaIP
+		req.DeviceIP = gbServer.GetConfig().MediaIP
 	}
 	if req.DevicePort == 0 {
-		req.DevicePort = h.gb28181Server.GetConfig().Port
+		req.DevicePort = gbServer.GetConfig().Port
 	}
 	if req.Expires == 0 {
 		req.Expires = 3600
@@ -732,7 +750,7 @@ func (h *Handler) handleGB28181AddPlatform(w http.ResponseWriter, r *http.Reques
 	if req.Transport == "" {
 		req.Transport = "UDP"
 	}
-	pm := h.gb28181Server.GetPlatforms()
+	pm := gbServer.GetPlatforms()
 	if pm == nil {
 		writeError(w, http.StatusInternalServerError, "platform manager not initialized")
 		return
@@ -765,7 +783,8 @@ func (h *Handler) handleGB28181AddPlatform(w http.ResponseWriter, r *http.Reques
 }
 
 func (h *Handler) handleGB28181DeletePlatform(w http.ResponseWriter, r *http.Request) {
-	if h.gb28181Server == nil {
+	gbServer := h.gbServerSnapshot()
+	if gbServer == nil {
 		writeError(w, http.StatusServiceUnavailable, "GB28181 server not available")
 		return
 	}
@@ -774,7 +793,7 @@ func (h *Handler) handleGB28181DeletePlatform(w http.ResponseWriter, r *http.Req
 		writeError(w, http.StatusBadRequest, "invalid id")
 		return
 	}
-	pm := h.gb28181Server.GetPlatforms()
+	pm := gbServer.GetPlatforms()
 	if pm == nil {
 		writeError(w, http.StatusInternalServerError, "platform manager not initialized")
 		return
@@ -788,7 +807,8 @@ func (h *Handler) handleGB28181DeletePlatform(w http.ResponseWriter, r *http.Req
 }
 
 func (h *Handler) handleGB28181StartBroadcast(w http.ResponseWriter, r *http.Request) {
-	if h.gb28181Server == nil {
+	gbServer := h.gbServerSnapshot()
+	if gbServer == nil {
 		writeError(w, http.StatusServiceUnavailable, "GB28181 server not available")
 		return
 	}
@@ -800,12 +820,12 @@ func (h *Handler) handleGB28181StartBroadcast(w http.ResponseWriter, r *http.Req
 		writeError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
-	bm := h.gb28181Server.GetBroadcastManager()
+	bm := gbServer.GetBroadcastManager()
 	if bm == nil {
 		writeError(w, http.StatusInternalServerError, "broadcast manager not initialized")
 		return
 	}
-	bs, err := bm.StartBroadcast(req.DeviceID, req.ChannelID, h.gb28181Server.GetDeviceStore())
+	bs, err := bm.StartBroadcast(req.DeviceID, req.ChannelID, gbServer.GetDeviceStore())
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -819,7 +839,8 @@ func (h *Handler) handleGB28181StartBroadcast(w http.ResponseWriter, r *http.Req
 }
 
 func (h *Handler) handleGB28181StopBroadcast(w http.ResponseWriter, r *http.Request) {
-	if h.gb28181Server == nil {
+	gbServer := h.gbServerSnapshot()
+	if gbServer == nil {
 		writeError(w, http.StatusServiceUnavailable, "GB28181 server not available")
 		return
 	}
@@ -831,7 +852,7 @@ func (h *Handler) handleGB28181StopBroadcast(w http.ResponseWriter, r *http.Requ
 		writeError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
-	bm := h.gb28181Server.GetBroadcastManager()
+	bm := gbServer.GetBroadcastManager()
 	if bm == nil {
 		writeError(w, http.StatusInternalServerError, "broadcast manager not initialized")
 		return
@@ -895,7 +916,8 @@ func (h *Handler) handleGB28181ListAlarms(w http.ResponseWriter, r *http.Request
 }
 
 func (h *Handler) handleGB28181StartDownload(w http.ResponseWriter, r *http.Request) {
-	if h.gb28181Server == nil {
+	gbServer := h.gbServerSnapshot()
+	if gbServer == nil {
 		writeError(w, http.StatusServiceUnavailable, "GB28181 server not available")
 		return
 	}
@@ -919,12 +941,12 @@ func (h *Handler) handleGB28181StartDownload(w http.ResponseWriter, r *http.Requ
 		writeError(w, http.StatusBadRequest, "invalid end_time")
 		return
 	}
-	dm := h.gb28181Server.GetDownloadManager()
+	dm := gbServer.GetDownloadManager()
 	if dm == nil {
 		writeError(w, http.StatusInternalServerError, "download manager not initialized")
 		return
 	}
-	ds, err := dm.StartDownload(req.DeviceID, req.ChannelID, startTime, endTime, h.gb28181Server.GetDeviceStore())
+	ds, err := dm.StartDownload(req.DeviceID, req.ChannelID, startTime, endTime, gbServer.GetDeviceStore())
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -934,7 +956,8 @@ func (h *Handler) handleGB28181StartDownload(w http.ResponseWriter, r *http.Requ
 }
 
 func (h *Handler) handleGB28181StopDownload(w http.ResponseWriter, r *http.Request) {
-	if h.gb28181Server == nil {
+	gbServer := h.gbServerSnapshot()
+	if gbServer == nil {
 		writeError(w, http.StatusServiceUnavailable, "GB28181 server not available")
 		return
 	}
@@ -947,7 +970,7 @@ func (h *Handler) handleGB28181StopDownload(w http.ResponseWriter, r *http.Reque
 		writeError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
-	dm := h.gb28181Server.GetDownloadManager()
+	dm := gbServer.GetDownloadManager()
 	if dm == nil {
 		writeError(w, http.StatusInternalServerError, "download manager not initialized")
 		return
@@ -961,7 +984,8 @@ func (h *Handler) handleGB28181StopDownload(w http.ResponseWriter, r *http.Reque
 }
 
 func (h *Handler) handleGB28181BatchDownload(w http.ResponseWriter, r *http.Request) {
-	if h.gb28181Server == nil {
+	gbServer := h.gbServerSnapshot()
+	if gbServer == nil {
 		writeError(w, http.StatusServiceUnavailable, "GB28181 server not available")
 		return
 	}
@@ -981,7 +1005,7 @@ func (h *Handler) handleGB28181BatchDownload(w http.ResponseWriter, r *http.Requ
 		writeError(w, http.StatusBadRequest, "device_id, channel_id and segments are required")
 		return
 	}
-	dm := h.gb28181Server.GetDownloadManager()
+	dm := gbServer.GetDownloadManager()
 	if dm == nil {
 		writeError(w, http.StatusInternalServerError, "download manager not initialized")
 		return
@@ -999,7 +1023,7 @@ func (h *Handler) handleGB28181BatchDownload(w http.ResponseWriter, r *http.Requ
 			errors = append(errors, fmt.Sprintf("segment %d: invalid end_time", i))
 			continue
 		}
-		ds, err := dm.StartDownload(req.DeviceID, req.ChannelID, startTime, endTime, h.gb28181Server.GetDeviceStore())
+		ds, err := dm.StartDownload(req.DeviceID, req.ChannelID, startTime, endTime, gbServer.GetDeviceStore())
 		if err != nil {
 			errors = append(errors, fmt.Sprintf("segment %d: %v", i, err))
 			continue
@@ -1040,7 +1064,8 @@ func (h *Handler) handleGB28181ListDownloads(w http.ResponseWriter, r *http.Requ
 }
 
 func (h *Handler) handleGB28181TalkWS(w http.ResponseWriter, r *http.Request) {
-	if h.gb28181Server == nil {
+	gbServer := h.gbServerSnapshot()
+	if gbServer == nil {
 		writeError(w, http.StatusServiceUnavailable, "GB28181 server not available")
 		return
 	}
@@ -1057,7 +1082,7 @@ func (h *Handler) handleGB28181TalkWS(w http.ResponseWriter, r *http.Request) {
 	case "2":
 		transportMode = gb28181.TransportTCPActive
 	}
-	tm := h.gb28181Server.GetTalkManager()
+	tm := gbServer.GetTalkManager()
 	if tm == nil {
 		writeError(w, http.StatusInternalServerError, "talk manager not initialized")
 		return
@@ -1065,7 +1090,7 @@ func (h *Handler) handleGB28181TalkWS(w http.ResponseWriter, r *http.Request) {
 	session, exists := tm.GetSession(deviceID, channelID)
 	if !exists {
 		var err error
-		session, err = tm.StartTalk(deviceID, channelID, transportMode, h.gb28181Server.GetDeviceStore())
+		session, err = tm.StartTalk(deviceID, channelID, transportMode, gbServer.GetDeviceStore())
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, err.Error())
 			return
@@ -1119,7 +1144,8 @@ func (h *Handler) handleGB28181StopTalkWhip(w http.ResponseWriter, r *http.Reque
 }
 
 func (h *Handler) handleGB28181TalkWhipState(w http.ResponseWriter, r *http.Request, start bool) {
-	if h.gb28181Server == nil {
+	gbServer := h.gbServerSnapshot()
+	if gbServer == nil {
 		writeError(w, http.StatusServiceUnavailable, "GB28181 server not available")
 		return
 	}
@@ -1137,7 +1163,7 @@ func (h *Handler) handleGB28181TalkWhipState(w http.ResponseWriter, r *http.Requ
 		writeError(w, http.StatusBadRequest, "device_id and channel_id are required")
 		return
 	}
-	tm := h.gb28181Server.GetTalkManager()
+	tm := gbServer.GetTalkManager()
 	if tm == nil {
 		writeError(w, http.StatusInternalServerError, "talk manager not initialized")
 		return
@@ -1161,7 +1187,7 @@ func (h *Handler) handleGB28181TalkWhipState(w http.ResponseWriter, r *http.Requ
 	session, exists := tm.GetSession(req.DeviceID, req.ChannelID)
 	if !exists {
 		var err error
-		session, err = tm.StartTalk(req.DeviceID, req.ChannelID, transportMode, h.gb28181Server.GetDeviceStore())
+		session, err = tm.StartTalk(req.DeviceID, req.ChannelID, transportMode, gbServer.GetDeviceStore())
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, err.Error())
 			return
@@ -1191,7 +1217,8 @@ func queryInt(r *http.Request, key string, fallback int) int {
 
 // handleGB28181PTZControl 处理PTZ控制请求
 func (h *Handler) handleGB28181PTZControl(w http.ResponseWriter, r *http.Request) {
-	if h.gb28181Server == nil {
+	gbServer := h.gbServerSnapshot()
+	if gbServer == nil {
 		writeError(w, http.StatusServiceUnavailable, "GB28181 server not available")
 		return
 	}
@@ -1225,7 +1252,8 @@ func (h *Handler) handleGB28181PTZControl(w http.ResponseWriter, r *http.Request
 
 // handleGB28181PTZPositionControl 处理PTZ精准位置控制请求
 func (h *Handler) handleGB28181PTZPositionControl(w http.ResponseWriter, r *http.Request) {
-	if h.gb28181Server == nil {
+	gbServer := h.gbServerSnapshot()
+	if gbServer == nil {
 		writeError(w, http.StatusServiceUnavailable, "GB28181 server not available")
 		return
 	}
@@ -1249,7 +1277,7 @@ func (h *Handler) handleGB28181PTZPositionControl(w http.ResponseWriter, r *http
 		return
 	}
 
-	if err := h.gb28181Server.PTZPositionControl(deviceID, channelID, body.HorizontalAngle, body.VerticalAngle, body.ZoomLevel); err != nil {
+	if err := gbServer.PTZPositionControl(deviceID, channelID, body.HorizontalAngle, body.VerticalAngle, body.ZoomLevel); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
@@ -1260,7 +1288,8 @@ func (h *Handler) handleGB28181PTZPositionControl(w http.ResponseWriter, r *http
 
 // handleGB28181PTZQueryPosition 处理PTZ位置查询请求
 func (h *Handler) handleGB28181PTZQueryPosition(w http.ResponseWriter, r *http.Request) {
-	if h.gb28181Server == nil {
+	gbServer := h.gbServerSnapshot()
+	if gbServer == nil {
 		writeError(w, http.StatusServiceUnavailable, "GB28181 server not available")
 		return
 	}
@@ -1273,7 +1302,7 @@ func (h *Handler) handleGB28181PTZQueryPosition(w http.ResponseWriter, r *http.R
 		return
 	}
 
-	if err := h.gb28181Server.QueryPTZPosition(deviceID, channelID); err != nil {
+	if err := gbServer.QueryPTZPosition(deviceID, channelID); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
@@ -1283,7 +1312,8 @@ func (h *Handler) handleGB28181PTZQueryPosition(w http.ResponseWriter, r *http.R
 
 // handleGB28181PresetSet 处理设置预置位请求
 func (h *Handler) handleGB28181PresetSet(w http.ResponseWriter, r *http.Request) {
-	if h.gb28181Server == nil {
+	gbServer := h.gbServerSnapshot()
+	if gbServer == nil {
 		writeError(w, http.StatusServiceUnavailable, "GB28181 server not available")
 		return
 	}
@@ -1303,7 +1333,7 @@ func (h *Handler) handleGB28181PresetSet(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	if err := h.gb28181Server.SetPreset(deviceID, channelID, presetID); err != nil {
+	if err := gbServer.SetPreset(deviceID, channelID, presetID); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
@@ -1314,7 +1344,8 @@ func (h *Handler) handleGB28181PresetSet(w http.ResponseWriter, r *http.Request)
 
 // handleGB28181PresetCall 处理调用预置位请求
 func (h *Handler) handleGB28181PresetCall(w http.ResponseWriter, r *http.Request) {
-	if h.gb28181Server == nil {
+	gbServer := h.gbServerSnapshot()
+	if gbServer == nil {
 		writeError(w, http.StatusServiceUnavailable, "GB28181 server not available")
 		return
 	}
@@ -1334,7 +1365,7 @@ func (h *Handler) handleGB28181PresetCall(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	if err := h.gb28181Server.CallPreset(deviceID, channelID, presetID); err != nil {
+	if err := gbServer.CallPreset(deviceID, channelID, presetID); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
@@ -1345,7 +1376,8 @@ func (h *Handler) handleGB28181PresetCall(w http.ResponseWriter, r *http.Request
 
 // handleGB28181PresetDelete 处理删除预置位请求
 func (h *Handler) handleGB28181PresetDelete(w http.ResponseWriter, r *http.Request) {
-	if h.gb28181Server == nil {
+	gbServer := h.gbServerSnapshot()
+	if gbServer == nil {
 		writeError(w, http.StatusServiceUnavailable, "GB28181 server not available")
 		return
 	}
@@ -1365,7 +1397,7 @@ func (h *Handler) handleGB28181PresetDelete(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	if err := h.gb28181Server.DeletePreset(deviceID, channelID, presetID); err != nil {
+	if err := gbServer.DeletePreset(deviceID, channelID, presetID); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
@@ -1376,7 +1408,8 @@ func (h *Handler) handleGB28181PresetDelete(w http.ResponseWriter, r *http.Reque
 
 // handleGB28181CruiseAddPoint 处理加入巡航点请求
 func (h *Handler) handleGB28181CruiseAddPoint(w http.ResponseWriter, r *http.Request) {
-	if h.gb28181Server == nil {
+	gbServer := h.gbServerSnapshot()
+	if gbServer == nil {
 		writeError(w, http.StatusServiceUnavailable, "GB28181 server not available")
 		return
 	}
@@ -1408,7 +1441,7 @@ func (h *Handler) handleGB28181CruiseAddPoint(w http.ResponseWriter, r *http.Req
 		return
 	}
 
-	if err := h.gb28181Server.CruiseAddPoint(deviceID, channelID, body.CruiseID, body.PresetID); err != nil {
+	if err := gbServer.CruiseAddPoint(deviceID, channelID, body.CruiseID, body.PresetID); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
@@ -1419,7 +1452,8 @@ func (h *Handler) handleGB28181CruiseAddPoint(w http.ResponseWriter, r *http.Req
 
 // handleGB28181CruiseDeletePoint 处理删除巡航点请求
 func (h *Handler) handleGB28181CruiseDeletePoint(w http.ResponseWriter, r *http.Request) {
-	if h.gb28181Server == nil {
+	gbServer := h.gbServerSnapshot()
+	if gbServer == nil {
 		writeError(w, http.StatusServiceUnavailable, "GB28181 server not available")
 		return
 	}
@@ -1451,7 +1485,7 @@ func (h *Handler) handleGB28181CruiseDeletePoint(w http.ResponseWriter, r *http.
 		return
 	}
 
-	if err := h.gb28181Server.CruiseDeletePoint(deviceID, channelID, body.CruiseID, body.PresetID); err != nil {
+	if err := gbServer.CruiseDeletePoint(deviceID, channelID, body.CruiseID, body.PresetID); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
@@ -1462,7 +1496,8 @@ func (h *Handler) handleGB28181CruiseDeletePoint(w http.ResponseWriter, r *http.
 
 // handleGB28181CruiseStart 处理开始巡航请求
 func (h *Handler) handleGB28181CruiseStart(w http.ResponseWriter, r *http.Request) {
-	if h.gb28181Server == nil {
+	gbServer := h.gbServerSnapshot()
+	if gbServer == nil {
 		writeError(w, http.StatusServiceUnavailable, "GB28181 server not available")
 		return
 	}
@@ -1482,7 +1517,7 @@ func (h *Handler) handleGB28181CruiseStart(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	if err := h.gb28181Server.CruiseStart(deviceID, channelID, cruiseID); err != nil {
+	if err := gbServer.CruiseStart(deviceID, channelID, cruiseID); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
@@ -1493,7 +1528,8 @@ func (h *Handler) handleGB28181CruiseStart(w http.ResponseWriter, r *http.Reques
 
 // handleGB28181CruiseStop 处理停止巡航请求
 func (h *Handler) handleGB28181CruiseStop(w http.ResponseWriter, r *http.Request) {
-	if h.gb28181Server == nil {
+	gbServer := h.gbServerSnapshot()
+	if gbServer == nil {
 		writeError(w, http.StatusServiceUnavailable, "GB28181 server not available")
 		return
 	}
@@ -1513,7 +1549,7 @@ func (h *Handler) handleGB28181CruiseStop(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	if err := h.gb28181Server.CruiseStop(deviceID, channelID, cruiseID); err != nil {
+	if err := gbServer.CruiseStop(deviceID, channelID, cruiseID); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
@@ -1524,7 +1560,8 @@ func (h *Handler) handleGB28181CruiseStop(w http.ResponseWriter, r *http.Request
 
 // handleGB28181Snapshot 处理图像抓拍请求
 func (h *Handler) handleGB28181Snapshot(w http.ResponseWriter, r *http.Request) {
-	if h.gb28181Server == nil {
+	gbServer := h.gbServerSnapshot()
+	if gbServer == nil {
 		writeError(w, http.StatusServiceUnavailable, "GB28181 server not available")
 		return
 	}
@@ -1537,7 +1574,7 @@ func (h *Handler) handleGB28181Snapshot(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	if err := h.gb28181Server.Snapshot(deviceID, channelID); err != nil {
+	if err := gbServer.Snapshot(deviceID, channelID); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
@@ -1548,7 +1585,8 @@ func (h *Handler) handleGB28181Snapshot(w http.ResponseWriter, r *http.Request) 
 
 // handleGB28181DeviceReset 处理设备复位请求
 func (h *Handler) handleGB28181DeviceReset(w http.ResponseWriter, r *http.Request) {
-	if h.gb28181Server == nil {
+	gbServer := h.gbServerSnapshot()
+	if gbServer == nil {
 		writeError(w, http.StatusServiceUnavailable, "GB28181 server not available")
 		return
 	}
@@ -1561,7 +1599,7 @@ func (h *Handler) handleGB28181DeviceReset(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	if err := h.gb28181Server.DeviceReset(deviceID, channelID); err != nil {
+	if err := gbServer.DeviceReset(deviceID, channelID); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
@@ -1572,7 +1610,8 @@ func (h *Handler) handleGB28181DeviceReset(w http.ResponseWriter, r *http.Reques
 
 // handleGB28181RecordControl 处理录像控制请求
 func (h *Handler) handleGB28181RecordControl(w http.ResponseWriter, r *http.Request) {
-	if h.gb28181Server == nil {
+	gbServer := h.gbServerSnapshot()
+	if gbServer == nil {
 		writeError(w, http.StatusServiceUnavailable, "GB28181 server not available")
 		return
 	}
@@ -1610,7 +1649,8 @@ func (h *Handler) handleGB28181RecordControl(w http.ResponseWriter, r *http.Requ
 
 // handleGB28181HomePosition 处理看守位设置请求
 func (h *Handler) handleGB28181HomePosition(w http.ResponseWriter, r *http.Request) {
-	if h.gb28181Server == nil {
+	gbServer := h.gbServerSnapshot()
+	if gbServer == nil {
 		writeError(w, http.StatusServiceUnavailable, "GB28181 server not available")
 		return
 	}
@@ -1643,7 +1683,7 @@ func (h *Handler) handleGB28181HomePosition(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	if err := h.gb28181Server.SetHomePosition(deviceID, channelID, body.Enabled, body.ResetTime, body.PresetIndex); err != nil {
+	if err := gbServer.SetHomePosition(deviceID, channelID, body.Enabled, body.ResetTime, body.PresetIndex); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
@@ -1654,7 +1694,8 @@ func (h *Handler) handleGB28181HomePosition(w http.ResponseWriter, r *http.Reque
 
 // handleGB28181DeviceInfoQuery 处理设备信息查询请求
 func (h *Handler) handleGB28181DeviceInfoQuery(w http.ResponseWriter, r *http.Request) {
-	if h.gb28181Server == nil {
+	gbServer := h.gbServerSnapshot()
+	if gbServer == nil {
 		writeError(w, http.StatusServiceUnavailable, "GB28181 server not available")
 		return
 	}
@@ -1667,7 +1708,7 @@ func (h *Handler) handleGB28181DeviceInfoQuery(w http.ResponseWriter, r *http.Re
 		return
 	}
 
-	if err := h.gb28181Server.DeviceInfoQuery(deviceID, channelID); err != nil {
+	if err := gbServer.DeviceInfoQuery(deviceID, channelID); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
@@ -1677,7 +1718,8 @@ func (h *Handler) handleGB28181DeviceInfoQuery(w http.ResponseWriter, r *http.Re
 
 // handleGB28181DeviceStatusQuery 处理设备状态查询请求
 func (h *Handler) handleGB28181DeviceStatusQuery(w http.ResponseWriter, r *http.Request) {
-	if h.gb28181Server == nil {
+	gbServer := h.gbServerSnapshot()
+	if gbServer == nil {
 		writeError(w, http.StatusServiceUnavailable, "GB28181 server not available")
 		return
 	}
@@ -1690,7 +1732,7 @@ func (h *Handler) handleGB28181DeviceStatusQuery(w http.ResponseWriter, r *http.
 		return
 	}
 
-	if err := h.gb28181Server.DeviceStatusQuery(deviceID, channelID); err != nil {
+	if err := gbServer.DeviceStatusQuery(deviceID, channelID); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
@@ -1700,7 +1742,8 @@ func (h *Handler) handleGB28181DeviceStatusQuery(w http.ResponseWriter, r *http.
 
 // handleGB28181DeviceConfigQuery 处理设备配置查询请求
 func (h *Handler) handleGB28181DeviceConfigQuery(w http.ResponseWriter, r *http.Request) {
-	if h.gb28181Server == nil {
+	gbServer := h.gbServerSnapshot()
+	if gbServer == nil {
 		writeError(w, http.StatusServiceUnavailable, "GB28181 server not available")
 		return
 	}
@@ -1713,7 +1756,7 @@ func (h *Handler) handleGB28181DeviceConfigQuery(w http.ResponseWriter, r *http.
 		return
 	}
 
-	if err := h.gb28181Server.DeviceConfigQuery(deviceID, channelID); err != nil {
+	if err := gbServer.DeviceConfigQuery(deviceID, channelID); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}

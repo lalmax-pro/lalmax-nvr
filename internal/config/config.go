@@ -1807,3 +1807,12 @@ func EncryptConfigFile(path string) ([]string, error) {
 
 	return plaintextFields, nil
 }
+
+// Clone returns an independent GB28181 configuration snapshot.
+func (c GB28181Config) Clone() GB28181Config {
+	if c.Enabled != nil {
+		enabled := *c.Enabled
+		c.Enabled = &enabled
+	}
+	return c
+}
