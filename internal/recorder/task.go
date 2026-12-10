@@ -66,6 +66,31 @@ type TaskManager struct {
 	mu              sync.Mutex
 	tasks           map[string]model.Recorder
 	explicitDerived map[string]bool // operator-owned derived recording tasks
+	transitions     map[string]*taskTransition
+	notifications   map[string][]taskNotification
+}
+
+// A transition reserves one stream through construction/start or through the
+// end of Stop. The result is immutable once done is closed.
+type taskTransition struct {
+	done     chan struct{}
+	stopping bool
+	rec      model.Recorder
+	err      error
+}
+
+func (t *taskTransition) wait(ctx context.Context) error {
+	select {
+	case <-t.done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+type taskNotification struct {
+	hook func(string, model.Recorder)
+	rec  model.Recorder
 }
 
 func NewTaskManager(engine media.Engine, store SegmentStore, db RecordingDB, m *metrics.Metrics, bus *event.EventBus, segmentDur time.Duration) *TaskManager {
@@ -73,14 +98,16 @@ func NewTaskManager(engine media.Engine, store SegmentStore, db RecordingDB, m *
 		segmentDur = DefaultSegmentDur
 	}
 	return &TaskManager{
-		engine:     engine,
-		store:      store,
-		db:         db,
-		metrics:    m,
-		eventBus:   bus,
-		segmentDur: segmentDur,
-		tasks:      make(map[string]model.Recorder),
+		engine:          engine,
+		store:           store,
+		db:              db,
+		metrics:         m,
+		eventBus:        bus,
+		segmentDur:      segmentDur,
+		tasks:           make(map[string]model.Recorder),
 		explicitDerived: make(map[string]bool),
+		transitions:     make(map[string]*taskTransition),
+		notifications:   make(map[string][]taskNotification),
 	}
 }
 
@@ -131,7 +158,11 @@ func (m *TaskManager) SetSkip(fn func(streamID string) bool) {
 	m.mu.Unlock()
 }
 
-// SetLifecycleHooks observes task start and stop. onStop runs before the recorder is stopped.
+// SetLifecycleHooks observes completed task starts and stops. Notifications
+// run in transition order per stream, outside the lifecycle reservation and
+// manager mutex. A hook can call back into the manager; any notifications it
+// causes for the same stream are delivered after the current hook returns.
+// A notification describes its recorder, not necessarily the current task.
 func (m *TaskManager) SetLifecycleHooks(onStart, onStop func(streamID string, rec model.Recorder)) {
 	m.mu.Lock()
 	m.onStart = onStart
@@ -168,23 +199,66 @@ func (m *TaskManager) ensure(ctx context.Context, streamID string, explicitDeriv
 	}
 
 	m.mu.Lock()
-	if !explicitDerived && m.skip != nil && m.skip(streamID) {
-		m.mu.Unlock()
+	skip := m.skip
+	m.mu.Unlock()
+	if !explicitDerived && skip != nil && skip(streamID) {
 		return nil
 	}
-	if _, ok := m.tasks[streamID]; ok {
+
+	var transition *taskTransition
+	for {
+		m.mu.Lock()
+		if busy := m.transitions[streamID]; busy != nil {
+			m.mu.Unlock()
+			if err := busy.wait(ctx); err != nil {
+				return err
+			}
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			continue
+		}
+		if m.tasks[streamID] != nil {
+			if explicitDerived {
+				m.explicitDerived[streamID] = true
+			}
+			m.mu.Unlock()
+			return nil
+		}
+		transition = &taskTransition{done: make(chan struct{})}
+		m.transitions[streamID] = transition
+		m.mu.Unlock()
+		break
+	}
+
+	rec, err := m.startRecorder(ctx, streamID)
+	m.mu.Lock()
+	drain := false
+	if err == nil {
+		m.tasks[streamID] = rec
 		if explicitDerived {
-			if m.explicitDerived == nil { m.explicitDerived = make(map[string]bool) }
 			m.explicitDerived[streamID] = true
 		}
-		m.mu.Unlock()
-		return nil
+		if m.metrics != nil {
+			m.metrics.ActiveCameras.Inc()
+		}
+		drain = m.enqueueNotificationLocked(streamID, m.onStart, rec)
 	}
+	m.finishTransitionLocked(streamID, transition, rec, err)
 	m.mu.Unlock()
+	if drain {
+		m.drainNotifications(streamID)
+	}
+	if err == nil {
+		taskLogger.InfoContext(ctx, "record task started", "stream_id", streamID)
+	}
+	return err
+}
 
+func (m *TaskManager) startRecorder(ctx context.Context, streamID string) (model.Recorder, error) {
 	rec, err := m.newRecorder(ctx, streamID)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	recorderCtx, recorderSpan := observability.StartBusinessSpan(ctx, "recorder.start",
 		attribute.String("nvr.stream.id", streamID),
@@ -192,34 +266,9 @@ func (m *TaskManager) ensure(ctx context.Context, streamID string, explicitDeriv
 	err = rec.Start(recorderCtx)
 	observability.EndBusinessSpan(recorderSpan, err)
 	if err != nil {
-		return fmt.Errorf("start record task %q: %w", streamID, err)
+		return nil, fmt.Errorf("start record task %q: %w", streamID, err)
 	}
-
-	m.mu.Lock()
-	if _, ok := m.tasks[streamID]; ok {
-		if explicitDerived {
-			if m.explicitDerived == nil { m.explicitDerived = make(map[string]bool) }
-			m.explicitDerived[streamID] = true
-		}
-		m.mu.Unlock()
-		_ = rec.Stop()
-		return nil
-	}
-	m.tasks[streamID] = rec
-	if explicitDerived {
-		if m.explicitDerived == nil { m.explicitDerived = make(map[string]bool) }
-		m.explicitDerived[streamID] = true
-	}
-	onStart := m.onStart
-	if m.metrics != nil {
-		m.metrics.ActiveCameras.Inc()
-	}
-	m.mu.Unlock()
-	if onStart != nil {
-		onStart(streamID, rec)
-	}
-	taskLogger.InfoContext(ctx, "record task started", "stream_id", streamID)
-	return nil
+	return rec, nil
 }
 
 // Stop tears down the record task and closes the in-process frame subscription.
@@ -236,27 +285,94 @@ func (m *TaskManager) Stop(ctx context.Context, streamID, reason string) (retErr
 	if streamID == "" {
 		return nil
 	}
+
+	var rec, expected model.Recorder
+	var transition *taskTransition
+	for {
+		m.mu.Lock()
+		rec = m.tasks[streamID]
+		if expected != nil && rec != expected {
+			m.mu.Unlock()
+			return nil // the generation we waited for is already gone
+		}
+		if busy := m.transitions[streamID]; busy != nil {
+			m.mu.Unlock()
+			if err := busy.wait(ctx); err != nil {
+				return err
+			}
+			if busy.stopping {
+				return busy.err // join this stop, not a subsequent generation
+			}
+			expected = busy.rec
+			if expected == nil {
+				return nil // start failed
+			}
+			continue
+		}
+		if rec == nil {
+			m.mu.Unlock()
+			return nil
+		}
+		transition = &taskTransition{done: make(chan struct{}), stopping: true}
+		m.transitions[streamID] = transition
+		m.mu.Unlock()
+		break
+	}
+
+	err := rec.Stop()
 	m.mu.Lock()
-	rec := m.tasks[streamID]
 	delete(m.tasks, streamID)
 	delete(m.explicitDerived, streamID)
-	onStop := m.onStop
-	if rec != nil && m.metrics != nil {
+	if m.metrics != nil {
 		m.metrics.ActiveCameras.Dec()
 	}
+	drain := m.enqueueNotificationLocked(streamID, m.onStop, rec)
+	m.finishTransitionLocked(streamID, transition, rec, err)
 	m.mu.Unlock()
-	if rec == nil {
-		return nil
+	if drain {
+		m.drainNotifications(streamID)
 	}
-	if onStop != nil {
-		onStop(streamID, rec)
-	}
-	if err := rec.Stop(); err != nil {
+	if err != nil {
 		taskLogger.Warn("record task stop failed", "stream_id", streamID, "reason", reason, "error", err)
 		return err
 	}
 	taskLogger.InfoContext(ctx, "record task stopped", "stream_id", streamID, "reason", reason)
 	return nil
+}
+
+func (m *TaskManager) finishTransitionLocked(streamID string, t *taskTransition, rec model.Recorder, err error) {
+	t.rec, t.err = rec, err
+	delete(m.transitions, streamID)
+	close(t.done)
+}
+
+// Map presence means a caller owns the drain, even while it is invoking the
+// last callback. Publish each notification before releasing its transition so
+// an older hook can never be delivered after the new generation's hook.
+func (m *TaskManager) enqueueNotificationLocked(streamID string, hook func(string, model.Recorder), rec model.Recorder) bool {
+	if hook == nil {
+		return false
+	}
+	queue, draining := m.notifications[streamID]
+	m.notifications[streamID] = append(queue, taskNotification{hook: hook, rec: rec})
+	return !draining
+}
+
+func (m *TaskManager) drainNotifications(streamID string) {
+	for {
+		m.mu.Lock()
+		queue := m.notifications[streamID]
+		if len(queue) == 0 {
+			delete(m.notifications, streamID)
+			m.mu.Unlock()
+			return
+		}
+		next := queue[0]
+		queue[0] = taskNotification{}
+		m.notifications[streamID] = queue[1:]
+		m.mu.Unlock()
+		next.hook(streamID, next.rec)
+	}
 }
 
 func (m *TaskManager) Running(streamID string) bool {
@@ -284,8 +400,12 @@ func (m *TaskManager) Status() map[string]model.RecorderStatus {
 		return out
 	}
 	m.mu.Lock()
-	defer m.mu.Unlock()
+	tasks := make(map[string]model.Recorder, len(m.tasks))
 	for id, rec := range m.tasks {
+		tasks[id] = rec
+	}
+	m.mu.Unlock()
+	for id, rec := range tasks {
 		out[id] = rec.Status()
 	}
 	return out
@@ -295,7 +415,9 @@ func (m *TaskManager) Status() map[string]model.RecorderStatus {
 // operator owner, independent of a recording plan. Stream loss and an
 // explicit stop still tear down the task and clear ownership.
 func (m *TaskManager) IsExplicitDerived(streamID string) bool {
-	if m == nil { return false }
+	if m == nil {
+		return false
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.explicitDerived[streamID] && m.tasks[streamID] != nil
@@ -339,9 +461,14 @@ func (m *TaskManager) StopAll() {
 		return
 	}
 	m.mu.Lock()
-	ids := make([]string, 0, len(m.tasks))
+	ids := make([]string, 0, len(m.tasks)+len(m.transitions))
 	for id := range m.tasks {
 		ids = append(ids, id)
+	}
+	for id, t := range m.transitions {
+		if !t.stopping {
+			ids = append(ids, id)
+		}
 	}
 	m.mu.Unlock()
 	for _, id := range ids {
