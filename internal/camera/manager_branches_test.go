@@ -99,7 +99,7 @@ type cam2Repo struct {
 	storage.CameraManagerRepository
 	failUpsert        bool
 	failExtras        bool
-	failBind          bool
+	failCreate        bool
 	failProfile       bool
 	failMetadata      bool
 	failActivation    bool
@@ -133,9 +133,9 @@ func (r *cam2Repo) SaveCameraExtras(context.Context, config.CameraConfig) error 
 	return nil
 }
 
-func (r *cam2Repo) BindStreamToCamera(context.Context, string, string) error {
-	if r.failBind {
-		return r.record("bind")
+func (r *cam2Repo) CreateCameraWithBinding(context.Context, config.CameraConfig, storage.CameraCreateMetadata) error {
+	if r.failCreate {
+		return r.record("create")
 	}
 	return nil
 }
@@ -715,29 +715,19 @@ func TestCam2StartRecorderHeldErrorBranches(t *testing.T) {
 func TestCam2AddCameraPersistenceBranches(t *testing.T) {
 	ctx := context.Background()
 
-	t.Run("upsert and extras failures", func(t *testing.T) {
-		repo := &cam2Repo{failUpsert: true, err: errors.New("upsert failed")}
-		cfg := &config.Config{Storage: config.StorageConfig{SegmentDuration: "bogus"}}
-		mgr := NewCameraManager(cfg, nil, repo, filepath.Join(t.TempDir(), "missing", "config.yaml"))
-		id, err := mgr.AddCamera(ctx, config.CameraConfig{
-			ID: "cam-upsert", Name: "Upsert", Protocol: "rtsp", Encoding: "h264",
-			URL: "rtsp://127.0.0.1:1/x", Enabled: false,
-		})
-		require.NoError(t, err)
-		require.Equal(t, "cam-upsert", id)
-		require.Contains(t, repo.calls, "upsert")
-	})
-
-	t.Run("profile name and extras and bind failures", func(t *testing.T) {
-		repo := &cam2Repo{failProfile: true, failExtras: true, failBind: true, err: errors.New("boom")}
+	t.Run("create failure leaves runtime untouched", func(t *testing.T) {
+		repo := &cam2Repo{failCreate: true, err: errors.New("camera transaction failed")}
 		cfg := &config.Config{Storage: config.StorageConfig{SegmentDuration: "1m"}}
 		mgr := NewCameraManager(cfg, nil, repo, "")
 		id, err := mgr.AddCamera(ctx, config.CameraConfig{
-			ID: "cam-extras", Protocol: "rtsp", Encoding: "h264", URL: "rtsp://127.0.0.1:1/x", Enabled: false,
+			ID: "cam-failed", Name: "Failed", Protocol: "rtsp", Encoding: "h264",
+			URL: "rtsp://127.0.0.1:1/x", Enabled: true,
 		})
-		require.NoError(t, err)
-		require.Equal(t, "cam-extras", id)
-		require.Contains(t, repo.calls, "extras")
+		require.ErrorIs(t, err, repo.err)
+		require.Empty(t, id)
+		require.Equal(t, []string{"create"}, repo.calls)
+		require.Empty(t, mgr.ListCameraConfigs())
+		require.Zero(t, mgr.RecorderCount())
 	})
 
 	t.Run("activation and stable id", func(t *testing.T) {

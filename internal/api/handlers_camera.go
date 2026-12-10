@@ -430,29 +430,23 @@ func (h *Handler) handleCreateCamera(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "camera manager not available")
 		return
 	}
-	id, err := h.camMgr.AddCamera(r.Context(), cam)
+	id, err := h.camMgr.AddCameraWithMetadata(r.Context(), cam, storage.CameraCreateMetadata{
+		Description: body.Description, Location: body.Location, Brand: body.Brand,
+		Model: body.Model, Serial: body.SerialNumber, ProfileName: body.ProfileName,
+	})
 	if err != nil {
 		var cae *model.CameraAlreadyExistsError
 		if errors.As(err, &cae) {
 			writeAPIError(w, http.StatusConflict, err)
+		} else if errors.Is(err, storage.ErrStreamAlreadyBound) {
+			writeError(w, http.StatusConflict, "stream already mapped to a camera")
 		} else {
-			writeError(w, http.StatusInternalServerError, fmt.Sprintf("failed to add camera: %v", err))
+			logger.Error("failed to add camera", "err", err)
+			writeError(w, http.StatusInternalServerError, "failed to add camera")
 		}
 		return
 	}
 	h.logOperation(r, "camera.create", "camera", id, "success", "camera created", map[string]any{"protocol": proto})
-	// Persist DB-only metadata fields
-	if body.Description != "" || body.Location != "" || body.Brand != "" || body.Model != "" || body.SerialNumber != "" {
-		if err := h.db.UpdateCameraMetadata(r.Context(), id, body.Description, body.Location, body.Brand, body.Model, body.SerialNumber, 0); err != nil {
-			logger.Warn("failed to set camera metadata", "camera_id", id, "error", err)
-		}
-	}
-	// Persist profile_name for ONVIF cameras
-	if body.ProfileName != "" {
-		if err := h.db.UpdateCameraProfileName(r.Context(), id, body.ProfileName); err != nil {
-			logger.Warn("failed to set profile name", "camera_id", id, "error", err)
-		}
-	}
 	// Return CameraRow with status
 	row, err := h.db.GetCamera(r.Context(), id)
 	if row != nil {

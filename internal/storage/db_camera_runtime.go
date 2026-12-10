@@ -20,6 +20,57 @@ func (d *DB) SaveCameraExtras(ctx context.Context, cam config.CameraConfig) erro
 	return err
 }
 
+// CameraCreateMetadata holds fields stored in the database but not in the
+// runtime camera configuration.
+type CameraCreateMetadata struct {
+	Description string
+	Location    string
+	Brand       string
+	Model       string
+	Serial      string
+	ProfileName string
+}
+
+// CreateCameraWithBinding inserts a new camera, its configuration, and its
+// stream ownership in one transaction. A conflicting claim leaves no camera
+// record behind. Existing camera IDs are never overwritten.
+func (d *DB) CreateCameraWithBinding(ctx context.Context, cam config.CameraConfig, meta CameraCreateMetadata) error {
+	cam.StreamID = config.IngestStreamID(cam)
+	cam.RTSPTransport = config.NormalizeRTSPTransport(cam.RTSPTransport)
+	raw, err := marshalCameraExtras(cam)
+	if err != nil {
+		return err
+	}
+	state := cam.ActivationState
+	if state == "" {
+		state = config.ActivationActive
+	}
+	enabled := 0
+	if cam.Enabled {
+		enabled = 1
+	}
+	tx, err := d.beginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	if _, err := tx.ExecContext(ctx, `INSERT INTO cameras
+		(id, name, protocol, encoding, rtsp_transport, url, username, password, enabled,
+		 onvif_endpoint, profile_token, stream_encoding, extras_json, activation_state, stable_id,
+		 description, location, brand, model, serial_number, profile_name)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		cam.ID, cam.Name, cam.Protocol, cam.Encoding, cam.RTSPTransport, cam.URL, cam.Username, cam.Password, enabled,
+		cam.ONVIFEndpoint, cam.ProfileToken, cam.StreamEncoding, raw, state, cam.StableID,
+		meta.Description, meta.Location, meta.Brand, meta.Model, meta.Serial, meta.ProfileName); err != nil {
+		return err
+	}
+	if err := claimStreamBinding(ctx, tx, cam.StreamID, cam.ID); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 // ListCameraConfigs returns runtime camera configs from the database (including passwords).
 func (d *DB) ListCameraConfigs(ctx context.Context) ([]config.CameraConfig, error) {
 	return listCameraConfigs(ctx, d.queryContext, "", "")

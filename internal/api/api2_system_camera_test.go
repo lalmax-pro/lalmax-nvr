@@ -3503,12 +3503,18 @@ func TestApi2SysCreateCameraEncodingAndLegacyErrors(t *testing.T) {
 		strings.NewReader(`{"name":"Bad URL","protocol":"http","url":"not-a-url"}`), "", "")
 	api2sysStatus(t, rr, http.StatusBadRequest)
 
-	// Metadata persistence failure is tolerated and still returns the camera.
+	// Creation returns the metadata committed with the camera.
 	rr = doRequest(t, h.Routes(), "POST", "/api/cameras", strings.NewReader(`{
-		"name":"Meta Fail","protocol":"http","url":"http://127.0.0.1:1/s.jpg","enabled":false,
+		"name":"With Metadata","protocol":"http","url":"http://127.0.0.1:1/s.jpg","enabled":false,
 		"description":"d","location":"l","brand":"b","model":"m","serial_number":"s","profile_name":"p"
 	}`), "", "")
 	api2sysStatus(t, rr, http.StatusCreated)
+	var created storage.CameraRow
+	parseJSON(t, rr, &created)
+	if created.Description != "d" || created.Location != "l" || created.Brand != "b" ||
+		created.Model != "m" || created.SerialNumber != "s" || created.ProfileName != "p" {
+		t.Fatalf("camera metadata not returned: %+v", created)
+	}
 }
 
 func TestApi2SysCameraConfigExtrasInjection(t *testing.T) {

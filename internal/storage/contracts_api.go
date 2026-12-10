@@ -48,6 +48,7 @@ type ArchiveManagementRepository interface {
 
 // APICameraRepository manages camera records and their stream bindings.
 type APICameraRepository interface {
+	CreateCameraWithBinding(ctx context.Context, cam config.CameraConfig, meta CameraCreateMetadata) error
 	BindStreamToCamera(ctx context.Context, streamID, cameraID string) error
 	DeleteCamera(ctx context.Context, cameraID string) error
 	GetBindingByCameraID(ctx context.Context, cameraID string) (*StreamBinding, error)

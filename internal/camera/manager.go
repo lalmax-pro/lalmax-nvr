@@ -1633,13 +1633,17 @@ func (cm *CameraManager) GetCameraConfig(cameraID string) *config.CameraConfig {
 // AddCamera adds a new camera to the manager and starts its recorder if enabled.
 // If cam.ID is empty, a new ID is generated automatically.
 // Returns the camera ID.
-func (cm *CameraManager) AddCamera(ctx context.Context, cam config.CameraConfig) (cameraID string, retErr error) {
+func (cm *CameraManager) AddCamera(ctx context.Context, cam config.CameraConfig) (string, error) {
+	return cm.AddCameraWithMetadata(ctx, cam, storage.CameraCreateMetadata{})
+}
+
+// AddCameraWithMetadata persists the complete camera before publishing its
+// config or starting runtime resources. The ID lock spans both steps.
+func (cm *CameraManager) AddCameraWithMetadata(ctx context.Context, cam config.CameraConfig, meta storage.CameraCreateMetadata) (cameraID string, retErr error) {
 	if cam.ID == "" {
 		cam.ID = GenerateCameraID()
 	}
-	if strings.TrimSpace(cam.StreamID) == "" {
-		cam.StreamID = cam.ID
-	}
+	cam.StreamID = config.IngestStreamID(cam)
 	cam.RTSPTransport = cameraRTSPTransport(cam)
 	ctx, span := observability.StartBusinessSpan(ctx, "camera.add",
 		attribute.String("nvr.camera.id", cam.ID),
@@ -1653,39 +1657,26 @@ func (cm *CameraManager) AddCamera(ctx context.Context, cam config.CameraConfig)
 	unlockCam := cm.lockCamera(cam.ID)
 	defer unlockCam()
 
-	cm.mu.Lock()
+	cm.mu.RLock()
 	for _, existing := range cm.cfg.Cameras {
 		if existing.ID == cam.ID {
-			cm.mu.Unlock()
+			cm.mu.RUnlock()
 			return "", &model.CameraAlreadyExistsError{CameraID: cam.ID}
 		}
 	}
-	cm.cfg.Cameras = append(cm.cfg.Cameras, cam)
-	cm.mu.Unlock()
+	cm.mu.RUnlock()
 
-	var profileName string
-	if cam.Protocol == "onvif" && cam.ONVIFEndpoint != "" {
-		profileName = cm.getONVIFProfileName(ctx, cam)
+	if cm.db != nil {
+		if meta.ProfileName == "" && cam.Protocol == "onvif" && cam.ONVIFEndpoint != "" {
+			meta.ProfileName = cm.getONVIFProfileName(ctx, cam)
+		}
+		if err := cm.db.CreateCameraWithBinding(ctx, cam, meta); err != nil {
+			return "", err
+		}
 	}
 
 	cm.mu.Lock()
-	if cm.db != nil {
-		if err := cm.db.UpsertCamera(ctx, cam.ID, cam.Name, string(cam.Protocol), cam.Encoding, cam.URL, cam.Username, cam.Password, cam.Enabled, cam.ONVIFEndpoint, cam.ProfileToken, cam.StreamEncoding, cameraRTSPTransport(cam)); err != nil {
-			logger.Error("failed to upsert camera record", "camera_id", cam.ID, "error", err)
-		} else {
-			if profileName != "" {
-				if err := cm.db.UpdateCameraProfileName(ctx, cam.ID, profileName); err != nil {
-					logger.Warn("failed to save profile name", "camera_id", cam.ID, "error", err)
-				}
-			}
-			if err := cm.db.SaveCameraExtras(ctx, cam); err != nil {
-				logger.Error("failed to save camera extras", "camera_id", cam.ID, "error", err)
-			}
-			if err := cm.db.BindStreamToCamera(ctx, cam.StreamID, cam.ID); err != nil {
-				logger.Error("failed to bind camera stream", "camera_id", cam.ID, "stream_id", cam.StreamID, "error", err)
-			}
-		}
-	}
+	cm.cfg.Cameras = append(cm.cfg.Cameras, cam)
 	shouldStart := cam.Enabled && cam.ActivationState != config.ActivationPending
 	segDur, err := time.ParseDuration(cm.cfg.Storage.SegmentDuration)
 	if err != nil {
@@ -1699,13 +1690,6 @@ func (cm *CameraManager) AddCamera(ctx context.Context, cam config.CameraConfig)
 		} else {
 			cm.afterRecorderStart(cam)
 		}
-	}
-
-	if cam.ActivationState != "" && cm.db != nil {
-		_ = cm.db.UpdateCameraActivation(ctx, cam.ID, cam.ActivationState)
-	}
-	if cam.StableID != "" && cm.db != nil {
-		_ = cm.db.UpdateCameraStableID(ctx, cam.ID, cam.StableID)
 	}
 
 	return cam.ID, nil

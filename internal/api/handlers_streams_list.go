@@ -1370,17 +1370,6 @@ func (h *Handler) handlePromoteStream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	existingBinding, err := h.db.GetStreamBinding(r.Context(), streamID)
-	if err != nil {
-		logger.Error("check existing stream binding failed", "stream_id", streamID, "err", err)
-		writeError(w, http.StatusInternalServerError, "failed to check stream binding")
-		return
-	}
-	if existingBinding != nil {
-		writeError(w, http.StatusConflict, "stream already mapped to a camera")
-		return
-	}
-
 	sourceType := h.inferPromoteSourceType(r.Context(), streamID, info)
 
 	encoding := ""
@@ -1429,32 +1418,22 @@ func (h *Handler) handlePromoteStream(w http.ResponseWriter, r *http.Request) {
 	}
 	config.ApplyCameraAudioDefault(&cam)
 
+	meta := storage.CameraCreateMetadata{Description: req.Description, Location: req.Location}
 	if h.camMgr != nil {
-		id, err := h.camMgr.AddCamera(r.Context(), cam)
-		if err != nil {
-			logger.Error("promote stream to camera via CameraManager failed", "stream_id", streamID, "err", err)
-			writeError(w, http.StatusInternalServerError, "failed to promote stream to camera")
-			return
-		}
-		cameraID = id
-	} else if err := h.db.UpsertCamera(r.Context(), cameraID, req.Name, sourceType, encoding, cameraURL, "", "", true, req.Description, req.Location, ""); err != nil {
+		cameraID, err = h.camMgr.AddCameraWithMetadata(r.Context(), cam, meta)
+	} else {
+		// Preserve the legacy protocol value exposed by DB-only handlers.
+		cam.Protocol = sourceType
+		err = h.db.CreateCameraWithBinding(r.Context(), cam, meta)
+	}
+	if errors.Is(err, storage.ErrStreamAlreadyBound) {
+		writeError(w, http.StatusConflict, "stream already mapped to a camera")
+		return
+	}
+	if err != nil {
 		logger.Error("promote stream to camera failed", "stream_id", streamID, "err", err)
 		writeError(w, http.StatusInternalServerError, "failed to promote stream to camera")
 		return
-	} else if err := h.db.SaveCameraExtras(r.Context(), cam); err != nil {
-		logger.Warn("failed to save promoted camera extras", "camera_id", cameraID, "error", err)
-	}
-
-	if err := h.db.BindStreamToCamera(r.Context(), streamID, cameraID); err != nil {
-		logger.Error("create stream binding for promoted camera failed", "stream_id", streamID, "camera_id", cameraID, "err", err)
-		writeError(w, http.StatusInternalServerError, "failed to create stream binding")
-		return
-	}
-
-	if req.Description != "" || req.Location != "" {
-		if err := h.db.UpdateCameraMetadata(r.Context(), cameraID, req.Description, req.Location, "", "", "", 0); err != nil {
-			logger.Warn("failed to set camera metadata", "camera_id", cameraID, "error", err)
-		}
 	}
 
 	writeJSON(w, http.StatusOK, map[string]string{
