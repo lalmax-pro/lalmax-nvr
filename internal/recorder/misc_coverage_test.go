@@ -272,17 +272,22 @@ func TestCovScheduler_DesiredStateAndErrorPaths(t *testing.T) {
 
 	t.Run("desired from planner and db", func(t *testing.T) {
 		s := NewRecordingScheduler(db)
-		desired := s.desiredState(ctx, planner)
+		desired, err := s.desiredState(ctx, planner)
+		require.NoError(t, err)
 		require.Equal(t, map[string]bool{"p1": true}, desired)
 
-		desired = s.desiredState(ctx, nil)
+		desired, err = s.desiredState(ctx, nil)
+		require.NoError(t, err)
 		require.Equal(t, map[string]bool{"p1": true}, desired)
 
-		// No planner and no db yields nil.
-		require.Nil(t, NewRecordingScheduler(nil).desiredState(ctx, nil))
+		// No planner and no db yields nil; actual load errors are distinct.
+		desired, err = NewRecordingScheduler(nil).desiredState(ctx, nil)
+		require.NoError(t, err)
+		require.Nil(t, desired)
 
 		errSched := NewRecordingScheduler(&covStateRepo{err: errors.New("query failed")})
-		require.Nil(t, errSched.desiredState(ctx, nil))
+		_, err = errSched.desiredState(ctx, nil)
+		require.ErrorContains(t, err, "query failed")
 	})
 
 	t.Run("check without tasks", func(t *testing.T) {
