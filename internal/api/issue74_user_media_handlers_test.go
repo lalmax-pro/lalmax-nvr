@@ -738,6 +738,16 @@ func TestIssue74VODSegmentServing(t *testing.T) {
 	require.Equal(t, "video/iso.segment", rr.Header().Get("Content-Type"))
 	require.NotZero(t, rr.Body.Len())
 
+	shifted := doRequest(t, h.Routes(), "GET", "/api/cameras/cam-serve/playback/rec-serve/f0-7.m4s?shift_ns=2000000000", nil, "", "")
+	require.Equal(t, http.StatusOK, shifted.Code)
+	require.Equal(t, rr.Body.Len(), shifted.Body.Len())
+	require.NotEqual(t, rr.Body.Bytes(), shifted.Body.Bytes())
+	for _, shift := range []string{"oops", "9223372036854775808", "-1000000000"} {
+		invalid := doRequest(t, h.Routes(), "GET", "/api/cameras/cam-serve/playback/rec-serve/f0-7.m4s?shift_ns="+shift, nil, "", "")
+		require.Equal(t, http.StatusBadRequest, invalid.Code)
+		require.Empty(t, invalid.Header().Get("Cache-Control"))
+	}
+
 	// Missing/out-of-range fragments fail explicitly, not as empty media.
 	for _, name := range []string{"f0-99.m4s", "f7-0.m4s", "f0-999999999999999999999.m4s"} {
 		rr = doRequest(t, h.Routes(), "GET", "/api/cameras/cam-serve/playback/rec-serve/"+name, nil, "", "")

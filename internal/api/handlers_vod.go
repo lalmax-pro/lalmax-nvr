@@ -1,6 +1,7 @@
 package api
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -210,6 +211,15 @@ func (h *Handler) handleVODFragment(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "fragment not found")
 		return
 	}
+	var shift time.Duration
+	if raw := r.URL.Query().Get("shift_ns"); raw != "" {
+		ns, err := strconv.ParseInt(raw, 10, 64)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "invalid fragment timeline shift")
+			return
+		}
+		shift = time.Duration(ns)
+	}
 	info, rec, ok := h.loadVODSegment(w, r)
 	if !ok {
 		return
@@ -227,7 +237,10 @@ func (h *Handler) handleVODFragment(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "video/iso.segment")
 	w.Header().Set("Cache-Control", "private, max-age=60")
-	if err := vod.WriteFragment(w, info, seq, first, last); err != nil {
+	if err := vod.WriteShiftedFragment(w, info, seq, first, last, shift); errors.Is(err, vod.ErrInvalidFragmentShift) {
+		w.Header().Del("Cache-Control")
+		writeError(w, http.StatusBadRequest, err.Error())
+	} else if err != nil {
 		logger.Warn("vod fragment failed", "error", err, "recording_id", rec.ID)
 	}
 }

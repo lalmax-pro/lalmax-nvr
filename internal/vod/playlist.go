@@ -63,14 +63,17 @@ func BuildPlaylist(cameraID string, items []PlaylistItem, fragmentBase string) s
 	}
 	fmt.Fprintf(&b, "#EXT-X-TARGETDURATION:%d\n", target)
 
+	shifts := playlistShifts(items)
+	seen := false
 	for i, it := range items {
 		if it.Recording == nil || len(it.Frags) == 0 {
 			continue
 		}
-		if i > 0 {
+		if seen {
 			// Separate init MAP (and any wall-clock gap) requires a discontinuity.
 			b.WriteString("#EXT-X-DISCONTINUITY\n")
 		}
+		seen = true
 		if !it.Recording.StartedAt.IsZero() {
 			start := it.Recording.StartedAt
 			if it.Info != nil {
@@ -81,9 +84,14 @@ func BuildPlaylist(cameraID string, items []PlaylistItem, fragmentBase string) s
 		recEsc := url.PathEscape(it.Recording.ID)
 		initURI := strings.ReplaceAll(fragmentBase, "{recId}", recEsc) + "/init.mp4"
 		fmt.Fprintf(&b, "#EXT-X-MAP:URI=\"%s\"\n", initURI)
+		var suffix string
+		if shifts != nil && shifts[i] != 0 {
+			// The URL identifies the translated bytes even across export windows.
+			suffix = fmt.Sprintf("?shift_ns=%d", shifts[i])
+		}
 		for _, f := range it.Frags {
 			fmt.Fprintf(&b, "#EXTINF:%.3f,\n", f.Duration.Seconds())
-			fmt.Fprintf(&b, "%s/f%d-%d.m4s\n", strings.ReplaceAll(fragmentBase, "{recId}", recEsc), f.First, f.Last)
+			fmt.Fprintf(&b, "%s/f%d-%d.m4s%s\n", strings.ReplaceAll(fragmentBase, "{recId}", recEsc), f.First, f.Last, suffix)
 		}
 	}
 	b.WriteString("#EXT-X-ENDLIST\n")

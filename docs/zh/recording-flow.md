@@ -241,3 +241,7 @@ MP4Muxer.WriteTimedSample(trackID, nalu, dts, pts, duration)
 视频 `duration` 取本访问单元相对上一帧的 DTS 差；同一访问单元里后面的 NAL 用 1ms。`cts = pts - dts`。CTS 全是 0，或音轨，就不写 `ctts`。`stss` 记录 H.264 NAL type 5 和 H.265 IRAP（type 16–21）。一个都没有，或者每一帧都是同步样本时，省略 `stss`（规范里没有 `stss` 表示全部都是同步样本）。
 
 小时合并 `internal/merge` 读的是已经关闭的片段。`merge.Manager` 订阅 `segment.completed`。`merge.rolling_enabled` 时，同一路在 `rolling_debounce`（默认 5s）内不再来新片段，就把本 UTC 小时窗口里的短片段追加进小时文件并改写 moov。`merge.enabled` 的周期扫描补更早的 pending 片段，片段要老于 `min_segment_age`，且同一窗口至少 `min_segments_to_merge` 段。合并按事件上的 `camera_id` 分组。组写入器发出的这个字段就是相机 ID。
+
+## HLS 跨录像文件回放
+
+当列表里的录像只有 AAC 音轨或无音轨时，回放和导出会将多个录像文件排到同一条媒体时间轴上。各录像仍保留自己的初始化段、断点标记和录像时刻。分片 URL 携带本列表使用的时间平移量，只改分片解码时间，不改样本及其显示时间偏移，避免不在 HLS 断点重置时钟的客户端漏掉后续录像。包含按需 G.711 转 AAC 的列表仍保留每个录像独立的媒体时间轴。

@@ -15,6 +15,7 @@ import (
 	"github.com/lalmax-pro/lalmax-nvr/internal/merge"
 )
 
+var ErrInvalidFragmentShift = errors.New("invalid fragment timeline shift")
 var ErrUnsupportedAudio = errors.New("recording audio is not supported by HLS; download the original recording")
 
 const TargetFragmentDur = 6 * time.Second
@@ -251,6 +252,12 @@ func (t *fragmentTrack) buildRun() error {
 
 // WriteFragment writes one CMAF media segment (moof+mdat) covering video samples [first, last].
 func WriteFragment(w io.Writer, info *merge.SegmentInfo, seq uint32, first, last int) error {
+	return WriteShiftedFragment(w, info, seq, first, last, 0)
+}
+
+// WriteShiftedFragment translates both track clocks without changing the
+// sample selection, composition offsets or media bytes.
+func WriteShiftedFragment(w io.Writer, info *merge.SegmentInfo, seq uint32, first, last int, shift time.Duration) error {
 	if info == nil || first < 0 || last < first || last >= len(info.Samples) {
 		return fmt.Errorf("invalid fragment range")
 	}
@@ -260,6 +267,15 @@ func WriteFragment(w io.Writer, info *merge.SegmentInfo, seq uint32, first, last
 	tracks := fragmentTracks(info, first, last)
 	var dataSize uint64
 	for i := range tracks {
+		rate := videoTimescale(info)
+		if tracks[i].id == audioTrackID {
+			rate = info.AudioTimescale
+		}
+		var ok bool
+		tracks[i].decode, ok = shiftDecodeTime(tracks[i].decode, shift, rate)
+		if !ok {
+			return ErrInvalidFragmentShift
+		}
 		if err := tracks[i].buildRun(); err != nil {
 			return err
 		}
