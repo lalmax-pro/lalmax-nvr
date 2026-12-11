@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/lalmax-pro/lalmax-nvr/internal/config"
 	"github.com/lalmax-pro/lalmax-nvr/internal/jt808"
 	"github.com/lalmax-pro/lalmax-nvr/internal/media"
 	"github.com/lalmax-pro/lalmax-nvr/internal/middleware"
@@ -1579,6 +1580,8 @@ func TestIssue74JT808Downlink(t *testing.T) {
 
 func TestIssue74VODUnsupportedAudioOffersOriginalDownload(t *testing.T) {
 	h, db := um74NewHandler(t)
+	h.config = &config.Config{}
+	h.config.Transcoding.FFmpegPath = filepath.Join(t.TempDir(), "missing-ffmpeg")
 	path := filepath.Join(h.store.RootDir(), "g711.mp4")
 	m := muxer.NewMP4Muxer(path)
 	video, err := m.AddH264Track(um74SPS, um74PPS)

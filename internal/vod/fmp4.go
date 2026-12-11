@@ -1,6 +1,7 @@
 package vod
 
 import (
+	"bytes"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -301,11 +302,15 @@ func WriteFragment(w io.Writer, info *merge.SegmentInfo, seq uint32, first, last
 	defer src.Close()
 	buf := make([]byte, 64*1024)
 	for _, track := range tracks {
+		var source io.ReaderAt = src
+		if track.id == audioTrackID && info.AudioData != nil {
+			source = bytes.NewReader(info.AudioData)
+		}
 		for _, s := range track.samples {
-			if _, err := src.Seek(s.Offset, io.SeekStart); err != nil {
-				return err
+			if s.Offset < 0 {
+				return fmt.Errorf("negative sample offset")
 			}
-			n, err := io.CopyBuffer(w, io.LimitReader(src, int64(s.Size)), buf)
+			n, err := io.CopyBuffer(w, io.NewSectionReader(source, s.Offset, int64(s.Size)), buf)
 			if err != nil {
 				return err
 			}

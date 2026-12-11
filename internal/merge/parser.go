@@ -37,6 +37,10 @@ type SegmentInfo struct {
 	// UnsupportedAudio is distinct from silence: regrouping this segment
 	// with the AAC-only writer would otherwise discard existing audio.
 	UnsupportedAudio bool
+	// G711 indicates a sole A-law or mu-law track eligible for VOD derivation.
+	G711 bool
+	// AudioData is playback-only derived AAC; sample offsets index this slice.
+	AudioData []byte
 
 	// Audio track fields (populated for a supported AAC track).
 	HasAudio         bool
@@ -70,6 +74,8 @@ type trackAccum struct {
 	// Audio codec fields
 	audioConfig []byte
 	isAAC       bool
+	audioEntry  string
+	entryCount  uint32
 
 	// Sample table fields
 	sttsEntries []mp4.SttsEntry
@@ -152,6 +158,11 @@ func parseSegment(filePath string, detectKeys bool) (*SegmentInfo, error) {
 				boxType, h.BoxInfo.Size, fileSize)
 		}
 
+		if current != nil && len(h.Path) == 7 && h.Path[0] == mp4.BoxTypeMoov() &&
+			h.Path[1] == mp4.BoxTypeTrak() && h.Path[2] == mp4.BoxTypeMdia() &&
+			h.Path[5] == mp4.BoxTypeStsd() {
+			current.audioEntry = boxType
+		}
 		if !h.BoxInfo.IsSupportedType() {
 			return nil, nil
 		}
@@ -192,6 +203,9 @@ func parseSegment(filePath string, detectKeys bool) (*SegmentInfo, error) {
 
 		case *mp4.Mdhd:
 			current.timescale = b.Timescale
+
+		case *mp4.Stsd:
+			current.entryCount = b.EntryCount
 
 		case *mp4.Stts:
 			current.sttsEntries = b.Entries
@@ -352,6 +366,12 @@ func parseSegment(filePath string, detectKeys bool) (*SegmentInfo, error) {
 	if audioTrackCount > 0 && (audioTrackCount != 1 || !audioTrack.isAAC || !audioTrack.hasStsz ||
 		audioTrack.timescale == 0 || len(audioTrack.audioConfig) == 0) {
 		info.UnsupportedAudio = true
+		if audioTrackCount == 1 && audioTrack.hasStsz && audioTrack.sampleCount > 0 &&
+			audioTrack.entryCount == 1 && audioTrack.timescale != 0 &&
+			(audioTrack.audioEntry == "alaw" || audioTrack.audioEntry == "ulaw") {
+			info.G711 = true
+			info.AudioTimelineOffset = timelineOffset(audioTrack, movieTimescale)
+		}
 		return info, nil
 	}
 	if audioTrack != nil {

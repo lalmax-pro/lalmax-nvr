@@ -25,6 +25,28 @@ func writeVODUnsupportedAudio(w http.ResponseWriter, recID string) {
 	})
 }
 
+// g711VODSource resolves the configured encoder and restricts the input to
+// recorded media under the storage root before FFmpeg opens it.
+func (h *Handler) g711VODSource(info *merge.SegmentInfo, path string) (string, string, error) {
+	if !info.G711 {
+		return "", "", vod.ErrUnsupportedAudio
+	}
+	ffmpeg, err := h.resolveSnapshotFFmpegPath()
+	if err != nil {
+		return "", "", err
+	}
+	path, err = storage.ValidatePath(h.store.RootDir(), path)
+	return ffmpeg, path, err
+}
+
+func (h *Handler) vodAudioAvailable(info *merge.SegmentInfo, path string) bool {
+	if !info.UnsupportedAudio {
+		return true
+	}
+	_, _, err := h.g711VODSource(info, path)
+	return err == nil
+}
+
 func (h *Handler) handleRecordingsTimeline(w http.ResponseWriter, r *http.Request) {
 	cameraID := r.URL.Query().Get("camera_id")
 	if cameraID == "" {
@@ -80,7 +102,7 @@ func (h *Handler) handleVODPlaylist(w http.ResponseWriter, r *http.Request) {
 		if err != nil || info == nil || len(info.Samples) == 0 {
 			continue
 		}
-		if info.UnsupportedAudio {
+		if !h.vodAudioAvailable(info, rec.FilePath) {
 			writeVODUnsupportedAudio(w, rec.ID)
 			return
 		}
@@ -144,7 +166,7 @@ func (h *Handler) handleVODExport(w http.ResponseWriter, r *http.Request) {
 		if len(frags) == 0 {
 			continue
 		}
-		if info.UnsupportedAudio {
+		if !h.vodAudioAvailable(info, rec.FilePath) {
 			writeVODUnsupportedAudio(w, rec.ID)
 			return
 		}
@@ -232,8 +254,15 @@ func (h *Handler) loadVODSegment(w http.ResponseWriter, r *http.Request) (*merge
 		return nil, nil, false
 	}
 	if info.UnsupportedAudio {
-		writeVODUnsupportedAudio(w, rec.ID)
-		return nil, nil, false
+		ffmpeg, path, err := h.g711VODSource(info, rec.FilePath)
+		if err == nil {
+			err = vod.DeriveG711Audio(r.Context(), ffmpeg, path, info)
+		}
+		if err != nil {
+			logger.Warn("VOD audio unavailable", "recording_id", rec.ID, "error", err)
+			writeVODUnsupportedAudio(w, rec.ID)
+			return nil, nil, false
+		}
 	}
 	info.FilePath = rec.FilePath
 	return info, rec, true
