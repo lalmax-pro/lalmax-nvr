@@ -60,8 +60,9 @@ type pullProxy struct {
 	rtspMode                 int
 	debugDumpPacket          string
 
-	startCount   int
-	lastHasOutTs int64
+	startCount     int
+	lastHasOutTs   int64
+	lastRTPRefresh time.Time
 
 	isSessionPulling bool // 是否正在pull，注意，这是一个内部状态，表示的是session的状态，而不是整体任务应该处于的状态
 	rtmpSession      *rtmp.PullSession
@@ -235,6 +236,7 @@ func (group *Group) pullIfNeeded() (string, error) {
 		rtspSession = rtsp.NewPullSession(group, func(option *rtsp.PullSessionOption) {
 			option.PullTimeoutMs = group.pullProxy.pullTimeoutMs
 			option.OverTcp = group.pullProxy.rtspMode == 0
+			option.RestartOnSourceChange = true
 			option.DigestAuthorizationBuilder = group.option.rtspDigestAuthorizationBuilder
 		}).WithOnDescribeResponse(func() {
 			err := group.AddRtspPullSession(rtspSession)
