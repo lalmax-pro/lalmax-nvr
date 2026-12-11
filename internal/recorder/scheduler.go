@@ -31,8 +31,8 @@ type RecordingScheduler struct {
 	eventActive      func(streamID string) bool
 	sourceReconciler func(ctx context.Context, desired map[string]bool, eventActive func(string) bool) bool
 	// writeSwitch owns disk writing for a stream that is already in lalmax.
-	// Returning true means the task manager must not start or stop that stream.
-	writeSwitch func(streamID string, want bool) bool
+	// handled suppresses starting a separate task; retry requests a bounded recheck.
+	writeSwitch func(ctx context.Context, streamID string, want bool) (handled, retry bool)
 }
 
 func NewRecordingScheduler(db storage.RecordingStateRepository) *RecordingScheduler {
@@ -74,7 +74,7 @@ func (s *RecordingScheduler) SetEventActive(fn func(streamID string) bool) {
 
 // SetWriteSwitch flips disk writing for streams the group recorder already subscribes to.
 // A true return tells the scheduler not to start a second record task for that stream.
-func (s *RecordingScheduler) SetWriteSwitch(fn func(streamID string, want bool) bool) {
+func (s *RecordingScheduler) SetWriteSwitch(fn func(context.Context, string, bool) (bool, bool)) {
 	s.mu.Lock()
 	s.writeSwitch = fn
 	s.mu.Unlock()
@@ -174,7 +174,7 @@ func (s *RecordingScheduler) run(ctx context.Context) {
 	}
 }
 
-// check reports whether a desired live stream needs a retry for its codec.
+// check reports whether a codec or a writer handoff is still pending.
 func (s *RecordingScheduler) check(ctx context.Context) bool {
 	ctx, span := observability.StartBusinessSpan(ctx, "recording.scheduler.reconcile")
 	var checkErr error
@@ -240,7 +240,7 @@ func (s *RecordingScheduler) check(ctx context.Context) bool {
 		streams[id] = true
 	}
 
-	retryCodec := false
+	retry := false
 	for id, taskRunning := range streams {
 		state := recording.StreamUnknown
 		if aliveKnown {
@@ -257,12 +257,27 @@ func (s *RecordingScheduler) check(ctx context.Context) bool {
 			in.EventActive = eventActive(id)
 		}
 		d := recording.Decide(in)
-		groupOwnsWriter := d.UpdateGroup && writeSwitch != nil && writeSwitch(id, d.GroupWrites)
-		if d.EnsureTask && !groupOwnsWriter {
+		handled := false
+		if d.UpdateGroup && writeSwitch != nil {
+			var pending bool
+			handled, pending = writeSwitch(ctx, id, d.GroupWrites)
+			retry = retry || pending
+		}
+		ensure := d.EnsureTask
+		if d.GroupWrites && !handled && taskRunning && !in.ExplicitDerived {
+			changed, err := tasks.retireStaleOwner(ctx, id)
+			if err != nil {
+				schedLogger.Warn("record task owner handoff pending", "stream_id", id, "error", err)
+				retry = true
+				continue
+			}
+			ensure = ensure || changed
+		}
+		if ensure && !handled {
 			if err := tasks.Ensure(ctx, id); err != nil {
 				schedLogger.Debug("record task ensure failed", "stream_id", id, "error", err)
 				if errors.Is(err, ErrStreamCodecNotReady) {
-					retryCodec = true
+					retry = true
 				}
 			}
 		}
@@ -280,7 +295,7 @@ func (s *RecordingScheduler) check(ctx context.Context) bool {
 			}
 		}
 	}
-	return retryCodec
+	return retry
 }
 
 func (s *RecordingScheduler) desiredState(ctx context.Context, planner *RecordingPlanner) (map[string]bool, error) {

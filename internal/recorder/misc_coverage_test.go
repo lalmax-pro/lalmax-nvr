@@ -324,9 +324,9 @@ func TestCovScheduler_DesiredStateAndErrorPaths(t *testing.T) {
 		s.SetTasks(tasks)
 		s.SetAliveStreams(func(context.Context) ([]string, error) { return []string{"p1"}, nil })
 		var switchArgs []string
-		s.SetWriteSwitch(func(streamID string, want bool) bool {
+		s.SetWriteSwitch(func(_ context.Context, streamID string, want bool) (bool, bool) {
 			switchArgs = append(switchArgs, streamID)
-			return true
+			return true, false
 		})
 		s.check(ctx)
 		require.Equal(t, []string{"p1"}, switchArgs)

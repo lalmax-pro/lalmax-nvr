@@ -97,8 +97,8 @@ type CameraManager struct {
 	// recordTasks owns H264/H265 recording for lalmax streams. When set, this
 	// manager only starts ingest for those protocols.
 	recordTasks *recorder.TaskManager
-	// streamEventsRestored reconciles changes missed while the event feed was down.
-	streamEventsRestored func()
+	// recordingReconcile reconciles changes missed while the event feed was down.
+	recordingReconcile func()
 	// groupWriter subscribes to the lalmax group and flips a write switch.
 	// Adaptive plans stay on recordTasks.
 	groupWriter    *recorder.GroupWriter
@@ -206,6 +206,14 @@ func (cm *CameraManager) SetGroupWriter(w *recorder.GroupWriter) {
 			(cm.recordTasks == nil || !cm.recordTasks.HasWriter(config.IngestStreamID(*cam))) &&
 			cm.shouldRecordCamera(id)
 	})
+	w.SetWriteGuard(func(cameraID, streamID string) bool {
+		cm.mu.RLock()
+		defer cm.mu.RUnlock()
+		cam := cm.getCameraConfigByID(cameraID)
+		return cam != nil && config.IngestStreamID(*cam) == streamID &&
+			!cm.pausedRecorders[cameraID] &&
+			(cm.recordTasks == nil || !cm.recordTasks.HasWriter(streamID))
+	})
 	w.SetAccept(func(cam config.CameraConfig) bool {
 		if !recorder.CameraUsesGroupRecording(cam) {
 			return false
@@ -228,11 +236,31 @@ func (cm *CameraManager) SetRecordTasks(t *recorder.TaskManager) {
 	cm.mu.Unlock()
 }
 
-// SetStreamEventsRestored supplies a callback for reconciling after event subscription.
-func (cm *CameraManager) SetStreamEventsRestored(fn func()) {
+// SetRecordingReconciler wires the plan scheduler before the manager starts.
+func (cm *CameraManager) SetRecordingReconciler(fn func()) {
 	cm.mu.Lock()
-	cm.streamEventsRestored = fn
+	cm.recordingReconcile = fn
 	cm.mu.Unlock()
+}
+
+// kickRecording is safe under a camera lifecycle lock. The callback only
+// signals the scheduler; it must not run reconciliation inline.
+func (cm *CameraManager) kickRecording() bool {
+	cm.mu.RLock()
+	reconcile := cm.recordingReconcile
+	cm.mu.RUnlock()
+	if reconcile == nil {
+		return false
+	}
+	reconcile()
+	return true
+}
+
+func (cm *CameraManager) UsesScheduledRecording(cam config.CameraConfig) bool {
+	cm.mu.RLock()
+	wired := cm.recordingReconcile != nil
+	cm.mu.RUnlock()
+	return wired && (cm.groupCovers(cam) || cm.RecordsViaTask(cam))
 }
 
 func (cm *CameraManager) recordTaskManager() *recorder.TaskManager {
@@ -1148,7 +1176,7 @@ func (cm *CameraManager) startGroupRecording(ctx context.Context, cam config.Cam
 		cm.mu.Unlock()
 	}
 	cm.mu.RLock()
-	writing := cm.shouldRecordCamera(cam.ID) &&
+	writing := !cm.pausedRecorders[cam.ID] && cm.shouldRecordCamera(cam.ID) &&
 		(cm.recordTasks == nil || !cm.recordTasks.HasWriter(config.IngestStreamID(cam)))
 	cm.mu.RUnlock()
 	if cm.groupWriter != nil {
@@ -2432,12 +2460,13 @@ func (cm *CameraManager) PauseRecording(ctx context.Context, cameraID string) er
 		if already {
 			return nil
 		}
-		if cm.groupWriter != nil {
-			cm.groupWriter.SetStreamWriting(cameraID, config.IngestStreamID(camCopy), false)
-		}
 		cm.mu.Lock()
 		cm.pausedRecorders[cameraID] = true
 		cm.mu.Unlock()
+		if cm.groupWriter != nil {
+			cm.groupWriter.SetStreamWriting(cameraID, config.IngestStreamID(camCopy), false)
+		}
+		cm.kickRecording()
 		logger.Info("paused recording for camera", "camera_id", cameraID)
 		return nil
 	}
@@ -2446,10 +2475,11 @@ func (cm *CameraManager) PauseRecording(ctx context.Context, cameraID string) er
 		if already {
 			return nil
 		}
-		cm.stopRecordTask(ctx, camCopy, recorder.ReasonPlanInactive)
 		cm.mu.Lock()
 		cm.pausedRecorders[cameraID] = true
 		cm.mu.Unlock()
+		cm.stopRecordTask(ctx, camCopy, recorder.ReasonPlanInactive)
+		cm.kickRecording()
 		logger.Info("paused recording for camera", "camera_id", cameraID)
 		return nil
 	}
@@ -2512,7 +2542,7 @@ func (cm *CameraManager) ResumeRecording(ctx context.Context, cameraID string) e
 		cm.mu.Lock()
 		delete(cm.pausedRecorders, cameraID)
 		cm.mu.Unlock()
-		if cm.groupWriter != nil {
+		if !cm.kickRecording() && cm.groupWriter != nil {
 			cm.groupWriter.SetStreamWriting(cameraID, config.IngestStreamID(camCopy), true)
 			cm.groupWriter.AttachCameraContext(ctx, camCopy)
 		}
@@ -2527,6 +2557,9 @@ func (cm *CameraManager) ResumeRecording(ctx context.Context, cameraID string) e
 		cm.mu.Lock()
 		delete(cm.pausedRecorders, cameraID)
 		cm.mu.Unlock()
+		if cm.kickRecording() {
+			return nil
+		}
 		if tasks := cm.recordTaskManager(); tasks != nil {
 			if err := tasks.Ensure(ctx, cm.ingestStreamID(camCopy)); err != nil {
 				logger.Debug("record task resume deferred", "camera_id", cameraID, "error", err)
@@ -3152,12 +3185,7 @@ func (cm *CameraManager) MonitorStreamEvents(ctx context.Context) {
 	}
 
 	streamhook.MonitorLifecycle(ctx, cm.mediaEngine, func() {
-		cm.mu.RLock()
-		reconcile := cm.streamEventsRestored
-		cm.mu.RUnlock()
-		if reconcile != nil {
-			reconcile()
-		}
+		cm.kickRecording()
 	}, cm.handleStreamEvent)
 }
 
@@ -3171,6 +3199,7 @@ func (cm *CameraManager) handleStreamEvent(ctx context.Context, ev media.Event) 
 	if state == recording.StreamUnknown {
 		return
 	}
+	defer cm.kickRecording()
 	if tasks := cm.recordTaskManager(); tasks != nil {
 		tasks.ObservePublisher(ctx, ev.StreamID, state)
 	}

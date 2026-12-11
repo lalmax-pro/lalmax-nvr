@@ -57,6 +57,7 @@ func (cm *CameraManager) setCameraStream(ctx context.Context, cameraID, streamID
 	cam.StreamID = streamID
 	current := *cam
 	writer := cm.groupWriter
+	scheduled := cm.recordingReconcile != nil
 	_, pending := cm.bindingRetries[cameraID]
 	if changed && (cm.recorders[cameraID] != nil || pending) {
 		retry := cm.bindingRetries[cameraID]
@@ -65,9 +66,16 @@ func (cm *CameraManager) setCameraStream(ctx context.Context, cameraID, streamID
 	}
 	cm.mu.Unlock()
 
-	if changed && writer != nil {
-		// Reconcile only the recording subscription. Do not stop either publisher.
-		writer.AttachCameraContext(ctx, current)
+	if changed {
+		// Plans stay with their streams. Retire the previous binding's write
+		// intent and let the scheduler apply the current plan to the new one.
+		if writer != nil {
+			if scheduled {
+				writer.SetStreamWriting(cameraID, streamID, false)
+			}
+			writer.AttachCameraContext(ctx, current)
+		}
+		cm.kickRecording()
 	}
 
 	// Retain the synchronous fast path, but the response reports the commit,

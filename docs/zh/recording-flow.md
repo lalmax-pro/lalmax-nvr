@@ -169,17 +169,7 @@ group.AddSubscriber(SubscriberInfo{SubscriberID, Protocol}, recSubscriber)
 3. `aliveRecordingStreams`
 4. 对每条仍在的流：`want = desired[id] || eventActive(id)`
 
-有 `SetWriteSwitch` 时，先走这个函数。`App.Start` 里的实现：
-
-```text
-cam = CameraManager.CameraByStream(streamID)
-cam 为空，或 groupWriter.Covers(cam) 为假 → 返回 false，交给 TaskManager
-否则 groupWriter.SetWriting(cam.ID, want)
-     groupWriter.AttachCamera(cam)
-     返回 true
-```
-
-返回 true 表示这一路已经由组写入器处理，`check` 不再 `tasks.Ensure`。返回 false 且 `want` 为真才 `Ensure`。
+换绑、计划变更和流上线/下线都会唤醒调度器。`SetWriteSwitch` 在相机生命周期锁内复核当前绑定；相机手动暂停时，有效计划也不能启动写入。组写入接管前先结束该流的自动独立任务，锁忙或交接未完成时退避重试。对不经组写入的自动任务，若流的录像归属已变则收段后按新归属重建；旧流的计划不会随绑定迁移。重启按持久化绑定和计划重建，手动暂停标记本身不跨进程。
 
 已经在跑的 record task 另有一段：流不在了就 `Stop(id, stream_down)`；`want` 为假就 `Stop(id, plan_inactive)`。组写入器覆盖的流不会出现在 `RunningIDs` 里，所以计划关掉时只拨 `SetWriting(false)`，订阅继续留着。
 
@@ -219,7 +209,7 @@ sequenceDiagram
 | 操作 | 组写入器覆盖的相机 | record task 的相机 | MJPEG / HTTP JPEG / 延时摄影 |
 |------|--------------------|--------------------|------------------------------|
 | `PauseRecording` | `SetWriting(false)`，拉流保持，`pausedRecorders` 记一笔 | `TaskManager.Stop(plan_inactive)`，拉流保持 | 录像器 `Pause`，或停掉录像器 |
-| `ResumeRecording` | 清掉暂停标记，`SetWriting(true)`，再 `AttachCamera` | `TaskManager.Ensure` | 录像器 `Resume`，或新建录像器 |
+| `ResumeRecording` | 清掉暂停标记，唤醒计划调度器 | 清掉暂停标记，唤醒计划调度器 | 录像器 `Resume`，或新建录像器 |
 | `StopCamera` | 停拉流，`Detach`，再 `stopRecordTask(device_stopped)` | 停拉流，`Stop(device_stopped)` | 停拉流并停录像器 |
 | 流停止事件 | `Detach`。拉流若会重试，group 再出现时 `Attach` | `Stop(stream_down)`，流回来且仍要录时再 `Ensure` | 设备侧录像器自己的重连 |
 | 进程退出 | `Close`：全部 `RemoveSubscriber`，最多等 5 秒收段 | `StopAll(shutdown)` | 随相机管理器停止 |

@@ -200,14 +200,8 @@ func (m *TaskManager) ensure(ctx context.Context, streamID string, explicitDeriv
 		return nil
 	}
 
-	m.mu.Lock()
-	skip := m.skip
-	m.mu.Unlock()
-	if !explicitDerived && skip != nil && skip(streamID) {
-		return nil
-	}
-
 	var transition *taskTransition
+	var skip func(string) bool
 	for {
 		m.mu.Lock()
 		if busy := m.transitions[streamID]; busy != nil {
@@ -229,8 +223,19 @@ func (m *TaskManager) ensure(ctx context.Context, streamID string, explicitDeriv
 		}
 		transition = &taskTransition{done: make(chan struct{})}
 		m.transitions[streamID] = transition
+		skip = m.skip
 		m.mu.Unlock()
 		break
+	}
+
+	// Publish the transition before checking ownership. A simultaneous group
+	// handoff either sees this transition or has already made Ensure ineligible.
+	// Do not call skip with m.mu held: it consults the camera manager.
+	if !explicitDerived && skip != nil && skip(streamID) {
+		m.mu.Lock()
+		m.finishTransitionLocked(streamID, transition, nil, nil)
+		m.mu.Unlock()
+		return nil
 	}
 
 	rec, err := m.startRecorder(ctx, streamID)
@@ -274,7 +279,11 @@ func (m *TaskManager) startRecorder(ctx context.Context, streamID string) (model
 }
 
 // Stop tears down the record task and closes the in-process frame subscription.
-func (m *TaskManager) Stop(ctx context.Context, streamID, reason string) (retErr error) {
+func (m *TaskManager) Stop(ctx context.Context, streamID, reason string) error {
+	return m.stop(ctx, streamID, reason, nil)
+}
+
+func (m *TaskManager) stop(ctx context.Context, streamID, reason string, expected model.Recorder) (retErr error) {
 	if m == nil {
 		return nil
 	}
@@ -288,7 +297,7 @@ func (m *TaskManager) Stop(ctx context.Context, streamID, reason string) (retErr
 		return nil
 	}
 
-	var rec, expected model.Recorder
+	var rec model.Recorder
 	var transition *taskTransition
 	for {
 		m.mu.Lock()
@@ -524,7 +533,32 @@ func (m *TaskManager) ObservePublisher(ctx context.Context, streamID string, sta
 	}
 }
 
-func (m *TaskManager) newRecorder(ctx context.Context, streamID string) (model.Recorder, error) {
+// retireStaleOwner returns true when a running automatic task was selected
+// for replacement. A stream can retain its own plan after it leaves a camera,
+// but new segments must no longer be indexed under the former camera.
+func (m *TaskManager) retireStaleOwner(ctx context.Context, streamID string) (bool, error) {
+	m.mu.Lock()
+	rec, explicit := m.tasks[streamID], m.explicitDerived[streamID]
+	m.mu.Unlock()
+	if rec == nil || explicit {
+		return false, nil
+	}
+	var ownerID string
+	switch r := rec.(type) {
+	case *H264Recorder:
+		ownerID = r.cfg.CameraID
+	case *H265Recorder:
+		ownerID = r.cfg.CameraID
+	default:
+		return false, nil
+	}
+	if ownerID == m.streamOwner(streamID).CameraID {
+		return false, nil
+	}
+	return true, m.stop(ctx, streamID, ReasonUnbind, rec)
+}
+
+func (m *TaskManager) streamOwner(streamID string) StreamOwner {
 	owner := StreamOwner{CameraID: streamID, Name: streamID, AudioEnabled: true}
 	m.mu.Lock()
 	ownerFn := m.ownerOf
@@ -535,6 +569,11 @@ func (m *TaskManager) newRecorder(ctx context.Context, streamID string) (model.R
 	if owner.CameraID == "" {
 		owner.CameraID = streamID
 	}
+	return owner
+}
+
+func (m *TaskManager) newRecorder(ctx context.Context, streamID string) (model.Recorder, error) {
+	owner := m.streamOwner(streamID)
 	m.mu.Lock()
 	playURL := m.playURL
 	modeFn := m.planMode

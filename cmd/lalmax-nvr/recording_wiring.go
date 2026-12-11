@@ -112,6 +112,9 @@ func (a *App) wireRecordTasks() {
 		if cam == nil {
 			return false
 		}
+		if a.camMgr.RecordingPaused(cam.ID) {
+			return true
+		}
 		switch cam.Protocol {
 		case "xiaomi", "timelapse", string(model.ProtoHTTP):
 			return true
@@ -169,6 +172,10 @@ func (a *App) onRecordTaskStop(streamID string, rec model.Recorder) {
 
 func (a *App) resumeEventRecording(ctx context.Context, cameraID string) error {
 	cam := a.camMgr.GetCameraConfig(cameraID)
+	if cam != nil && a.recSched != nil && a.camMgr.UsesScheduledRecording(*cam) {
+		a.recSched.ReconcileNow()
+		return nil
+	}
 	if cam != nil && a.recTasks != nil && a.camMgr.RecordsViaTask(*cam) {
 		return a.recTasks.Ensure(ctx, config.IngestStreamID(*cam))
 	}
@@ -177,6 +184,10 @@ func (a *App) resumeEventRecording(ctx context.Context, cameraID string) error {
 
 func (a *App) pauseEventRecording(ctx context.Context, cameraID string) error {
 	cam := a.camMgr.GetCameraConfig(cameraID)
+	if cam != nil && a.recSched != nil && a.camMgr.UsesScheduledRecording(*cam) {
+		a.recSched.ReconcileNow()
+		return nil
+	}
 	if cam != nil && a.recTasks != nil && a.camMgr.RecordsViaTask(*cam) {
 		return a.recTasks.Stop(ctx, config.IngestStreamID(*cam), recorder.ReasonPlanInactive)
 	}
@@ -198,28 +209,9 @@ func (a *App) startRecording(ctx context.Context) {
 	a.recSched.SetTasks(a.recTasks)
 	a.recSched.SetEventActive(a.eventActive)
 	a.recSched.SetAliveStreams(a.aliveRecordingStreams)
-	a.camMgr.SetStreamEventsRestored(a.recSched.ReconcileNow)
+	a.camMgr.SetRecordingReconciler(a.recSched.ReconcileNow)
+	a.recSched.SetWriteSwitch(a.camMgr.ReconcilePlannedWriter)
 	if a.groupWriter != nil {
-		a.recSched.SetWriteSwitch(func(streamID string, want bool) bool {
-			cam := a.camMgr.CameraByStream(streamID)
-			if cam == nil || !a.groupWriter.Covers(*cam) {
-				return false
-			}
-			if want && a.recTasks.HasWriter(streamID) {
-				if a.recTasks.IsExplicitDerived(streamID) {
-					return false
-				}
-				// A previously standalone stream can already have a task.
-				// Finish that writer before enabling its camera subscription.
-				if err := a.recTasks.Stop(ctx, streamID, recorder.ReasonGroupHandoff); err != nil {
-					slog.Warn("recording group handoff pending", "stream_id", streamID, "error", err)
-					return true
-				}
-			}
-			a.groupWriter.SetStreamWriting(cam.ID, streamID, want)
-			a.groupWriter.AttachCamera(*cam)
-			return true
-		})
 		go a.groupWriter.Run(ctx)
 	}
 	if a.iptvSvc != nil {

@@ -439,7 +439,7 @@ func TestCam2MonitorStreamEvents(t *testing.T) {
 	engine := &cam2RetryEngine{first: make(chan media.Event, 1), second: make(chan media.Event, 1)}
 	mgr.SetMediaEngine(engine)
 	var reconciled atomic.Int32
-	mgr.SetStreamEventsRestored(func() { reconciled.Add(1) })
+	mgr.SetRecordingReconciler(func() { reconciled.Add(1) })
 	runCtx, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})
 	go func() {

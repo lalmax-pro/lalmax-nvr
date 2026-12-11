@@ -273,3 +273,17 @@ func TestGroupWriterRebindKeepsOwnerAndRetiresOldGeneration(t *testing.T) {
 		t.Fatal("new writer did not finalize a segment")
 	}
 }
+
+func TestGroupWriterAttachCannotUseAnUnpermittedIntent(t *testing.T) {
+	w := NewGroupWriter(nil, nil, nil, nil, time.Hour)
+	t.Cleanup(w.Close)
+	w.groups = singleGroup{name: "alias", group: &fakeGroup{}}
+	w.SetWriteGuard(func(string, string) bool { return false })
+	w.SetStreamWriting("camera", "alias", true)
+	w.AttachCamera(config.CameraConfig{
+		ID: "camera", StreamID: "alias", Protocol: "rtsp", Encoding: "h264", Enabled: true,
+	})
+	attached, writing := w.State("camera")
+	require.True(t, attached, "live subscription survives")
+	require.False(t, writing, "a cached plan intent cannot bypass pause or handoff")
+}

@@ -67,16 +67,17 @@ func (lalmaxGroups) Each(fn func(streamName string)) {
 // The subscription stays up while the group exists. Recording plans only flip
 // the per-camera write switch.
 type GroupWriter struct {
-	store   segmentStore
-	db      recordingDB
-	bus     *event.EventBus
-	engine  media.Engine
-	metrics *metrics.Metrics
-	segDur  time.Duration
-	groups  groupFinder
-	lookup  func(string) (config.CameraConfig, bool)
-	should  func(string) bool
-	accept  func(config.CameraConfig) bool
+	store    segmentStore
+	db       recordingDB
+	bus      *event.EventBus
+	engine   media.Engine
+	metrics  *metrics.Metrics
+	segDur   time.Duration
+	groups   groupFinder
+	lookup   func(string) (config.CameraConfig, bool)
+	should   func(string) bool
+	canWrite func(cameraID, streamID string) bool
+	accept   func(config.CameraConfig) bool
 
 	// Lifecycle operations serialize replacement through Add/Remove and segment finalization.
 	// Subscriber callbacks never acquire lifecycleMu.
@@ -140,6 +141,13 @@ func (w *GroupWriter) SetShouldWrite(fn func(string) bool) {
 	}
 	w.mu.Lock()
 	w.should = fn
+	w.mu.Unlock()
+}
+
+// SetWriteGuard checks runtime ownership, independently of plan intent.
+func (w *GroupWriter) SetWriteGuard(fn func(cameraID, streamID string) bool) {
+	w.mu.Lock()
+	w.canWrite = fn
 	w.mu.Unlock()
 }
 
@@ -337,10 +345,14 @@ func (w *GroupWriter) AttachCameraContext(ctx context.Context, cam config.Camera
 	s.hub.SetCameraID(cam.ID)
 	on := w.wantStreamWrite(cam.ID, streamID)
 	w.mu.Lock()
+	guard := w.canWrite
+	w.mu.Unlock()
+	allowed := cam.Protocol == "voip" || guard == nil || guard(cam.ID, streamID)
+	w.mu.Lock()
 	if intent, ok := w.desired[cam.ID]; ok && intent.streamID == streamID {
 		on = intent.on
 	}
-	s.writing.Store(on)
+	s.writing.Store(on && allowed)
 	w.sessions[cam.ID] = s
 	w.mu.Unlock()
 	go s.loop()

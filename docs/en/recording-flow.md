@@ -169,17 +169,7 @@ A new segment waits for a keyframe and for SPS. After `storage.segment_duration`
 3. `aliveRecordingStreams`
 4. For each live stream: `want = desired[id] || eventActive(id)`
 
-When `SetWriteSwitch` is set, that function runs first. The `App.Start` implementation:
-
-```text
-cam = CameraManager.CameraByStream(streamID)
-cam is nil, or groupWriter.Covers(cam) is false → return false and leave it to TaskManager
-otherwise groupWriter.SetWriting(cam.ID, want)
-          groupWriter.AttachCamera(cam)
-          return true
-```
-
-A true return means the group writer owns the stream, and `check` does not call `tasks.Ensure`. A false return with `want` true calls `Ensure`.
+Binding commits, plan changes and publisher transitions wake the scheduler. The write switch rechecks the current binding under the camera lifecycle lock, and a camera's manual pause overrides an active plan. The group writer waits for the automatic standalone task to finish before taking over; contention or an unfinished handoff triggers a retry. Automatic task-backed recording closes the old generation before using a changed owner. A plan does not move to another stream on rebind. Startup reads the committed bindings and plans; the in-memory manual pause flag itself is not persisted.
 
 Running record tasks are handled separately: `Stop(id, stream_down)` when the stream is gone, and `Stop(id, plan_inactive)` when `want` is false. A group-covered stream is not in `RunningIDs`, so turning a plan off only calls `SetWriting(false)`. The subscriber stays.
 
@@ -219,7 +209,7 @@ When `RecordsViaTask` is true and the group writer does not cover the camera (`a
 | Action | Group-covered camera | Record-task camera | MJPEG / HTTP JPEG / timelapse |
 |--------|----------------------|--------------------|-------------------------------|
 | `PauseRecording` | `SetWriting(false)`, pull stays, `pausedRecorders` is set | `TaskManager.Stop(plan_inactive)`, pull stays | Recorder `Pause`, or the recorder is stopped |
-| `ResumeRecording` | Clear the pause flag, `SetWriting(true)`, `AttachCamera` again | `TaskManager.Ensure` | Recorder `Resume`, or a new recorder |
+| `ResumeRecording` | Clear the pause and wake the plan scheduler | Clear the pause and wake the plan scheduler | Recorder `Resume`, or a new recorder |
 | `StopCamera` | Stop the pull, `Detach`, then `stopRecordTask(device_stopped)` | Stop the pull, `Stop(device_stopped)` | Stop the pull and the recorder |
 | Stream-stop event | `Detach`. If the pull retries, `Attach` when the group returns | `Stop(stream_down)`, then `Ensure` again if the plan still wants disk | The device recorder's own reconnect |
 | Process exit | `Close`: `RemoveSubscriber` for every session, wait up to 5 seconds for segments | `StopAll(shutdown)` | Stops with the camera manager |

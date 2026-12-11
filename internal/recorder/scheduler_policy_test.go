@@ -48,12 +48,12 @@ func TestSchedulerRepeatedReconcileKeepsOneWriterAndLeavesPublisherAlone(t *test
 		return []string{"live", "group", "live"}, nil
 	})
 	groupWrites := false
-	s.SetWriteSwitch(func(id string, want bool) bool {
+	s.SetWriteSwitch(func(_ context.Context, id string, want bool) (bool, bool) {
 		if id != "group" {
-			return false
+			return false, false
 		}
 		groupWrites = want
-		return true
+		return true, false
 	})
 
 	for i := 0; i < 3; i++ {
@@ -83,7 +83,7 @@ func TestSchedulerPlanReadErrorDoesNotBecomePlanOff(t *testing.T) {
 	old := tasks.Recorder("live")
 	require.NotNil(t, old)
 	switches := 0
-	s.SetWriteSwitch(func(string, bool) bool { switches++; return false })
+	s.SetWriteSwitch(func(context.Context, string, bool) (bool, bool) { switches++; return false, false })
 
 	repo.err = errors.New("plan repository unavailable")
 	s.check(ctx)
@@ -94,4 +94,58 @@ func TestSchedulerPlanReadErrorDoesNotBecomePlanOff(t *testing.T) {
 	s.check(ctx)
 	require.False(t, tasks.Running("live"))
 	require.Equal(t, 1, switches)
+}
+
+func TestSchedulerReplacesTaskWithLatestStreamOwner(t *testing.T) {
+	ctx := context.Background()
+	const id = "alias-stream"
+	engine := &stubTaskEngine{info: &media.StreamInfo{StreamID: id, VideoCodec: "h264", Active: true}}
+	s := NewRecordingScheduler(&covStateRepo{desired: map[string]bool{id: true}})
+	s.SetAliveStreams(func(context.Context) ([]string, error) { return []string{id}, nil })
+	tasks := NewTaskManager(engine, nil, nil, nil, nil, time.Second)
+	t.Cleanup(tasks.StopAll)
+	s.SetTasks(tasks)
+	owner := id
+	tasks.SetOwnerFunc(func(string) StreamOwner { return StreamOwner{CameraID: owner} })
+	require.False(t, s.check(ctx))
+	first := tasks.Recorder(id).(*H264Recorder)
+	require.Equal(t, id, first.cfg.CameraID)
+
+	for _, target := range []string{"camera", "latest-camera", id} {
+		owner = target
+		require.False(t, s.check(ctx))
+		rec := tasks.Recorder(id).(*H264Recorder)
+		require.Equal(t, target, rec.cfg.CameraID)
+		require.NotSame(t, first, rec)
+		select {
+		case <-first.done:
+		default:
+			t.Fatal("replacement started before previous task finished")
+		}
+		require.False(t, s.check(ctx))
+		require.Same(t, rec, tasks.Recorder(id), "unchanged owner must not restart the task")
+		first = rec
+	}
+}
+
+func TestSchedulerRetriesPendingWriterHandoff(t *testing.T) {
+	ctx := context.Background()
+	const id = "planned"
+	engine := &stubTaskEngine{info: &media.StreamInfo{StreamID: id, VideoCodec: "h264", Active: true}}
+	tasks := NewTaskManager(engine, nil, nil, nil, nil, time.Second)
+	t.Cleanup(tasks.StopAll)
+	s := NewRecordingScheduler(&covStateRepo{desired: map[string]bool{id: true}})
+	s.SetTasks(tasks)
+	s.SetAliveStreams(func(context.Context) ([]string, error) { return []string{id}, nil })
+	pending := true
+	s.SetWriteSwitch(func(_ context.Context, streamID string, want bool) (bool, bool) {
+		require.Equal(t, id, streamID)
+		require.True(t, want)
+		return true, pending
+	})
+	require.True(t, s.check(ctx))
+	require.False(t, tasks.HasWriter(id))
+	pending = false
+	require.False(t, s.check(ctx))
+	require.False(t, tasks.HasWriter(id))
 }

@@ -88,7 +88,14 @@ func (cm *CameraManager) IsPendingActivation(cam config.CameraConfig) bool {
 }
 
 func (cm *CameraManager) maybePauseOnStart(ctx context.Context, cameraID string) {
-	if cm.shouldRecordCamera(cameraID) {
+	cam := cm.GetCameraConfig(cameraID)
+	if cam == nil || cm.UsesScheduledRecording(*cam) {
+		return // plan inactivity is not a manual pause
+	}
+	cm.mu.RLock()
+	wanted := cm.shouldRecordCamera(cameraID)
+	cm.mu.RUnlock()
+	if wanted {
 		return
 	}
 	if err := cm.PauseRecording(ctx, cameraID); err != nil {
@@ -144,7 +151,9 @@ func (cm *CameraManager) attachFrameSource(cam config.CameraConfig, h264 *record
 // afterRecorderStart pauses event/off cameras and schedules ONVIF follow-up.
 // Safe to call while holding the per-camera lifecycle lock; does not take lockCamera.
 func (cm *CameraManager) afterRecorderStart(cam config.CameraConfig) {
-	if cm.RecordsViaTask(cam) && !cm.shouldRecordCamera(cam.ID) {
+	if cm.UsesScheduledRecording(cam) {
+		cm.kickRecording()
+	} else if cm.RecordsViaTask(cam) && !cm.shouldRecordCamera(cam.ID) {
 		cm.stopRecordTask(context.Background(), cam, recorder.ReasonPlanInactive)
 		cm.mu.Lock()
 		cm.pausedRecorders[cam.ID] = true
