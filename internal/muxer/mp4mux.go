@@ -349,6 +349,25 @@ func (m *MP4Muxer) WriteTimedSample(trackID int, data []byte, dts, pts, duration
 	return m.appendSampleLocked(t, data, [][]byte{stripAnnexBPrefix(data)}, dts, duration, pts-dts, t.isAudio)
 }
 
+// WriteTimedVideoAccessUnit writes one complete AVC/HEVC sample in decode
+// order. A signed composition offset preserves presentation reordering.
+func (m *MP4Muxer) WriteTimedVideoAccessUnit(trackID int, nalus [][]byte, dts, pts, duration time.Duration) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	if m.closed {
+		return errors.New("muxer is closed")
+	}
+	t := m.findTrackLocked(trackID)
+	if t == nil || t.isAudio {
+		return fmt.Errorf("video track %d not found", trackID)
+	}
+	if duration < time.Millisecond {
+		duration = time.Millisecond
+	}
+	return m.appendSampleLocked(t, nil, nalus, dts, duration, pts-dts, false)
+}
+
 // WriteAudioSample writes a raw AAC/G.711 frame as a sample to the specified audio track.
 func (m *MP4Muxer) WriteAudioSample(trackID int, data []byte, pts time.Duration, duration time.Duration) error {
 	m.mu.Lock()

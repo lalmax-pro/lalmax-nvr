@@ -4,6 +4,7 @@ import (
 	"time"
 
 	"github.com/lalmax-pro/lalmax-nvr/internal/model"
+	"github.com/q191201771/lal/pkg/aac"
 	"github.com/q191201771/lal/pkg/avc"
 	"github.com/q191201771/lal/pkg/base"
 	"github.com/q191201771/lal/pkg/hevc"
@@ -13,9 +14,28 @@ func videoTimes(msg base.RtmpMsg) (dts, pts time.Duration, ok bool) {
 	if msg.Header.MsgTypeId != base.RtmpTypeIdVideo || len(msg.Payload) < 5 {
 		return 0, 0, false
 	}
+	offset := 2
+	if msg.IsEnhanced() {
+		switch msg.Payload[0] & 0x0f {
+		case base.RtmpExPacketTypeCodedFrames:
+			offset = 5
+		case base.RtmpExPacketTypeCodedFramesX:
+			dts = time.Duration(msg.Dts()) * time.Millisecond
+			return dts, dts, true
+		default:
+			return 0, 0, false
+		}
+	} else if msg.Payload[1] != base.RtmpAvcPacketTypeNalu {
+		return 0, 0, false
+	}
+	if len(msg.Payload) < offset+3 {
+		return 0, 0, false
+	}
+	b := msg.Payload[offset:]
+	cts := int32(b[0])<<16 | int32(b[1])<<8 | int32(b[2])
+	cts = cts << 8 >> 8 // FLV composition time is a signed 24-bit integer.
 	dts = time.Duration(msg.Dts()) * time.Millisecond
-	pts = dts + time.Duration(msg.Cts())*time.Millisecond
-	return dts, pts, true
+	return dts, dts + time.Duration(cts)*time.Millisecond, true
 }
 
 func parseVideoSeq(msg base.RtmpMsg) (codec string, sps, pps, vps []byte, ok bool) {
@@ -58,7 +78,7 @@ func videoNALUs(msg base.RtmpMsg) ([][]byte, bool) {
 			return nil, false
 		}
 		body = msg.Payload[idx:]
-	} else if msg.Payload[1] == base.RtmpAvcPacketTypeNalu {
+	} else if !msg.IsEnhanced() && msg.Payload[1] == base.RtmpAvcPacketTypeNalu {
 		body = msg.Payload[5:]
 	} else {
 		return nil, false
@@ -86,10 +106,10 @@ func isVCL(codec string, nalu []byte) (key bool, ok bool) {
 		if t >= 32 {
 			return false, false
 		}
-		return t == 19 || t == 20, true
+		return t >= 16 && t <= 21, true
 	}
 	t := nalu[0] & 0x1F
-	if t != 1 && t != 5 {
+	if t < 1 || t > 5 {
 		return false, false
 	}
 	return t == 5, true
@@ -124,4 +144,36 @@ func parseAudio(msg base.RtmpMsg) (audioFrame, bool) {
 	default:
 		return audioFrame{}, false
 	}
+}
+
+// aacSampleClock accumulates the fractional part across AAC-LC samples.
+// The current MP4 AAC track uses a millisecond timescale; rounding each AU
+// independently would introduce persistent drift (e.g. 44.1 kHz).
+type aacSampleClock struct {
+	rate      int
+	samples   int
+	remainder int
+}
+
+func newAACSampleClock(config []byte) aacSampleClock {
+	asc, err := aac.NewAscContext(config)
+	if err != nil || asc.AudioObjectType != 2 || asc.SamplingFrequencyIndex >= 13 {
+		// The existing writer still accepts legacy configurations; do not
+		// guess their sample clocks or advertise them as validated AAC-LC.
+		return aacSampleClock{}
+	}
+	// AudioSpecificConfig indices 0..12, including 7350 Hz not handled by
+	// the vendored ADTS helper. frameLengthFlag is bit 13 (MSB-first).
+	rates := [...]int{96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000, 7350}
+	samples := 1024
+	if config[1]&0x04 != 0 {
+		samples = 960
+	}
+	return aacSampleClock{rate: rates[asc.SamplingFrequencyIndex], samples: samples}
+}
+
+func (c *aacSampleClock) next() time.Duration {
+	units := c.samples*1000 + c.remainder
+	c.remainder = units % c.rate
+	return time.Duration(units/c.rate) * time.Millisecond
 }

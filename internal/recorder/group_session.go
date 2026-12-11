@@ -10,8 +10,8 @@ import (
 	"time"
 
 	"github.com/lalmax-pro/lalmax-nvr/internal/event"
-	"github.com/lalmax-pro/lalmax-nvr/internal/model"
 	"github.com/lalmax-pro/lalmax-nvr/internal/metrics"
+	"github.com/lalmax-pro/lalmax-nvr/internal/model"
 	"github.com/lalmax-pro/lalmax-nvr/internal/muxer"
 	"github.com/lalmax-pro/lalmax-nvr/internal/observability"
 	"github.com/q191201771/lal/pkg/base"
@@ -43,27 +43,28 @@ type recSession struct {
 	livePPS   []byte
 	liveVPS   []byte
 
-	queue   chan base.RtmpMsg
-	stop    chan struct{}
-	done    chan struct{}
-	once    sync.Once
-	writing atomic.Bool
-	queueDrops atomic.Uint64
-	mediaGap atomic.Bool
+	queue         chan base.RtmpMsg
+	stop          chan struct{}
+	done          chan struct{}
+	once          sync.Once
+	writing       atomic.Bool
+	queueDrops    atomic.Uint64
+	mediaGap      atomic.Bool
 	awaitKeyframe bool
-	rotate  atomic.Bool
+	rotate        atomic.Bool
 
 	flushed  bool
 	videoSeq base.RtmpMsg
 	audioSeq base.RtmpMsg
 	gop      []base.RtmpMsg
 
-	codec       string
-	sps         []byte
-	pps         []byte
-	vps         []byte
-	audioCodec  string
-	audioConfig []byte
+	codec            string
+	sps              []byte
+	pps              []byte
+	vps              []byte
+	audioTrackCodec  string
+	audioTrackConfig []byte
+	aacConfig        []byte
 
 	mux        *muxer.MP4Muxer
 	videoTrack int
@@ -72,6 +73,8 @@ type recSession struct {
 	finalPath  string
 	segStart   time.Time
 	lastDts    time.Duration
+	videoStep  time.Duration
+	aacClock   aacSampleClock
 	hasDts     bool
 	frames     int
 	pendingCut bool
@@ -112,6 +115,7 @@ func (s *recSession) handle(msg base.RtmpMsg) {
 	// rather than writing undecodable P-frames into a new recording.
 	if s.mediaGap.Swap(false) {
 		s.closeSegment()
+		s.videoStep = 0
 		s.gop = nil
 		s.flushed = true
 		s.awaitKeyframe = !s.audioOnly
@@ -130,7 +134,9 @@ func (s *recSession) handle(msg base.RtmpMsg) {
 	s.publish(msg)
 	if s.rotate.Swap(false) {
 		s.closeSegment()
-		s.flushed = false
+		// Rotation while writing must not replay the GOP that was just
+		// finalized into the old segment. The next keyframe starts the new one.
+		s.flushed = true
 	}
 	if !s.writing.Load() {
 		s.flushed = false
@@ -224,6 +230,7 @@ func (s *recSession) apply(msg base.RtmpMsg) {
 	if codec, sps, pps, vps, ok := parseVideoSeq(msg); ok {
 		if s.codec != "" && (codec != s.codec || !bytesEqual(s.sps, sps) || !bytesEqual(s.pps, pps) || !bytesEqual(s.vps, vps)) {
 			s.closeSegment()
+			s.videoStep = 0
 		}
 		s.codec, s.sps, s.pps, s.vps = codec, sps, pps, vps
 		return
@@ -231,8 +238,10 @@ func (s *recSession) apply(msg base.RtmpMsg) {
 	if s.audio {
 		if af, ok := parseAudio(msg); ok {
 			if af.isConfig {
-				s.audioCodec = af.codec
-				s.audioConfig = af.config
+				if s.audioTrack != 0 && (s.audioTrackCodec != af.codec || !bytesEqual(s.audioTrackConfig, af.config)) {
+					s.closeSegment()
+				}
+				s.aacConfig = af.config
 				return
 			}
 			s.writeAudio(msg, af)
@@ -247,44 +256,50 @@ func (s *recSession) apply(msg base.RtmpMsg) {
 	if !ok {
 		return
 	}
-	key := isVideoKey(msg)
+	if s.sps == nil || s.codec == "" {
+		return
+	}
+	key, hasPicture := false, false
+	for _, nalu := range nals {
+		vclKey, vcl := isVCL(s.codec, nalu)
+		key = key || vclKey
+		hasPicture = hasPicture || vcl
+	}
+	if !hasPicture {
+		return
+	}
+	// Track the preceding duration from the next DTS, not the next PTS (which
+	// can go backwards with B frames). A DTS reset is a new timeline.
+	if s.hasDts {
+		if dts < s.lastDts {
+			s.closeSegment()
+			s.videoStep = 0
+		} else if delta := dts - s.lastDts; delta > 0 {
+			if err := s.mux.SetLastVideoSampleDuration(s.videoTrack, delta); err != nil {
+				slog.Error("group recorder failed to finalize video duration", "camera_id", s.cameraID, "error", err)
+				return
+			}
+			s.videoStep = delta
+		}
+	}
 	if s.mux != nil && s.pendingCut && key {
 		s.closeSegment()
 	}
-	first := true
-	for _, nalu := range nals {
-		vclKey, vcl := isVCL(s.codec, nalu)
-		if !vcl {
-			continue
+	if s.mux == nil {
+		if !key {
+			return
 		}
-		if s.mux == nil && !(key || vclKey) {
-			continue
+		if err := s.openSegment(); err != nil {
+			slog.Error("group recorder failed to open segment", "camera_id", s.cameraID, "error", err)
+			return
 		}
-		if s.sps == nil || s.codec == "" {
-			continue
-		}
-		if s.mux == nil {
-			if err := s.openSegment(); err != nil {
-				slog.Error("group recorder failed to open segment", "camera_id", s.cameraID, "error", err)
-				return
-			}
-		}
-		dur := time.Millisecond
-		if first && s.hasDts {
-			delta := dts - s.lastDts
-			if delta > 0 {
-				dur = delta
-			}
-		}
-		if err := s.mux.WriteTimedSample(s.videoTrack, nalu, dts, pts, dur); err != nil {
-			slog.Error("group recorder failed to write video", "camera_id", s.cameraID, "error", err)
-			continue
-		}
-		first = false
-		s.hasDts = true
-		s.lastDts = dts
-		s.frames++
 	}
+	if err := s.mux.WriteTimedVideoAccessUnit(s.videoTrack, nals, dts, pts, s.videoStep); err != nil {
+		slog.Error("group recorder failed to write video", "camera_id", s.cameraID, "error", err)
+		return
+	}
+	s.hasDts, s.lastDts = true, dts
+	s.frames++
 	if s.mux != nil && !s.pendingCut && time.Since(s.segStart) >= s.segDur {
 		s.pendingCut = true
 	}
@@ -293,6 +308,17 @@ func (s *recSession) apply(msg base.RtmpMsg) {
 func (s *recSession) writeAudio(msg base.RtmpMsg, af audioFrame) {
 	if len(af.frame) == 0 {
 		return
+	}
+	cfg := af.config
+	if af.codec == "aac" {
+		cfg = s.aacConfig
+		if len(cfg) == 0 {
+			return
+		}
+	}
+	if s.audioTrack != 0 && (s.audioTrackCodec != af.codec || !bytesEqual(s.audioTrackConfig, cfg)) {
+		// An MP4 track's sample description cannot change mid-segment.
+		s.closeSegment()
 	}
 	if s.audioOnly && s.mux == nil {
 		s.codec = af.codec
@@ -305,26 +331,27 @@ func (s *recSession) writeAudio(msg base.RtmpMsg, af audioFrame) {
 		return
 	}
 	if s.audioTrack == 0 {
-		if af.codec == "" {
-			af.codec = s.audioCodec
-		}
-		cfg := af.config
-		if len(cfg) == 0 {
-			cfg = s.audioConfig
-		}
-		if af.codec == "" || (af.codec == "aac" && len(cfg) == 0) {
-			return
-		}
 		id, err := s.mux.AddAudioTrack(af.codec, cfg)
 		if err != nil {
 			slog.Error("group recorder failed to add audio track", "camera_id", s.cameraID, "error", err)
 			return
 		}
 		s.audioTrack = id
-		s.audioCodec = af.codec
+		s.audioTrackCodec = af.codec
+		s.audioTrackConfig = cfg
+		if af.codec == "aac" {
+			s.aacClock = newAACSampleClock(cfg)
+			if s.aacClock.rate == 0 {
+				slog.Warn("group recorder using legacy timing for unverified AAC configuration", "camera_id", s.cameraID)
+			}
+		}
 	}
 	dts := time.Duration(msg.Dts()) * time.Millisecond
-	if err := s.mux.WriteTimedSample(s.audioTrack, af.frame, dts, dts, audioDuration(af)); err != nil {
+	duration := audioDuration(af)
+	if af.codec == "aac" && s.aacClock.rate != 0 {
+		duration = s.aacClock.next()
+	}
+	if err := s.mux.WriteTimedSample(s.audioTrack, af.frame, dts, dts, duration); err != nil {
 		slog.Error("group recorder failed to write audio", "camera_id", s.cameraID, "error", err)
 	}
 	if s.audioOnly {
@@ -444,6 +471,9 @@ func (s *recSession) resetSegment() {
 	s.mux = nil
 	s.videoTrack = 0
 	s.audioTrack = 0
+	s.aacClock = aacSampleClock{}
+	s.audioTrackCodec = ""
+	s.audioTrackConfig = nil
 	s.tempPath = ""
 	s.finalPath = ""
 	s.frames = 0
