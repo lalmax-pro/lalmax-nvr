@@ -84,6 +84,8 @@ type H264Config struct {
 type h264QueuedFrame struct {
 	nalus      [][]byte
 	pts        time.Duration
+	dts        time.Duration
+	hasDTS     bool
 	sourceTime bool
 }
 
@@ -114,7 +116,9 @@ type H264Recorder struct {
 	segStart              time.Time
 	segmentSourceStart    time.Duration
 	segmentUsesSourceTime bool
-	lastSourcePTS         time.Duration
+	lastSourceDTS         time.Duration
+	sourceFrameStep       time.Duration
+	mediaAACClock         aacSampleClock
 	frameCount            int
 	lastFrameTime         time.Time
 
@@ -402,6 +406,7 @@ func (r *H264Recorder) connectAndRecordFrames(ctx context.Context) (error, bool)
 	frameAlive := make(chan struct{}, 1)
 	r.frameCh = make(chan h264QueuedFrame, r.cfg.RingBufCap)
 	r.dropped.Store(0)
+	r.sourceFrameStep = 0
 	writerDone := make(chan struct{})
 	go r.writeFrames(writerDone)
 
@@ -489,7 +494,12 @@ func (r *H264Recorder) consumeVideoFrames(ctx context.Context, sub media.FrameSu
 			if r.Hub != nil {
 				r.Hub.Broadcast(frame.PTS.Milliseconds(), nalus, frame.IsKey || nalutil.IsIDR(nalus, false))
 			}
-			r.enqueueVideo(h264QueuedFrame{nalus: nalus, pts: frame.PTS, sourceTime: r.cfg.PreserveSourceTimestamps})
+			dts := frame.PTS // legacy sources only supply a single monotonic clock
+			timed := frame.HasDTS && r.cfg.Adaptive == nil
+			if timed {
+				dts = frame.DTS
+			}
+			r.enqueueVideo(h264QueuedFrame{nalus: nalus, dts: dts, pts: frame.PTS, hasDTS: timed, sourceTime: timed || r.cfg.PreserveSourceTimestamps})
 		}
 	}
 }
@@ -515,13 +525,20 @@ func (r *H264Recorder) handleMediaAudioFrame(frame media.MediaFrame) {
 			r.mu.Lock()
 			r.audioCodec = "aac"
 			r.audioMuxerConfig = append([]byte(nil), frame.Data...)
+			r.mediaAACClock = newAACSampleClock(frame.Data)
 			r.mu.Unlock()
 			return
 		}
 		if r.Hub != nil {
 			r.Hub.BroadcastAudio(frame.PTS.Milliseconds(), model.AudioAAC, frame.Data)
 		}
-		r.writeMediaAudioSample(frame.Data, 1024*time.Second/44100, frame.PTS)
+		r.mu.Lock()
+		dur := 1024 * time.Second / 44100
+		if r.mediaAACClock.rate != 0 {
+			dur = r.mediaAACClock.next()
+		}
+		r.mu.Unlock()
+		r.writeMediaAudioSample(frame.Data, dur, frame.PTS)
 	case "g711", "g711a", "g711u":
 		r.mu.Lock()
 		if r.audioCodec == "" {
@@ -911,6 +928,9 @@ func (r *H264Recorder) writeFrames(done chan struct{}) {
 
 	defer close(done)
 	for queued := range r.frameCh {
+		if !queued.hasDTS {
+			queued.dts = queued.pts
+		}
 		paused := r.paused.Load()
 		vclNALUs := make([][]byte, 0, len(queued.nalus))
 		key, pictureSize := false, 0
@@ -960,9 +980,22 @@ func (r *H264Recorder) writeFrames(done chan struct{}) {
 		if r.sps == nil || r.pps == nil {
 			continue
 		}
-		if queued.sourceTime && r.muxer != nil && r.segmentUsesSourceTime && queued.pts < r.lastSourcePTS {
-			h264Logger.Warn("dropping regressed source timestamp", "camera_id", r.cfg.CameraID)
-			continue
+		if queued.sourceTime && r.muxer != nil && r.segmentUsesSourceTime {
+			delta := queued.dts - r.lastSourceDTS
+			if delta < 0 {
+				if !queued.hasDTS {
+					h264Logger.Warn("dropping regressed source timestamp", "camera_id", r.cfg.CameraID)
+					continue
+				}
+				r.closeCurrentSegment()
+				r.sourceFrameStep = 0
+			} else if delta > 0 {
+				if err := r.muxer.SetLastVideoSampleDuration(r.trackID, delta); err != nil {
+					h264Logger.Error("failed to update source video duration", "camera_id", r.cfg.CameraID, "error", err)
+					continue
+				}
+				r.sourceFrameStep = delta
+			}
 		}
 		// Rotate at IDR boundary once segment duration is reached. This avoids
 		// closing mid-GOP and dropping frames until the next keyframe.
@@ -1007,8 +1040,8 @@ func (r *H264Recorder) writeFrames(done chan struct{}) {
 			r.muxer = m
 			r.segStart = time.Now()
 			r.segmentUsesSourceTime = queued.sourceTime
-			r.segmentSourceStart = queued.pts
-			r.lastSourcePTS = queued.pts
+			r.segmentSourceStart = queued.dts
+			r.lastSourceDTS = queued.dts
 			r.mu.Unlock()
 			r.curTempPath = tempPath
 			r.curFinalPath = finalPath
@@ -1018,22 +1051,15 @@ func (r *H264Recorder) writeFrames(done chan struct{}) {
 		now := time.Now()
 		pts := now.Sub(r.segStart)
 		duration := now.Sub(r.lastFrameTime)
+		dts := pts
 		if queued.sourceTime && r.segmentUsesSourceTime {
+			dts = queued.dts - r.segmentSourceStart
 			pts = queued.pts - r.segmentSourceStart
-			duration = queued.pts - r.lastSourcePTS
-			r.lastSourcePTS = queued.pts
-			if r.frameCount > 0 {
-				if err := r.muxer.SetLastVideoSampleDuration(r.trackID, duration); err != nil {
-					h264Logger.Error("failed to update source video duration", "camera_id", r.cfg.CameraID, "error", err)
-					continue
-				}
-			}
-		}
-		if duration < time.Millisecond {
-			duration = time.Millisecond
+			duration = r.sourceFrameStep
+			r.lastSourceDTS = queued.dts
 		}
 		r.lastFrameTime = now
-		if err := r.muxer.WriteVideoAccessUnit(r.trackID, vclNALUs, pts, duration); err != nil {
+		if err := r.muxer.WriteTimedVideoAccessUnit(r.trackID, vclNALUs, dts, pts, duration); err != nil {
 			h264Logger.Error("failed to write sample", "camera_id", r.cfg.CameraID, "error", err)
 			continue
 		}

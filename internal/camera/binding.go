@@ -55,6 +55,8 @@ func (cm *CameraManager) setCameraStream(ctx context.Context, cameraID, streamID
 	cam := cm.getCameraConfigByID(cameraID)
 	changed := config.IngestStreamID(*cam) != streamID
 	cam.StreamID = streamID
+	current := *cam
+	writer := cm.groupWriter
 	_, pending := cm.bindingRetries[cameraID]
 	if changed && (cm.recorders[cameraID] != nil || pending) {
 		retry := cm.bindingRetries[cameraID]
@@ -62,6 +64,11 @@ func (cm *CameraManager) setCameraStream(ctx context.Context, cameraID, streamID
 		pending = true
 	}
 	cm.mu.Unlock()
+
+	if changed && writer != nil {
+		// Reconcile only the recording subscription. Do not stop either publisher.
+		writer.AttachCameraContext(ctx, current)
+	}
 
 	// Retain the synchronous fast path, but the response reports the commit,
 	// not readiness. A failed or canceled attempt stays pending independently

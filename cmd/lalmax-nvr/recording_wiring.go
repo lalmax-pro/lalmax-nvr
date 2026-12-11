@@ -205,7 +205,18 @@ func (a *App) startRecording(ctx context.Context) {
 			if cam == nil || !a.groupWriter.Covers(*cam) {
 				return false
 			}
-			a.groupWriter.SetWriting(cam.ID, want)
+			if want && a.recTasks.HasWriter(streamID) {
+				if a.recTasks.IsExplicitDerived(streamID) {
+					return false
+				}
+				// A previously standalone stream can already have a task.
+				// Finish that writer before enabling its camera subscription.
+				if err := a.recTasks.Stop(ctx, streamID, recorder.ReasonGroupHandoff); err != nil {
+					slog.Warn("recording group handoff pending", "stream_id", streamID, "error", err)
+					return true
+				}
+			}
+			a.groupWriter.SetStreamWriting(cam.ID, streamID, want)
 			a.groupWriter.AttachCamera(*cam)
 			return true
 		})

@@ -30,6 +30,7 @@ const (
 	ReasonDeviceStopped = "device_stopped"
 	ReasonStreamDown    = "stream_down"
 	ReasonUnbind        = "unbind"
+	ReasonGroupHandoff  = "group_handoff"
 	ReasonShutdown      = "shutdown"
 )
 
@@ -349,6 +350,13 @@ func (m *TaskManager) finishTransitionLocked(streamID string, t *taskTransition,
 
 // Map presence means a caller owns the drain, even while it is invoking the
 // last callback. Publish each notification before releasing its transition so
+// HasWriter includes an asynchronous start or stop still in progress.
+func (m *TaskManager) HasWriter(streamID string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.tasks[streamID] != nil || m.transitions[streamID] != nil
+}
+
 // an older hook can never be delivered after the new generation's hook.
 func (m *TaskManager) enqueueNotificationLocked(streamID string, hook func(string, model.Recorder), rec model.Recorder) bool {
 	if hook == nil {

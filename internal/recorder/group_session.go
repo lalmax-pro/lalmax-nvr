@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/lalmax-pro/lalmax-nvr/internal/event"
+	"github.com/lalmax-pro/lalmax-nvr/internal/media"
 	"github.com/lalmax-pro/lalmax-nvr/internal/metrics"
 	"github.com/lalmax-pro/lalmax-nvr/internal/model"
 	"github.com/lalmax-pro/lalmax-nvr/internal/muxer"
@@ -24,6 +25,7 @@ const groupGOPLimit = 300
 // Disk IO and the write switch run on loop.
 type recSession struct {
 	cameraID  string
+	streamID  string
 	subID     string
 	audio     bool
 	audioOnly bool
@@ -33,7 +35,7 @@ type recSession struct {
 	bus       *event.EventBus
 	metrics   *metrics.Metrics
 	group     subscribeGroup
-	owner     *GroupWriter
+	voip      bool
 	hub       *model.StreamHub
 	traceCtx  context.Context
 
@@ -82,6 +84,15 @@ type recSession struct {
 
 func (s *recSession) halt() {
 	s.once.Do(func() { close(s.stop) })
+}
+
+func (s *recSession) stopped() bool {
+	select {
+	case <-s.stop:
+		return true
+	default:
+		return false
+	}
 }
 
 func (s *recSession) loop() {
@@ -167,7 +178,7 @@ func (s *recSession) publish(msg base.RtmpMsg) {
 	if !ok || s.hub == nil {
 		return
 	}
-	_, pts, ok := videoTimes(msg)
+	_, pts, ok := media.RTMPVideoTimes(msg)
 	if !ok {
 		return
 	}
@@ -252,7 +263,7 @@ func (s *recSession) apply(msg base.RtmpMsg) {
 	if !ok {
 		return
 	}
-	dts, pts, ok := videoTimes(msg)
+	dts, pts, ok := media.RTMPVideoTimes(msg)
 	if !ok {
 		return
 	}
@@ -365,7 +376,7 @@ func (s *recSession) writeAudio(msg base.RtmpMsg, af audioFrame) {
 func (s *recSession) openSegment() (retErr error) {
 	_, span := observability.StartBusinessSpan(observability.DetachedContext(s.traceCtx), "recording.segment.open",
 		attribute.String("nvr.camera.id", s.cameraID),
-		attribute.String("nvr.stream.id", s.cameraID),
+		attribute.String("nvr.stream.id", streamIDOrCameraID(s.streamID, s.cameraID)),
 		attribute.String("nvr.recording.format", s.codec),
 	)
 	defer func() { observability.EndBusinessSpan(span, retErr) }()
@@ -402,10 +413,11 @@ func (s *recSession) closeSegment() {
 	if s.mux == nil {
 		return
 	}
+	streamID := streamIDOrCameraID(s.streamID, s.cameraID)
 	baseCtx := observability.DetachedContext(s.traceCtx)
 	_, span := observability.StartBusinessSpan(baseCtx, "recording.segment.finalize",
 		attribute.String("nvr.camera.id", s.cameraID),
-		attribute.String("nvr.stream.id", s.cameraID),
+		attribute.String("nvr.stream.id", streamID),
 		attribute.String("nvr.recording.format", s.codec),
 		attribute.Int("nvr.recording.frame_count", s.frames),
 	)
@@ -437,7 +449,7 @@ func (s *recSession) closeSegment() {
 	rec := &model.Recording{
 		ID:         fmt.Sprintf("%d", now.UnixNano()),
 		CameraID:   s.cameraID,
-		StreamID:   s.cameraID,
+		StreamID:   streamID,
 		FilePath:   finalPath,
 		Format:     model.Format(codec),
 		StartedAt:  start,

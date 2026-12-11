@@ -26,6 +26,8 @@ type MediaFrame struct {
 	IsKey       bool
 	IsSeqHeader bool
 	PTS         time.Duration
+	DTS         time.Duration // valid when HasDTS, including zero
+	HasDTS      bool
 	Data        []byte
 	NALUs       [][]byte
 }

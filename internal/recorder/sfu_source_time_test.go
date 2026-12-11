@@ -226,3 +226,37 @@ func TestSFURecordingFillsFractionalOpusGap(t *testing.T) {
 		require.NoError(t, os.WriteFile(artifact, data, 0o600))
 	}
 }
+
+func TestNativeH264AccessUnitPreservesSignedCompositionOffset(t *testing.T) {
+	store := newTestManager(t)
+	rec := NewH264Recorder(H264Config{CameraID: "native-timing", SegmentDur: time.Minute}, store)
+	rec.frameCh = make(chan h264QueuedFrame, 5)
+	rec.frameCh <- h264QueuedFrame{nalus: [][]byte{testSPS, testPPS}}
+	for _, sample := range []struct {
+		nalu     []byte
+		dts, pts time.Duration
+	}{
+		{testIDR, 0, 0},
+		{testP, 40 * time.Millisecond, 80 * time.Millisecond},
+		{testP, 80 * time.Millisecond, 40 * time.Millisecond},
+	} {
+		rec.frameCh <- h264QueuedFrame{nalus: [][]byte{sample.nalu, sample.nalu}, dts: sample.dts, pts: sample.pts, hasDTS: true, sourceTime: true}
+	}
+	close(rec.frameCh)
+	rec.writeFrames(make(chan struct{}))
+	rec.closeCurrentSegment()
+	files, err := store.ListFiles("native-timing")
+	require.NoError(t, err)
+	require.Len(t, files, 1)
+	raw, err := os.ReadFile(files[0])
+	require.NoError(t, err)
+	i := bytes.Index(raw, []byte("ctts"))
+	require.GreaterOrEqual(t, i, 0)
+	p := raw[i+4:]
+	require.Equal(t, byte(1), p[0], "negative composition offsets require version 1")
+	require.Equal(t, uint32(3), binary.BigEndian.Uint32(p[4:8]))
+	for i, want := range []int32{0, 40, -40} {
+		require.Equal(t, uint32(1), binary.BigEndian.Uint32(p[8+i*8:]))
+		require.Equal(t, want, int32(binary.BigEndian.Uint32(p[12+i*8:])))
+	}
+}

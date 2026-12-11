@@ -1,6 +1,7 @@
 package recorder
 
 import (
+	"context"
 	"encoding/binary"
 	"os"
 	"path/filepath"
@@ -10,6 +11,8 @@ import (
 	"time"
 
 	"github.com/lalmax-pro/lalmax-nvr/internal/config"
+	"github.com/lalmax-pro/lalmax-nvr/internal/media"
+	"github.com/lalmax-pro/lalmax-nvr/internal/model"
 	"github.com/lalmax-pro/lalmax-nvr/internal/storage"
 	"github.com/q191201771/lal/pkg/avc"
 	"github.com/q191201771/lal/pkg/base"
@@ -211,3 +214,62 @@ func storeRoot(s *storage.Manager) string {
 
 var groupTestSPS = []byte{0x67, 0x42, 0xc0, 0x1e, 0xd9, 0x00, 0xa0, 0x47, 0xfe, 0xc8}
 var groupTestPPS = []byte{0x68, 0xce, 0x38, 0x80}
+
+type recordingSink chan model.Recording
+
+func (sink recordingSink) InsertRecordingWithRetry(_ context.Context, r *model.Recording, _ int, _ time.Duration) error {
+	sink <- *r
+	return nil
+}
+
+func TestGroupWriterRebindKeepsOwnerAndRetiresOldGeneration(t *testing.T) {
+	alpha, beta := &fakeGroup{}, &fakeGroup{}
+	store, err := storage.NewManager(t.TempDir())
+	require.NoError(t, err)
+	w := NewGroupWriter(store, nil, nil, nil, time.Hour)
+	t.Cleanup(w.Close)
+	sink := make(recordingSink, 4)
+	w.db = sink
+	w.groups = covFinder{names: []string{"alpha", "beta"}, groups: map[string]subscribeGroup{"alpha": alpha, "beta": beta}}
+	cam := config.CameraConfig{ID: "camera", StreamID: "alpha", Protocol: "rtsp", Encoding: "h264", Enabled: true}
+	w.SetLookup(func(streamID string) (config.CameraConfig, bool) { return cam, streamID == cam.StreamID })
+	seq, err := avc.BuildSeqHeaderFromSpsPps(groupTestSPS, groupTestPPS)
+	require.NoError(t, err)
+	feed := func(g *fakeGroup) {
+		g.push(base.RtmpMsg{Header: base.RtmpHeader{MsgTypeId: base.RtmpTypeIdVideo}, Payload: seq})
+		g.push(rtmpVideo(0, 0, base.RtmpAvcPacketTypeNalu, true, naluAVCC([]byte{0x65, 0x88, 0x80})))
+	}
+	w.Sync()
+	old := w.sessions[cam.ID]
+	require.NotNil(t, old)
+	require.Equal(t, "alpha", old.streamID)
+	feed(alpha)
+
+	before := cam
+	cam.StreamID = "beta"
+	w.AttachCamera(cam)
+	select {
+	case item := <-sink:
+		require.Equal(t, [2]string{"camera", "alpha"}, [2]string{item.CameraID, item.StreamID})
+	default:
+		t.Fatal("old writer did not finish before attaching beta")
+	}
+	replacement := w.sessions[cam.ID]
+	require.NotNil(t, replacement)
+	require.Equal(t, "beta", replacement.streamID)
+	// Delayed attach/stop from the previous binding must not replace beta.
+	w.AttachCamera(before)
+	(&recSubscriber{s: old}).OnStop()
+	w.onEvent(context.Background(), media.Event{Type: media.EventPublisherStopped, StreamID: "alpha"})
+	w.Sync()
+	require.Same(t, replacement, w.sessions[cam.ID])
+	require.False(t, replacement.stopped())
+	feed(beta)
+	w.Close()
+	select {
+	case item := <-sink:
+		require.Equal(t, [2]string{"camera", "beta"}, [2]string{item.CameraID, item.StreamID})
+	default:
+		t.Fatal("new writer did not finalize a segment")
+	}
+}

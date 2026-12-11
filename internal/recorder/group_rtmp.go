@@ -10,34 +10,6 @@ import (
 	"github.com/q191201771/lal/pkg/hevc"
 )
 
-func videoTimes(msg base.RtmpMsg) (dts, pts time.Duration, ok bool) {
-	if msg.Header.MsgTypeId != base.RtmpTypeIdVideo || len(msg.Payload) < 5 {
-		return 0, 0, false
-	}
-	offset := 2
-	if msg.IsEnhanced() {
-		switch msg.Payload[0] & 0x0f {
-		case base.RtmpExPacketTypeCodedFrames:
-			offset = 5
-		case base.RtmpExPacketTypeCodedFramesX:
-			dts = time.Duration(msg.Dts()) * time.Millisecond
-			return dts, dts, true
-		default:
-			return 0, 0, false
-		}
-	} else if msg.Payload[1] != base.RtmpAvcPacketTypeNalu {
-		return 0, 0, false
-	}
-	if len(msg.Payload) < offset+3 {
-		return 0, 0, false
-	}
-	b := msg.Payload[offset:]
-	cts := int32(b[0])<<16 | int32(b[1])<<8 | int32(b[2])
-	cts = cts << 8 >> 8 // FLV composition time is a signed 24-bit integer.
-	dts = time.Duration(msg.Dts()) * time.Millisecond
-	return dts, dts + time.Duration(cts)*time.Millisecond, true
-}
-
 func parseVideoSeq(msg base.RtmpMsg) (codec string, sps, pps, vps []byte, ok bool) {
 	if msg.Header.MsgTypeId != base.RtmpTypeIdVideo || len(msg.Payload) < 5 {
 		return "", nil, nil, nil, false

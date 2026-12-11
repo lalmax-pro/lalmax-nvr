@@ -192,19 +192,26 @@ func (cm *CameraManager) SetGroupWriter(w *recorder.GroupWriter) {
 		return
 	}
 	w.SetLookup(func(id string) (config.CameraConfig, bool) {
-		cam := cm.GetCameraConfig(id)
+		cam := cm.CameraByStream(id)
 		if cam == nil {
 			return config.CameraConfig{}, false
 		}
 		return *cam, true
 	})
 	w.SetShouldWrite(func(id string) bool {
-		return cm.shouldRecordCamera(id)
+		cm.mu.RLock()
+		defer cm.mu.RUnlock()
+		cam := cm.getCameraConfigByID(id)
+		return cam != nil && !cm.pausedRecorders[id] &&
+			(cm.recordTasks == nil || !cm.recordTasks.HasWriter(config.IngestStreamID(*cam))) &&
+			cm.shouldRecordCamera(id)
 	})
 	w.SetAccept(func(cam config.CameraConfig) bool {
 		if !recorder.CameraUsesGroupRecording(cam) {
 			return false
 		}
+		cm.mu.RLock()
+		defer cm.mu.RUnlock()
 		return cm.recordingModeOf(cam.ID) != storage.RecordingModeAdaptive
 	})
 }
@@ -1140,9 +1147,12 @@ func (cm *CameraManager) startGroupRecording(ctx context.Context, cam config.Cam
 		cm.recorders[cam.ID] = rec
 		cm.mu.Unlock()
 	}
-	writing := cm.shouldRecordCamera(cam.ID)
+	cm.mu.RLock()
+	writing := cm.shouldRecordCamera(cam.ID) &&
+		(cm.recordTasks == nil || !cm.recordTasks.HasWriter(config.IngestStreamID(cam)))
+	cm.mu.RUnlock()
 	if cm.groupWriter != nil {
-		cm.groupWriter.SetWriting(cam.ID, writing)
+		cm.groupWriter.SetStreamWriting(cam.ID, config.IngestStreamID(cam), writing)
 		cm.groupWriter.AttachCameraContext(ctx, cam)
 	}
 	logger.Info("camera ingest ready, recording follows the group", "camera_id", cam.ID, "writing", writing)
@@ -2423,7 +2433,7 @@ func (cm *CameraManager) PauseRecording(ctx context.Context, cameraID string) er
 			return nil
 		}
 		if cm.groupWriter != nil {
-			cm.groupWriter.SetWriting(cameraID, false)
+			cm.groupWriter.SetStreamWriting(cameraID, config.IngestStreamID(camCopy), false)
 		}
 		cm.mu.Lock()
 		cm.pausedRecorders[cameraID] = true
@@ -2503,7 +2513,7 @@ func (cm *CameraManager) ResumeRecording(ctx context.Context, cameraID string) e
 		delete(cm.pausedRecorders, cameraID)
 		cm.mu.Unlock()
 		if cm.groupWriter != nil {
-			cm.groupWriter.SetWriting(cameraID, true)
+			cm.groupWriter.SetStreamWriting(cameraID, config.IngestStreamID(camCopy), true)
 			cm.groupWriter.AttachCameraContext(ctx, camCopy)
 		}
 		logger.Info("resumed recording for camera", "camera_id", cameraID)

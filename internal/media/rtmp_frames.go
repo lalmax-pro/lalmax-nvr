@@ -9,6 +9,35 @@ import (
 	"github.com/q191201771/lal/pkg/hevc"
 )
 
+// RTMPVideoTimes returns the signed presentation and decode times of a coded message.
+func RTMPVideoTimes(msg base.RtmpMsg) (dts, pts time.Duration, ok bool) {
+	if msg.Header.MsgTypeId != base.RtmpTypeIdVideo || len(msg.Payload) < 5 {
+		return 0, 0, false
+	}
+	offset := 2
+	if msg.IsEnhanced() {
+		switch msg.Payload[0] & 0x0f {
+		case base.RtmpExPacketTypeCodedFrames:
+			offset = 5
+		case base.RtmpExPacketTypeCodedFramesX:
+			dts = time.Duration(msg.Dts()) * time.Millisecond
+			return dts, dts, true
+		default:
+			return 0, 0, false
+		}
+	} else if msg.Payload[1] != base.RtmpAvcPacketTypeNalu {
+		return 0, 0, false
+	}
+	if len(msg.Payload) < offset+3 {
+		return 0, 0, false
+	}
+	b := msg.Payload[offset:]
+	cts := int32(b[0])<<16 | int32(b[1])<<8 | int32(b[2])
+	cts = cts << 8 >> 8 // FLV composition time is a signed 24-bit integer.
+	dts = time.Duration(msg.Dts()) * time.Millisecond
+	return dts, dts + time.Duration(cts)*time.Millisecond, true
+}
+
 var annexBStartCode = []byte{0x00, 0x00, 0x00, 0x01}
 
 func rtmpMsgToFramesMode(msg base.RtmpMsg, h264AccessUnits bool) []MediaFrame {
@@ -26,9 +55,13 @@ func rtmpMsgToFramesMode(msg base.RtmpMsg, h264AccessUnits bool) []MediaFrame {
 }
 
 func rtmpVideoToFrames(msg base.RtmpMsg, h264AccessUnits bool) []MediaFrame {
-	pts := time.Duration(msg.Pts()) * time.Millisecond
+	pts := time.Duration(msg.Dts()) * time.Millisecond
 	if msg.IsVideoKeySeqHeader() {
 		return videoSeqHeaderFrames(msg, pts)
+	}
+	dts, pts, timed := RTMPVideoTimes(msg)
+	if !timed {
+		return nil
 	}
 	isH264 := msg.VideoCodecId() == base.RtmpCodecIdAvc
 	codec := "h264"
@@ -50,7 +83,7 @@ func rtmpVideoToFrames(msg base.RtmpMsg, h264AccessUnits bool) []MediaFrame {
 	// access-unit boundary for H.264 recorders even when a picture has
 	// several slices. The NALs refer to the subscription's cloned message.
 	if isH264 && h264AccessUnits {
-		return []MediaFrame{{Kind: FrameVideo, Codec: codec, IsKey: nalutil.IsIDR(nals, false), PTS: pts, NALUs: nals}}
+		return []MediaFrame{{Kind: FrameVideo, Codec: codec, IsKey: nalutil.IsIDR(nals, false), PTS: pts, DTS: dts, HasDTS: true, NALUs: nals}}
 	}
 	out := make([]MediaFrame, 0, len(nals))
 	isKey := msg.IsVideoKeyNalu()
@@ -59,11 +92,13 @@ func rtmpVideoToFrames(msg base.RtmpMsg, h264AccessUnits bool) []MediaFrame {
 			continue
 		}
 		out = append(out, MediaFrame{
-			Kind:  FrameVideo,
-			Codec: codec,
-			IsKey: isKey && isVideoKeyframeNALU(nal, !isH264),
-			PTS:   pts,
-			Data:  withAnnexB(nal),
+			Kind:   FrameVideo,
+			Codec:  codec,
+			IsKey:  isKey && isVideoKeyframeNALU(nal, !isH264),
+			PTS:    pts,
+			DTS:    dts,
+			HasDTS: true,
+			Data:   withAnnexB(nal),
 		})
 	}
 	return out

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	mp4 "github.com/abema/go-mp4"
+	"github.com/lalmax-pro/lalmax-nvr/internal/media"
 	"github.com/lalmax-pro/lalmax-nvr/internal/storage"
 	"github.com/q191201771/lal/pkg/base"
 	"github.com/q191201771/lal/pkg/httpflv"
@@ -21,15 +22,15 @@ func TestGroupTimingEnhancedHEVC(t *testing.T) {
 		Header:  base.RtmpHeader{MsgTypeId: base.RtmpTypeIdVideo, TimestampAbs: 100},
 		Payload: []byte{0x80 | base.RtmpExPacketTypeCodedFrames, 'h', 'v', 'c', '1', 0xff, 0xff, 0xd8},
 	}
-	dts, pts, ok := videoTimes(msg)
+	dts, pts, ok := media.RTMPVideoTimes(msg)
 	require.True(t, ok)
 	require.Equal(t, 100*time.Millisecond, dts)
 	require.Equal(t, 60*time.Millisecond, pts)
 	msg.Payload = msg.Payload[:5]
-	_, _, ok = videoTimes(msg)
+	_, _, ok = media.RTMPVideoTimes(msg)
 	require.False(t, ok, "short Enhanced header must not panic")
 	msg.Payload[0] = 0x80 | base.RtmpExPacketTypeCodedFramesX
-	dts, pts, ok = videoTimes(msg)
+	dts, pts, ok = media.RTMPVideoTimes(msg)
 	require.True(t, ok)
 	require.Equal(t, dts, pts)
 }
@@ -137,7 +138,7 @@ func testGroupRemux(t *testing.T, codec, encoder, paramsFlag, params string) {
 			Payload: tag.Payload(),
 		}
 		if nals, ok := videoNALUs(msg); ok {
-			dts, pts, ok := videoTimes(msg)
+			dts, pts, ok := media.RTMPVideoTimes(msg)
 			require.True(t, ok)
 			if s.frames == 0 {
 				firstOffset = pts - dts
