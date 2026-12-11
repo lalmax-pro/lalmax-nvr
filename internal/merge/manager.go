@@ -360,6 +360,17 @@ func mergeGroupKey(info *SegmentInfo) string {
 	return key
 }
 
+// MP4s from different bound streams must not lose their recorded source
+// identity, even if their codec parameters and camera owner match.
+type recordingMergeKey struct {
+	streamID  string
+	formatKey string
+}
+
+func mergeKey(rec *model.Recording, info *SegmentInfo) recordingMergeKey {
+	return recordingMergeKey{streamID: rec.StreamID, formatKey: mergeGroupKey(info)}
+}
+
 // mergeFormatGroup parses segments, groups by compatibility, and merges eligible groups.
 // For MJPEG format, it skips ParseSegment and calls MergeMJPEGSegments directly.
 func (m *MergeManager) mergeFormatGroup(ctx context.Context, cameraID, format string, recs []*model.Recording, cfg config.MergeConfig, budget *diskBudget) (merged, segments int, freed int64) {
@@ -402,9 +413,9 @@ func (m *MergeManager) mergeFormatGroup(ctx context.Context, cameraID, format st
 	// Segments that differ in video config (SPS/PPS/VPS), timescale, or audio
 	// (presence/config) fall into separate groups and become separate recordings,
 	// rather than failing the whole batch.
-	groups := make(map[string][]parsedRec)
+	groups := make(map[recordingMergeKey][]parsedRec)
 	for _, p := range parsed {
-		groups[mergeGroupKey(p.info)] = append(groups[mergeGroupKey(p.info)], p)
+		groups[mergeKey(p.rec, p.info)] = append(groups[mergeKey(p.rec, p.info)], p)
 	}
 
 	for _, group := range groups {
@@ -488,6 +499,7 @@ func (m *MergeManager) writeMergedGroup(ctx context.Context, cameraID, format st
 	mergedRec := &model.Recording{
 		ID:         fmt.Sprintf("%d", time.Now().UnixNano()),
 		CameraID:   cameraID,
+		StreamID:   recordings[0].StreamID,
 		FilePath:   finalPath,
 		Format:     model.Format(format),
 		StartedAt:  startTime,
@@ -599,13 +611,13 @@ func (m *MergeManager) mergeHourLocked(ctx context.Context, cameraID string, at 
 		pendingParsed := parseAll(pendingRecs)
 		bucketParsed := parseAll(filterByFormat(buckets, format))
 
-		pendingGroups := make(map[string][]parsedRec)
+		pendingGroups := make(map[recordingMergeKey][]parsedRec)
 		for _, p := range pendingParsed {
-			pendingGroups[mergeGroupKey(p.info)] = append(pendingGroups[mergeGroupKey(p.info)], p)
+			pendingGroups[mergeKey(p.rec, p.info)] = append(pendingGroups[mergeKey(p.rec, p.info)], p)
 		}
-		bucketByKey := make(map[string]parsedRec)
+		bucketByKey := make(map[recordingMergeKey]parsedRec)
 		for _, p := range bucketParsed {
-			bucketByKey[mergeGroupKey(p.info)] = p // last in started_at order wins
+			bucketByKey[mergeKey(p.rec, p.info)] = p // last in started_at order wins
 		}
 
 		for key, group := range pendingGroups {

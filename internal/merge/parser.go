@@ -38,10 +38,11 @@ type SegmentInfo struct {
 
 // SampleEntry describes a single media sample within mdat.
 type SampleEntry struct {
-	Offset     int64  // absolute file offset of sample data
-	Size       uint32 // size of sample data
-	Duration   uint32 // in timescale units
-	IsKeyFrame bool
+	Offset            int64  // absolute file offset of sample data
+	Size              uint32 // size of sample data
+	Duration          uint32 // in timescale units
+	IsKeyFrame        bool
+	CompositionOffset int64 // PTS minus DTS in track ticks; ctts v0 is unsigned.
 }
 
 // trackAccum collects per-track data during MP4 box structure walking.
@@ -60,6 +61,8 @@ type trackAccum struct {
 
 	// Sample table fields
 	sttsEntries []mp4.SttsEntry
+	ctts        *mp4.Ctts
+	stss        *mp4.Stss
 	stszSizes   []uint32 // per-sample sizes (used when SampleSize == 0)
 	stszUniform uint32   // uniform size (when SampleSize != 0)
 	sampleCount uint32
@@ -75,8 +78,7 @@ func ParseSegment(filePath string) (*SegmentInfo, error) {
 }
 
 // ParseSegmentTables reads codec config and sample tables without scanning
-// each sample for keyframes. Merge uses this on hour files, where the media
-// payload is not copied and keyframe flags are not written into the output.
+// the media payload for keyframes. It uses the sync sample table instead.
 func ParseSegmentTables(filePath string) (*SegmentInfo, error) {
 	return parseSegment(filePath, false)
 }
@@ -124,7 +126,7 @@ func parseSegment(filePath string, detectKeys bool) (*SegmentInfo, error) {
 
 		// Track new trak boxes — creates a new accumulator per trak.
 		// DFS order ensures children of trak N are processed before trak N+1.
-		if boxType == "trak" {
+		if boxType == "trak" && len(h.Path) == 2 && h.Path[0] == mp4.BoxTypeMoov() {
 			current = &trackAccum{}
 			tracks = append(tracks, current)
 			return h.Expand()
@@ -145,8 +147,10 @@ func parseSegment(filePath string, detectKeys bool) (*SegmentInfo, error) {
 			return nil, err
 		}
 
-		// Only accumulate data when inside a trak.
-		if current == nil {
+		// Only read track media fields from moov/trak/mdia. A file-level
+		// metadata handler (moov/udta/meta/hdlr) is not a media track.
+		if current == nil || len(h.Path) < 3 || h.Path[0] != mp4.BoxTypeMoov() ||
+			h.Path[1] != mp4.BoxTypeTrak() || h.Path[2] != mp4.BoxTypeMdia() {
 			return h.Expand()
 		}
 
@@ -165,6 +169,12 @@ func parseSegment(filePath string, detectKeys bool) (*SegmentInfo, error) {
 
 		case *mp4.Stts:
 			current.sttsEntries = b.Entries
+
+		case *mp4.Ctts:
+			current.ctts = b
+
+		case *mp4.Stss:
+			current.stss = b
 
 		case *mp4.Stsz:
 			current.sampleCount = b.SampleCount
@@ -256,9 +266,23 @@ func parseSegment(filePath string, detectKeys bool) (*SegmentInfo, error) {
 		return nil, fmt.Errorf("build video samples: %w", err)
 	}
 
-	if detectKeys {
+	switch {
+	case videoTrack.stss != nil:
+		for _, number := range videoTrack.stss.SampleNumber {
+			if number == 0 || uint64(number) > uint64(len(videoSamples)) {
+				return nil, fmt.Errorf("invalid sync sample number %d", number)
+			}
+			videoSamples[number-1].IsKeyFrame = true
+		}
+	case detectKeys:
+		// Older recorder files may omit stss even when not all frames are sync.
 		if err := detectKeyframes(f, videoSamples, videoTrack.codec); err != nil {
 			return nil, fmt.Errorf("detect keyframes: %w", err)
+		}
+	default:
+		// ISO BMFF treats a missing sync table as all samples being sync.
+		for i := range videoSamples {
+			videoSamples[i].IsKeyFrame = true
 		}
 	}
 
@@ -327,7 +351,39 @@ func buildTrackSamples(tr *trackAccum) ([]SampleEntry, error) {
 		}
 	}
 
-	return buildSampleEntries(stszSizes, tr.stscEntries, chunkOffsets, tr.sttsEntries)
+	samples, err := buildSampleEntries(stszSizes, tr.stscEntries, chunkOffsets, tr.sttsEntries)
+	if err != nil {
+		return nil, err
+	}
+	if err := applyCompositionOffsets(samples, tr.ctts); err != nil {
+		return nil, err
+	}
+	return samples, nil
+}
+
+// applyCompositionOffsets expands ctts runs in decode order. Reject malformed
+// tables rather than writing a result with partially reset timestamps.
+func applyCompositionOffsets(samples []SampleEntry, ctts *mp4.Ctts) error {
+	if ctts == nil {
+		return nil
+	}
+	if ctts.GetVersion() > 1 {
+		return fmt.Errorf("unsupported ctts version %d", ctts.GetVersion())
+	}
+	at := 0
+	for i, entry := range ctts.Entries {
+		if entry.SampleCount == 0 || uint64(entry.SampleCount) > uint64(len(samples)-at) {
+			return fmt.Errorf("invalid ctts run at entry %d", i)
+		}
+		offset := ctts.GetSampleOffset(i)
+		for end := at + int(entry.SampleCount); at < end; at++ {
+			samples[at].CompositionOffset = offset
+		}
+	}
+	if at != len(samples) {
+		return fmt.Errorf("ctts covers %d of %d samples", at, len(samples))
+	}
+	return nil
 }
 
 // buildSampleEntries computes per-sample file offsets, sizes, and durations

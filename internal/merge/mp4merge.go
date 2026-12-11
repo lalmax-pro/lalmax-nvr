@@ -1,10 +1,10 @@
 package merge
 
 import (
-	"bytes"
 	"encoding/binary"
 	"fmt"
 	"io"
+	"math"
 	"os"
 
 	"github.com/abema/go-mp4"
@@ -16,53 +16,29 @@ const (
 
 // mergedSample holds a sample's info relative to the merged output file.
 type mergedSample struct {
-	offset     int64
-	size       uint32
-	duration   uint32
-	isKeyFrame bool
+	offset            int64
+	size              uint32
+	duration          uint32
+	isKeyFrame        bool
+	compositionOffset int64
+}
+
+func (s SampleEntry) atOffset(offset int64) mergedSample {
+	return mergedSample{
+		offset: offset, size: s.Size, duration: s.Duration,
+		isKeyFrame: s.IsKeyFrame, compositionOffset: s.CompositionOffset,
+	}
 }
 
 // MergeMP4Segments performs a streaming merge of multiple MP4 segments into a single output file.
 // All segments must share the same codec and SPS/PPS (for H.264) or VPS/SPS/PPS (for H.265).
 // The output file is written to outputPath directly (caller handles temp→final rename).
 func MergeMP4Segments(segments []*SegmentInfo, outputPath string) error {
-	if len(segments) == 0 {
-		return fmt.Errorf("no segments to merge")
+	if err := validateMergeSegments(segments); err != nil {
+		return err
 	}
-
 	first := segments[0]
-	codec := first.Codec
-
-	// Validate all segments share the same codec and SPS/PPS.
-	for i, seg := range segments {
-		if seg.Codec != codec {
-			return fmt.Errorf("segment %d: codec mismatch (%s vs %s)", i, seg.Codec, codec)
-		}
-		if i > 0 {
-			if !bytes.Equal(seg.SPS, first.SPS) || !bytes.Equal(seg.PPS, first.PPS) {
-				return fmt.Errorf("segment %d: SPS/PPS mismatch", i)
-			}
-			if codec == "h265" && !bytes.Equal(seg.VPS, first.VPS) {
-				return fmt.Errorf("segment %d: VPS mismatch", i)
-			}
-		}
-	}
-
-	// Validate audio consistency.
-	hasAudio := false
-	audioConfig := first.AudioConfig
-	for i, seg := range segments {
-		if i == 0 {
-			hasAudio = seg.HasAudio
-			continue
-		}
-		if seg.HasAudio != hasAudio {
-			return fmt.Errorf("segment %d: audio presence mismatch — cannot merge segments with mixed audio", i)
-		}
-		if seg.HasAudio && !bytes.Equal(seg.AudioConfig, audioConfig) {
-			return fmt.Errorf("segment %d: audio config mismatch", i)
-		}
-	}
+	codec, hasAudio := first.Codec, first.HasAudio
 
 	out, err := os.Create(outputPath)
 	if err != nil {
@@ -110,12 +86,7 @@ func MergeMP4Segments(segments []*SegmentInfo, outputPath string) error {
 				return fmt.Errorf("copy sample from %s at offset %d: %w", seg.FilePath, s.Offset, copyErr)
 			}
 
-			allVideoSamples = append(allVideoSamples, mergedSample{
-				offset:     sampleAbsOffset,
-				size:       s.Size,
-				duration:   s.Duration,
-				isKeyFrame: s.IsKeyFrame,
-			})
+			allVideoSamples = append(allVideoSamples, s.atOffset(sampleAbsOffset))
 			currentOffset += int64(s.Size)
 		}
 
@@ -143,11 +114,7 @@ func MergeMP4Segments(segments []*SegmentInfo, outputPath string) error {
 					return fmt.Errorf("copy audio sample from %s at offset %d: %w", seg.FilePath, s.Offset, copyErr)
 				}
 
-				allAudioSamples = append(allAudioSamples, mergedSample{
-					offset:   sampleAbsOffset,
-					size:     s.Size,
-					duration: s.Duration,
-				})
+				allAudioSamples = append(allAudioSamples, s.atOffset(sampleAbsOffset))
 				currentOffset += int64(s.Size)
 			}
 
@@ -197,7 +164,7 @@ func MergeMP4Segments(segments []*SegmentInfo, outputPath string) error {
 		}
 		audioTrack = &mergeTrack{
 			isAudio:     true,
-			audioConfig: audioConfig,
+			audioConfig: first.AudioConfig,
 			timescale:   first.AudioTimescale,
 			duration:    totalAudioDuration,
 			chunks:      []mergeChunk{{offset: audioOff, samples: allAudioSamples}},
@@ -553,6 +520,9 @@ func writeMergeStbl(w *mp4.Writer, tr *mergeTrack) error {
 	}
 	_ = bi6
 
+	if err := writeMergeCTTS(w, samples); err != nil {
+		return err
+	}
 	if err := writeMergeSTSS(w, tr, samples); err != nil {
 		return err
 	}
@@ -620,6 +590,45 @@ func writeMergeStbl(w *mp4.Writer, tr *mergeTrack) error {
 
 	_, err = w.EndBox()
 	_ = bi
+	return err
+}
+
+// writeMergeCTTS keeps offsets in track ticks. Use v1 only if signed
+// offsets are needed; v0 can represent larger positive offsets.
+func writeMergeCTTS(w *mp4.Writer, samples []mergedSample) error {
+	var minOffset, maxOffset int64
+	for _, sample := range samples {
+		minOffset = min(minOffset, sample.compositionOffset)
+		maxOffset = max(maxOffset, sample.compositionOffset)
+	}
+	if minOffset == 0 && maxOffset == 0 {
+		return nil
+	}
+	if minOffset < math.MinInt32 || maxOffset > math.MaxUint32 ||
+		(minOffset < 0 && maxOffset > math.MaxInt32) {
+		return fmt.Errorf("composition offsets [%d, %d] do not fit a single ctts version", minOffset, maxOffset)
+	}
+	box := &mp4.Ctts{}
+	if minOffset < 0 {
+		box.SetVersion(1)
+	}
+	for i, s := range samples {
+		if i > 0 && s.compositionOffset == samples[i-1].compositionOffset {
+			box.Entries[len(box.Entries)-1].SampleCount++
+			continue
+		}
+		box.Entries = append(box.Entries, mp4.CttsEntry{
+			SampleCount: 1, SampleOffsetV0: uint32(s.compositionOffset), SampleOffsetV1: int32(s.compositionOffset),
+		})
+	}
+	box.EntryCount = uint32(len(box.Entries))
+	if _, err := w.StartBox(&mp4.BoxInfo{Type: mp4.BoxTypeCtts()}); err != nil {
+		return err
+	}
+	if _, err := mp4.Marshal(w, box, mp4.Context{}); err != nil {
+		return err
+	}
+	_, err := w.EndBox()
 	return err
 }
 
