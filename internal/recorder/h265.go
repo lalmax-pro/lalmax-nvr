@@ -658,7 +658,7 @@ func (r *H265Recorder) connectAndRecordRTSP(ctx context.Context) (error, bool) {
 	go r.writeFrames(writerDone)
 
 	aacClock := newAACSampleClock(r.audioMuxerConfig)
-	timedRTSP := r.cfg.rtspSourceClock && r.cfg.Adaptive == nil &&
+	timedRTSP := r.cfg.rtspSourceClock &&
 		(r.audioCodec == "" || (audioDec != nil && aacClock.rate == audioForma.ClockRate()))
 	clock := rtspVideoClock{hevc: true, sps: r.sps, pps: r.pps}
 	client.OnPacketRTP(medi, forma, func(pkt *rtp.Packet) {
@@ -862,6 +862,7 @@ func (r *H265Recorder) writeFrames(done chan struct{}) {
 	}()
 
 	defer close(done)
+	fullGOP := false
 	dropLeadingRASL := false
 	for queued := range r.frameCh {
 		paused := r.paused.Load()
@@ -923,7 +924,8 @@ func (r *H265Recorder) writeFrames(done chan struct{}) {
 		if !randomAccess {
 			r.cfg.Adaptive.ObservePFrame(size)
 		}
-		if !r.cfg.Adaptive.ShouldWrite(randomAccess, time.Now()) {
+		adaptiveRTSP := r.cfg.rtspSourceClock && queued.sourceTime && r.cfg.Adaptive != nil
+		if !adaptiveRTSP && !r.cfg.Adaptive.ShouldWrite(randomAccess, time.Now()) {
 			continue
 		}
 		if r.vps == nil || r.sps == nil || r.pps == nil {
@@ -932,6 +934,24 @@ func (r *H265Recorder) writeFrames(done chan struct{}) {
 		if queued.discontinuity {
 			r.closeCurrentSegment()
 			r.sourceFrameStep = 0
+			fullGOP = false
+		}
+
+		rotateMode := false
+		if adaptiveRTSP {
+			write, nextFull := r.cfg.Adaptive.selectRTSPFrame(randomAccess, fullGOP, time.Now())
+			if !write {
+				// Hold the last sparse picture on the source clock while audio
+				// continues. Include skipped pictures up to EOF or shutdown.
+				if r.muxer != nil && r.segmentUsesSourceTime && queued.dts > r.lastSourceDTS {
+					if err := r.muxer.SetLastVideoSampleDuration(r.trackID, queued.dts-r.lastSourceDTS); err != nil {
+						h265Logger.Error("failed to extend sparse picture", "camera_id", r.cfg.CameraID, "error", err)
+					}
+				}
+				continue
+			}
+			rotateMode = fullGOP != nextFull
+			fullGOP = nextFull
 		}
 
 		if queued.sourceTime && r.muxer != nil && r.segmentUsesSourceTime {
@@ -948,8 +968,14 @@ func (r *H265Recorder) writeFrames(done chan struct{}) {
 			}
 		}
 		// Rotate at a random access boundary once segment duration is reached.
-		if r.pendingRotate && r.muxer != nil && randomAccess {
+		if r.muxer != nil && randomAccess && (r.pendingRotate || rotateMode ||
+			(adaptiveRTSP && time.Since(r.segStart) >= r.cfg.SegmentDur)) {
 			r.closeCurrentSegment()
+		}
+		if rotateMode {
+			// A sparse hold must not become the first full-rate sample's
+			// provisional duration when the new segment has no next sample yet.
+			r.sourceFrameStep = 0
 		}
 
 		// Wait for BLA/IDR/CRA, never start on a dependent slice. Sources using

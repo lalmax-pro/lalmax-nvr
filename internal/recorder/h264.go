@@ -756,7 +756,7 @@ func (r *H264Recorder) connectAndRecordRTSP(ctx context.Context) (error, bool) {
 	go r.writeFrames(writerDone)
 
 	aacClock := newAACSampleClock(r.audioMuxerConfig)
-	timedRTSP := r.cfg.rtspSourceClock && r.cfg.Adaptive == nil &&
+	timedRTSP := r.cfg.rtspSourceClock &&
 		(r.audioCodec == "" || (audioDec != nil && aacClock.rate == audioForma.ClockRate()))
 	clock := rtspVideoClock{sps: r.sps}
 	client.OnPacketRTP(medi, forma, func(pkt *rtp.Packet) {
@@ -949,6 +949,7 @@ func (r *H264Recorder) writeFrames(done chan struct{}) {
 	}()
 
 	defer close(done)
+	fullGOP := false
 	for queued := range r.frameCh {
 		if !queued.hasDTS {
 			queued.dts = queued.pts
@@ -1000,7 +1001,8 @@ func (r *H264Recorder) writeFrames(done chan struct{}) {
 		if !key {
 			r.cfg.Adaptive.ObservePFrame(pictureSize)
 		}
-		if !r.cfg.Adaptive.ShouldWrite(key, time.Now()) {
+		adaptiveRTSP := r.cfg.rtspSourceClock && queued.sourceTime && r.cfg.Adaptive != nil
+		if !adaptiveRTSP && !r.cfg.Adaptive.ShouldWrite(key, time.Now()) {
 			continue
 		}
 		if r.sps == nil || r.pps == nil {
@@ -1009,6 +1011,24 @@ func (r *H264Recorder) writeFrames(done chan struct{}) {
 		if queued.discontinuity {
 			r.closeCurrentSegment()
 			r.sourceFrameStep = 0
+			fullGOP = false
+		}
+
+		rotateMode := false
+		if adaptiveRTSP {
+			write, nextFull := r.cfg.Adaptive.selectRTSPFrame(key, fullGOP, time.Now())
+			if !write {
+				// Hold the last sparse picture on the source clock while audio
+				// continues. Include skipped pictures up to EOF or shutdown.
+				if r.muxer != nil && r.segmentUsesSourceTime && queued.dts > r.lastSourceDTS {
+					if err := r.muxer.SetLastVideoSampleDuration(r.trackID, queued.dts-r.lastSourceDTS); err != nil {
+						h264Logger.Error("failed to extend sparse picture", "camera_id", r.cfg.CameraID, "error", err)
+					}
+				}
+				continue
+			}
+			rotateMode = fullGOP != nextFull
+			fullGOP = nextFull
 		}
 
 		if queued.sourceTime && r.muxer != nil && r.segmentUsesSourceTime {
@@ -1030,8 +1050,14 @@ func (r *H264Recorder) writeFrames(done chan struct{}) {
 		}
 		// Rotate at IDR boundary once segment duration is reached. This avoids
 		// closing mid-GOP and dropping frames until the next keyframe.
-		if r.pendingRotate && r.muxer != nil && key {
+		if r.muxer != nil && key && (r.pendingRotate || rotateMode ||
+			(adaptiveRTSP && time.Since(r.segStart) >= r.cfg.SegmentDur)) {
 			r.closeCurrentSegment()
+		}
+		if rotateMode {
+			// A sparse hold must not become the first full-rate sample's
+			// provisional duration when the new segment has no next sample yet.
+			r.sourceFrameStep = 0
 		}
 
 		// Wait for an IDR frame before starting a new segment.
