@@ -11,6 +11,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/lalmax-pro/lalmax-nvr/internal/adapter/streamhook"
+	"github.com/lalmax-pro/lalmax-nvr/internal/application/recording"
 	"github.com/lalmax-pro/lalmax-nvr/internal/config"
 	"github.com/lalmax-pro/lalmax-nvr/internal/event"
 	"github.com/lalmax-pro/lalmax-nvr/internal/health"
@@ -1335,6 +1337,9 @@ func (cm *CameraManager) Start(ctx context.Context) error {
 
 	var toStart []config.CameraConfig
 	for _, snapshot := range cameras {
+		if ctx.Err() != nil {
+			return nil
+		}
 		// Startup must not write stale extras over a bind that committed after
 		// the initial camera snapshot.
 		unlock := cm.lockCamera(snapshot.ID)
@@ -1376,7 +1381,7 @@ func (cm *CameraManager) Start(ctx context.Context) error {
 			defer wg.Done()
 			unlock := cm.lockCamera(cam.ID)
 			current := cm.GetCameraConfig(cam.ID)
-			if current == nil || !current.Enabled || current.ActivationState == config.ActivationPending || cm.GetRecorder(cam.ID) != nil {
+			if ctx.Err() != nil || current == nil || !current.Enabled || current.ActivationState == config.ActivationPending || cm.GetRecorder(cam.ID) != nil {
 				unlock()
 				return
 			}
@@ -3136,56 +3141,14 @@ func (cm *CameraManager) MonitorStreamEvents(ctx context.Context) {
 		return
 	}
 
-	delay := time.Second
-	for {
-		if ctx.Err() != nil {
-			return
+	streamhook.MonitorLifecycle(ctx, cm.mediaEngine, func() {
+		cm.mu.RLock()
+		reconcile := cm.streamEventsRestored
+		cm.mu.RUnlock()
+		if reconcile != nil {
+			reconcile()
 		}
-		events, err := cm.mediaEngine.SubscribeEvents(ctx, media.EventFilter{
-			Types: []media.EventType{
-				media.EventPublisherStarted, media.EventPublisherStopped,
-				media.EventRelayPullStarted, media.EventRelayPullStopped,
-				media.EventStreamActive, media.EventStreamStopped,
-			},
-		})
-		if err != nil || events == nil {
-			logger.Warn("failed to subscribe to stream events; retrying", "error", err, "delay", delay)
-		} else {
-			logger.Info("stream event monitoring started")
-			cm.mu.RLock()
-			reconcile := cm.streamEventsRestored
-			cm.mu.RUnlock()
-			if reconcile != nil {
-				reconcile()
-			}
-			delay = time.Second
-		monitor:
-			for {
-				select {
-				case <-ctx.Done():
-					logger.Info("stream event monitoring stopped")
-					return
-				case ev, ok := <-events:
-					if !ok {
-						logger.Warn("stream event channel closed; retrying")
-						break monitor
-					}
-					cm.handleStreamEvent(ctx, ev)
-				}
-			}
-		}
-		timer := time.NewTimer(delay)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return
-		case <-timer.C:
-		}
-		delay *= 2
-		if delay > 30*time.Second {
-			delay = 30 * time.Second
-		}
-	}
+	}, cm.handleStreamEvent)
 }
 
 func (cm *CameraManager) handleStreamEvent(ctx context.Context, ev media.Event) {
@@ -3194,18 +3157,12 @@ func (cm *CameraManager) handleStreamEvent(ctx context.Context, ev media.Event) 
 		attribute.String("nvr.media.event.type", string(ev.Type)),
 	)
 	defer span.End()
-	// Sub-stream idle stops must not tear down the main camera recorder.
-	if media.IsSubStreamID(ev.StreamID) {
+	state := streamhook.PublisherState(ev)
+	if state == recording.StreamUnknown {
 		return
 	}
-
 	if tasks := cm.recordTaskManager(); tasks != nil {
-		switch ev.Type {
-		case media.EventPublisherStopped, media.EventRelayPullStopped, media.EventStreamStopped:
-			tasks.OnStreamDown(ctx, ev.StreamID)
-		case media.EventPublisherStarted, media.EventRelayPullStarted, media.EventStreamActive:
-			tasks.OnStreamUp(ctx, ev.StreamID)
-		}
+		tasks.ObservePublisher(ctx, ev.StreamID, state)
 	}
 
 	cm.mu.RLock()
@@ -3221,15 +3178,15 @@ func (cm *CameraManager) handleStreamEvent(ctx context.Context, ev media.Event) 
 		return
 	}
 
-	switch ev.Type {
-	case media.EventPublisherStopped, media.EventRelayPullStopped, media.EventStreamStopped:
+	switch state {
+	case recording.StreamDown:
 		if camCopy.Protocol == "xiaomi" {
 			return
 		}
 		logger.Info("stream went offline, stopping recorder", "camera_id", camCopy.ID, "stream_id", ev.StreamID, "event", ev.Type)
 		cm.StopCamera(ctx, camCopy.ID)
 
-	case media.EventPublisherStarted, media.EventRelayPullStarted, media.EventStreamActive:
+	case recording.StreamLive:
 		if camCopy.Protocol == "xiaomi" || !camCopy.Enabled {
 			return
 		}

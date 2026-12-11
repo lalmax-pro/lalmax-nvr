@@ -234,6 +234,44 @@ func TestNewAppFailsOnMediaEngine(t *testing.T) {
 	require.ErrorContains(t, err, "media engine")
 }
 
+func TestStartFailsOnOccupiedHTTPAndClosesDatabase(t *testing.T) {
+	occupied, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	defer occupied.Close()
+	cfg, cfgPath := testConfig(t)
+	useHTTPMedia(cfg)
+	cfg.Server.Listen = occupied.Addr().String()
+	app, err := NewApp(cfg, cfgPath)
+	require.NoError(t, err)
+	require.ErrorContains(t, app.Start(), "listen for HTTP")
+	_, err = app.db.ListTranscodeOutputIDs(context.Background())
+	require.ErrorContains(t, err, "database is closed")
+	require.NoError(t, app.Stop())
+}
+
+func TestNewAppRollsBackSIPListenerOnLateFailure(t *testing.T) {
+	cfg, cfgPath := testConfig(t)
+	useHTTPMedia(cfg)
+	enabled := true
+	cfg.GB28181.Enabled = &enabled
+	cfg.GB28181.ID = "34020000002000000001"
+	cfg.GB28181.Password = "test-password"
+	cfg.GB28181.Host = "127.0.0.1"
+	cfg.GB28181.Port = freeTCPPort(t)
+	cfg.GB28181.MediaIP = "127.0.0.1"
+	cfg.Cleanup.CheckInterval = "invalid"
+	app, err := NewApp(cfg, cfgPath)
+	require.Nil(t, app)
+	require.ErrorContains(t, err, "cleanup")
+	addr := net.JoinHostPort(cfg.GB28181.Host, strconv.Itoa(cfg.GB28181.Port))
+	tcp, err := net.Listen("tcp", addr)
+	require.NoError(t, err, "TCP listener must be released")
+	defer tcp.Close()
+	udp, err := net.ListenPacket("udp", addr)
+	require.NoError(t, err, "UDP listener must be released")
+	defer udp.Close()
+}
+
 func TestStartFailsWhenJT808PortIsBusy(t *testing.T) {
 	// The JT808 listener binds 0.0.0.0, so occupy the wildcard address.
 	occupied, err := net.Listen("tcp", "0.0.0.0:0")

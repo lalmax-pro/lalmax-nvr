@@ -39,7 +39,7 @@ type Decision struct {
 // cannot start a new task or stop one as offline. An explicitly requested
 // derived recording does not require a plan, but still stops on stream loss.
 func Decide(in Input) Decision {
-	wanted := in.PlanActive || in.EventActive
+	wanted := Wanted(in.PlanActive, in.EventActive)
 	live := in.Stream == StreamLive
 	d := Decision{
 		UpdateGroup: live,
@@ -56,3 +56,6 @@ func Decide(in Input) Decision {
 	}
 	return d
 }
+
+// Wanted combines independent reasons to write disk for an automatic task.
+func Wanted(plan, event bool) bool { return plan || event }

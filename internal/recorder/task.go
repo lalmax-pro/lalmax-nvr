@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/lalmax-pro/lalmax-nvr/internal/application/recording"
 	"github.com/lalmax-pro/lalmax-nvr/internal/event"
 	"github.com/lalmax-pro/lalmax-nvr/internal/media"
 	"github.com/lalmax-pro/lalmax-nvr/internal/metrics"
@@ -486,17 +487,28 @@ func (m *TaskManager) OnDeviceStopped(ctx context.Context, _, streamID string) {
 	_ = m.Stop(ctx, streamID, ReasonDeviceStopped)
 }
 
-// OnStreamDown stops the task; the scheduler will Ensure again if the plan is still active when the stream returns.
+// OnStreamDown stops recording for a departed publisher.
 func (m *TaskManager) OnStreamDown(ctx context.Context, streamID string) {
-	_ = m.Stop(ctx, streamID, ReasonStreamDown)
+	m.ObservePublisher(ctx, streamID, recording.StreamDown)
 }
 
-// OnStreamUp starts the task immediately when a plan wants this stream.
+// OnStreamUp starts an eligible task immediately instead of waiting for a tick.
 func (m *TaskManager) OnStreamUp(ctx context.Context, streamID string) {
+	m.ObservePublisher(ctx, streamID, recording.StreamLive)
+}
+
+// ObservePublisher is the fast path for task-backed streams. A stop also
+// fences a writer still starting; do not rely on a RunningIDs snapshot here.
+// Group disk switches are reconciled separately by the scheduler.
+func (m *TaskManager) ObservePublisher(ctx context.Context, streamID string, state recording.StreamState) {
+	if state == recording.StreamDown {
+		_ = m.Stop(ctx, streamID, ReasonStreamDown)
+		return
+	}
 	m.mu.Lock()
 	fn := m.shouldRec
 	m.mu.Unlock()
-	if fn == nil || !fn(streamID) {
+	if !recording.Decide(recording.Input{Stream: state, PlanActive: fn != nil && fn(streamID)}).EnsureTask {
 		return
 	}
 	if err := m.Ensure(ctx, streamID); err != nil {
