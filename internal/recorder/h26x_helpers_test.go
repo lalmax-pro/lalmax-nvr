@@ -75,9 +75,9 @@ func (s *hxStore) stats() (segments, closed int) {
 // hxFeedH265 pushes annexB-wrapped NALUs through the H265 writer synchronously
 // and returns once every NALU was processed.
 func hxFeedH265(rec *H265Recorder, nals ...[]byte) {
-	rec.frameCh = make(chan []byte, len(nals))
+	rec.frameCh = make(chan videoQueuedFrame, len(nals))
 	for _, nal := range nals {
-		rec.frameCh <- annexB(nal)
+		rec.frameCh <- videoQueuedFrame{nalus: [][]byte{nal}}
 	}
 	close(rec.frameCh)
 	rec.writeFrames(make(chan struct{}))
@@ -85,9 +85,9 @@ func hxFeedH265(rec *H265Recorder, nals ...[]byte) {
 
 // hxFeedH264 pushes annexB-wrapped NALUs through the H264 writer synchronously.
 func hxFeedH264(rec *H264Recorder, nals ...[]byte) {
-	rec.frameCh = make(chan h264QueuedFrame, len(nals))
+	rec.frameCh = make(chan videoQueuedFrame, len(nals))
 	for _, nal := range nals {
-		rec.frameCh <- h264QueuedFrame{nalus: [][]byte{nal}}
+		rec.frameCh <- videoQueuedFrame{nalus: [][]byte{nal}}
 	}
 	close(rec.frameCh)
 	rec.writeFrames(make(chan struct{}))

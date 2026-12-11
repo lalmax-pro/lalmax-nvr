@@ -630,6 +630,9 @@ func (m *TaskManager) newRecorder(ctx context.Context, streamID string) (model.R
 		}
 	}
 
+	// Keep the existing RTSP relay route; use its RTP clock in external
+	// recording tasks where the lalmax engine cannot provide in-process frames.
+	_, external := m.engine.(*media.LalmaxHTTP)
 	switch encoding {
 	case string(model.FormatH264):
 		return NewH264Recorder(H264Config{
@@ -642,19 +645,21 @@ func (m *TaskManager) newRecorder(ctx context.Context, streamID string) (model.R
 			EventBus:                 m.eventBus,
 			FrameSource:              frameSource,
 			PreserveSourceTimestamps: preserveSourceTime,
+			rtspSourceClock:          external,
 			Adaptive:                 gate,
 		}, m.store, m.metrics), nil
 	case string(model.FormatH265):
 		return NewH265Recorder(H265Config{
-			CameraID:     owner.CameraID,
-			StreamID:     streamID,
-			RTSPURL:      owner.RTSPURL,
-			SegmentDur:   m.segmentDur,
-			DB:           m.db,
-			AudioEnabled: owner.AudioEnabled,
-			EventBus:     m.eventBus,
-			FrameSource:  frameSource,
-			Adaptive:     gate,
+			CameraID:        owner.CameraID,
+			StreamID:        streamID,
+			RTSPURL:         owner.RTSPURL,
+			SegmentDur:      m.segmentDur,
+			DB:              m.db,
+			AudioEnabled:    owner.AudioEnabled,
+			EventBus:        m.eventBus,
+			FrameSource:     frameSource,
+			rtspSourceClock: external,
+			Adaptive:        gate,
 		}, m.store, m.metrics), nil
 	default:
 		return nil, fmt.Errorf("unsupported encoding %q", encoding)

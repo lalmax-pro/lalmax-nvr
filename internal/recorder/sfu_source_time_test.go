@@ -82,14 +82,14 @@ func TestSFURecordingPreservesSourceTimeline(t *testing.T) {
 func TestSFURecordingPreservesVideoGapOnPreviousSample(t *testing.T) {
 	store := newTestManager(t)
 	rec := NewH264Recorder(H264Config{CameraID: "sfu-gap", SegmentDur: time.Minute, PreserveSourceTimestamps: true}, store)
-	rec.frameCh = make(chan h264QueuedFrame, 6)
+	rec.frameCh = make(chan videoQueuedFrame, 6)
 	for _, item := range []struct {
 		nal []byte
 		pts time.Duration
 	}{
 		{testSPS, 0}, {testPPS, 0}, {testIDR, 0}, {testP, 20 * time.Millisecond}, {testP, 120 * time.Millisecond}, {testP, 140 * time.Millisecond},
 	} {
-		rec.frameCh <- h264QueuedFrame{nalus: [][]byte{item.nal}, pts: item.pts, sourceTime: true}
+		rec.frameCh <- videoQueuedFrame{nalus: [][]byte{item.nal}, pts: item.pts, sourceTime: true}
 	}
 	close(rec.frameCh)
 	rec.writeFrames(make(chan struct{}))
@@ -230,8 +230,8 @@ func TestSFURecordingFillsFractionalOpusGap(t *testing.T) {
 func TestNativeH264AccessUnitPreservesSignedCompositionOffset(t *testing.T) {
 	store := newTestManager(t)
 	rec := NewH264Recorder(H264Config{CameraID: "native-timing", SegmentDur: time.Minute}, store)
-	rec.frameCh = make(chan h264QueuedFrame, 5)
-	rec.frameCh <- h264QueuedFrame{nalus: [][]byte{testSPS, testPPS}}
+	rec.frameCh = make(chan videoQueuedFrame, 5)
+	rec.frameCh <- videoQueuedFrame{nalus: [][]byte{testSPS, testPPS}}
 	for _, sample := range []struct {
 		nalu     []byte
 		dts, pts time.Duration
@@ -240,7 +240,7 @@ func TestNativeH264AccessUnitPreservesSignedCompositionOffset(t *testing.T) {
 		{testP, 40 * time.Millisecond, 80 * time.Millisecond},
 		{testP, 80 * time.Millisecond, 40 * time.Millisecond},
 	} {
-		rec.frameCh <- h264QueuedFrame{nalus: [][]byte{sample.nalu, sample.nalu}, dts: sample.dts, pts: sample.pts, hasDTS: true, sourceTime: true}
+		rec.frameCh <- videoQueuedFrame{nalus: [][]byte{sample.nalu, sample.nalu}, dts: sample.dts, pts: sample.pts, hasDTS: true, sourceTime: true}
 	}
 	close(rec.frameCh)
 	rec.writeFrames(make(chan struct{}))

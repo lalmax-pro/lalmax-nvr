@@ -79,14 +79,16 @@ type H264Config struct {
 	FrameSource func(ctx context.Context) (media.FrameSubscription, error)
 	// PreserveSourceTimestamps requires audio and video frames to share a clock.
 	PreserveSourceTimestamps bool
+	rtspSourceClock          bool
 }
 
-type h264QueuedFrame struct {
-	nalus      [][]byte
-	pts        time.Duration
-	dts        time.Duration
-	hasDTS     bool
-	sourceTime bool
+type videoQueuedFrame struct {
+	nalus         [][]byte
+	pts           time.Duration
+	dts           time.Duration
+	hasDTS        bool
+	sourceTime    bool
+	discontinuity bool
 }
 
 // H264Recorder records H.264 video from an RTSP source.
@@ -125,7 +127,7 @@ type H264Recorder struct {
 	sps []byte
 	pps []byte
 
-	frameCh chan h264QueuedFrame
+	frameCh chan videoQueuedFrame
 	dropped atomic.Int64
 	lastPTS atomic.Int64 // tracks last RTP PTS for monotonicity check
 
@@ -287,7 +289,7 @@ func (r *H264Recorder) Resume() {
 			continue
 		}
 		select {
-		case r.frameCh <- h264QueuedFrame{nalus: nalus}:
+		case r.frameCh <- videoQueuedFrame{nalus: nalus}:
 		default:
 		}
 	}
@@ -404,7 +406,7 @@ func (r *H264Recorder) connectAndRecordFrames(ctx context.Context) (error, bool)
 	h264Logger.Info("recording via in-process lalmax frames", "camera_id", r.cfg.CameraID)
 
 	frameAlive := make(chan struct{}, 1)
-	r.frameCh = make(chan h264QueuedFrame, r.cfg.RingBufCap)
+	r.frameCh = make(chan videoQueuedFrame, r.cfg.RingBufCap)
 	r.dropped.Store(0)
 	r.sourceFrameStep = 0
 	writerDone := make(chan struct{})
@@ -499,12 +501,12 @@ func (r *H264Recorder) consumeVideoFrames(ctx context.Context, sub media.FrameSu
 			if timed {
 				dts = frame.DTS
 			}
-			r.enqueueVideo(h264QueuedFrame{nalus: nalus, dts: dts, pts: frame.PTS, hasDTS: timed, sourceTime: timed || r.cfg.PreserveSourceTimestamps})
+			r.enqueueVideo(videoQueuedFrame{nalus: nalus, dts: dts, pts: frame.PTS, hasDTS: timed, sourceTime: timed || r.cfg.PreserveSourceTimestamps})
 		}
 	}
 }
 
-func (r *H264Recorder) enqueueVideo(frame h264QueuedFrame) {
+func (r *H264Recorder) enqueueVideo(frame videoQueuedFrame) {
 	select {
 	case r.frameCh <- frame:
 	default:
@@ -747,11 +749,16 @@ func (r *H264Recorder) connectAndRecordRTSP(ctx context.Context) (error, bool) {
 	}
 
 	frameAlive := make(chan struct{}, 1)
-	r.frameCh = make(chan h264QueuedFrame, r.cfg.RingBufCap)
+	r.frameCh = make(chan videoQueuedFrame, r.cfg.RingBufCap)
 	r.dropped.Store(0)
+	r.sourceFrameStep = 0
 	writerDone := make(chan struct{})
 	go r.writeFrames(writerDone)
 
+	aacClock := newAACSampleClock(r.audioMuxerConfig)
+	timedRTSP := r.cfg.rtspSourceClock && r.cfg.Adaptive == nil &&
+		(r.audioCodec == "" || (audioDec != nil && aacClock.rate == audioForma.ClockRate()))
+	clock := rtspVideoClock{sps: r.sps}
 	client.OnPacketRTP(medi, forma, func(pkt *rtp.Packet) {
 		au, err := rtpDec.Decode(pkt)
 		if err != nil {
@@ -780,7 +787,10 @@ func (r *H264Recorder) connectAndRecordRTSP(ctx context.Context) (error, bool) {
 		for i, nalu := range au {
 			owned[i] = bytes.Clone(nalu)
 		}
-		r.enqueueVideo(h264QueuedFrame{nalus: owned})
+		frame := videoQueuedFrame{nalus: owned}
+		if !timedRTSP || clock.timeFrame(&frame, client, medi, pkt, forma.ClockRate(), h264Logger, r.cfg.CameraID) {
+			r.enqueueVideo(frame)
+		}
 	})
 
 	// Audio RTP handler.
@@ -794,9 +804,21 @@ func (r *H264Recorder) connectAndRecordRTSP(ctx context.Context) (error, bool) {
 				}
 				return
 			}
-			for _, aacData := range aus {
+			var packetPTS int64
+			var hasPTS bool
+			if timedRTSP {
+				packetPTS, hasPTS = client.PacketPTS(audioMedi, pkt)
+			}
+			for i, aacData := range aus {
 				if r.Hub != nil {
 					r.Hub.BroadcastAudio(int64(pkt.Timestamp), model.AudioAAC, aacData)
+				}
+				if timedRTSP {
+					if hasPTS {
+						samplePTS := packetPTS + int64(i)*int64(aacClock.samples)
+						r.writeMediaAudioSample(aacData, aacClock.next(), rtpTime(samplePTS, aacClock.rate))
+					}
+					continue
 				}
 				r.mu.Lock()
 				m := r.muxer
@@ -965,6 +987,10 @@ func (r *H264Recorder) writeFrames(done chan struct{}) {
 			continue
 		}
 		if paused {
+			// Timestamp-less preroll cannot be mixed into the RTSP source clock.
+			if r.cfg.rtspSourceClock && queued.sourceTime {
+				continue
+			}
 			data, err := h264.AnnexB(vclNALUs).Marshal()
 			if err == nil {
 				r.preroll.Push(data, key)
@@ -980,6 +1006,11 @@ func (r *H264Recorder) writeFrames(done chan struct{}) {
 		if r.sps == nil || r.pps == nil {
 			continue
 		}
+		if queued.discontinuity {
+			r.closeCurrentSegment()
+			r.sourceFrameStep = 0
+		}
+
 		if queued.sourceTime && r.muxer != nil && r.segmentUsesSourceTime {
 			delta := queued.dts - r.lastSourceDTS
 			if delta < 0 {

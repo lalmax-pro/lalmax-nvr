@@ -20,6 +20,7 @@ import (
 	"github.com/bluenviron/gortsplib/v5/pkg/format/rtph265"
 	"github.com/bluenviron/gortsplib/v5/pkg/format/rtplpcm"
 	"github.com/bluenviron/gortsplib/v5/pkg/format/rtpmpeg4audio"
+	"github.com/bluenviron/mediacommon/v2/pkg/codecs/h264"
 	"github.com/pion/rtp"
 
 	"github.com/lalmax-pro/lalmax-nvr/internal/event"
@@ -53,7 +54,8 @@ type H265Config struct {
 	EventBus             *event.EventBus
 	Adaptive             *AdaptiveGate
 	// FrameSource, when set, records from in-process lalmax frames instead of RTSP.
-	FrameSource func(ctx context.Context) (media.FrameSubscription, error)
+	FrameSource     func(ctx context.Context) (media.FrameSubscription, error)
+	rtspSourceClock bool
 }
 
 // H265Recorder records H.265/HEVC video from an RTSP source.
@@ -70,25 +72,29 @@ type H265Recorder struct {
 	paused  atomic.Bool
 	preroll *prerollRing
 
-	muxer            *muxer.MP4Muxer
-	trackID          int
-	audioTrackID     int
-	audioMuxerConfig []byte // AudioSpecificConfig for AAC muxer track
-	audioCodec       string // "aac" or "g711"
-	g711MULaw        bool   // true=μ-law, false=A-law
-	g711SampleRate   int    // typically 8000
-	curFinalPath     string
-	curTempPath      string
-	segStart         time.Time
-	frameCount       int
-	lastFrameTime    time.Time
+	muxer                 *muxer.MP4Muxer
+	trackID               int
+	audioTrackID          int
+	audioMuxerConfig      []byte // AudioSpecificConfig for AAC muxer track
+	audioCodec            string // "aac" or "g711"
+	g711MULaw             bool   // true=μ-law, false=A-law
+	g711SampleRate        int    // typically 8000
+	curFinalPath          string
+	curTempPath           string
+	segStart              time.Time
+	frameCount            int
+	lastFrameTime         time.Time
+	segmentSourceStart    time.Duration
+	segmentUsesSourceTime bool
+	lastSourceDTS         time.Duration
+	sourceFrameStep       time.Duration
 
 	vps []byte
 	sps []byte
 	pps []byte
 	Hub *model.StreamHub // Frame fan-out to multiple consumers (HLS, WebRTC, etc.)
 
-	frameCh chan []byte
+	frameCh chan videoQueuedFrame
 	dropped atomic.Int64
 	lastPTS atomic.Int64 // tracks last RTP PTS for monotonicity check
 
@@ -238,8 +244,12 @@ func (r *H265Recorder) Resume() {
 	r.paused.Store(false)
 	r.setStatus(model.StatusRecording)
 	for _, data := range r.preroll.Drain() {
+		var nalus h264.AnnexB
+		if nalus.Unmarshal(data) != nil {
+			continue
+		}
 		select {
-		case r.frameCh <- data:
+		case r.frameCh <- videoQueuedFrame{nalus: nalus}:
 		default:
 		}
 	}
@@ -356,7 +366,7 @@ func (r *H265Recorder) connectAndRecordFrames(ctx context.Context) (error, bool)
 	h265Logger.Info("recording via in-process lalmax frames", "camera_id", r.cfg.CameraID)
 
 	frameAlive := make(chan struct{}, 1)
-	r.frameCh = make(chan []byte, r.cfg.RingBufCap)
+	r.frameCh = make(chan videoQueuedFrame, r.cfg.RingBufCap)
 	r.dropped.Store(0)
 	writerDone := make(chan struct{})
 	go r.writeFrames(writerDone)
@@ -443,7 +453,7 @@ func (r *H265Recorder) consumeVideoFrames(ctx context.Context, sub media.FrameSu
 				r.Hub.Broadcast(frame.PTS.Milliseconds(), [][]byte{nalu}, frame.IsKey || nalutil.IsKeyframeNALU(nalu, true))
 			}
 			select {
-			case r.frameCh <- frame.Data:
+			case r.frameCh <- videoQueuedFrame{nalus: [][]byte{frame.Data[4:]}}:
 			default:
 				d := r.dropped.Add(1)
 				if r.metrics != nil {
@@ -493,15 +503,26 @@ func (r *H265Recorder) handleMediaAudioFrame(frame media.MediaFrame) {
 }
 
 func (r *H265Recorder) writeMediaAudioSample(data []byte, dur time.Duration) {
+	r.writeAudioSample(data, dur, 0)
+}
+
+func (r *H265Recorder) writeAudioSample(data []byte, dur, sourcePTS time.Duration) {
 	r.mu.Lock()
 	m := r.muxer
 	aid := r.audioTrackID
 	start := r.segStart
+	base, sourceTime := r.segmentSourceStart, r.segmentUsesSourceTime
 	r.mu.Unlock()
 	if m == nil || aid <= 0 {
 		return
 	}
 	pts := time.Since(start)
+	if sourceTime {
+		pts = sourcePTS - base
+		if pts < 0 {
+			return
+		}
+	}
 	if err := m.WriteAudioSample(aid, data, pts, dur); err != nil && err.Error() != "muxer is closed" {
 		h265Logger.Error("failed to write audio sample", "camera_id", r.cfg.CameraID, "error", err)
 	}
@@ -630,11 +651,16 @@ func (r *H265Recorder) connectAndRecordRTSP(ctx context.Context) (error, bool) {
 	}
 
 	frameAlive := make(chan struct{}, 1)
-	r.frameCh = make(chan []byte, r.cfg.RingBufCap)
+	r.frameCh = make(chan videoQueuedFrame, r.cfg.RingBufCap)
 	r.dropped.Store(0)
+	r.sourceFrameStep = 0
 	writerDone := make(chan struct{})
 	go r.writeFrames(writerDone)
 
+	aacClock := newAACSampleClock(r.audioMuxerConfig)
+	timedRTSP := r.cfg.rtspSourceClock && r.cfg.Adaptive == nil &&
+		(r.audioCodec == "" || (audioDec != nil && aacClock.rate == audioForma.ClockRate()))
+	clock := rtspVideoClock{hevc: true, sps: r.sps, pps: r.pps}
 	client.OnPacketRTP(medi, forma, func(pkt *rtp.Packet) {
 		au, err := rtpDec.Decode(pkt)
 		if err != nil {
@@ -659,20 +685,22 @@ func (r *H265Recorder) connectAndRecordRTSP(ctx context.Context) (error, bool) {
 		if r.Hub != nil {
 			r.Hub.Broadcast(int64(pkt.Timestamp), au, nalutil.IsIDR(au, true))
 		}
-		for _, nalu := range au {
-			data := make([]byte, 4+len(nalu))
-			copy(data, []byte{0x00, 0x00, 0x00, 0x01})
-			copy(data[4:], nalu)
-			select {
-			case r.frameCh <- data:
-			default:
-				d := r.dropped.Add(1)
-				if r.metrics != nil {
-					r.metrics.RecorderRingBufferDropsTotal.WithLabelValues(r.cfg.CameraID).Inc()
-				}
-				if d%100 == 1 {
-					h265Logger.Warn("ring buffer full, dropped frames", "camera_id", r.cfg.CameraID, "dropped", d)
-				}
+		frame := videoQueuedFrame{nalus: make([][]byte, len(au))}
+		for i, nalu := range au {
+			frame.nalus[i] = bytes.Clone(nalu)
+		}
+		if timedRTSP && !clock.timeFrame(&frame, client, medi, pkt, forma.ClockRate(), h265Logger, r.cfg.CameraID) {
+			return
+		}
+		select {
+		case r.frameCh <- frame:
+		default:
+			d := r.dropped.Add(1)
+			if r.metrics != nil {
+				r.metrics.RecorderRingBufferDropsTotal.WithLabelValues(r.cfg.CameraID).Inc()
+			}
+			if d%100 == 1 {
+				h265Logger.Warn("ring buffer full, dropped frames", "camera_id", r.cfg.CameraID, "dropped", d)
 			}
 		}
 	})
@@ -688,9 +716,21 @@ func (r *H265Recorder) connectAndRecordRTSP(ctx context.Context) (error, bool) {
 				}
 				return
 			}
-			for _, aacData := range aus {
+			var packetPTS int64
+			var hasPTS bool
+			if timedRTSP {
+				packetPTS, hasPTS = client.PacketPTS(audioMedi, pkt)
+			}
+			for i, aacData := range aus {
 				if r.Hub != nil {
 					r.Hub.BroadcastAudio(int64(pkt.Timestamp), model.AudioAAC, aacData)
+				}
+				if timedRTSP {
+					if hasPTS {
+						samplePTS := packetPTS + int64(i)*int64(aacClock.samples)
+						r.writeAudioSample(aacData, aacClock.next(), rtpTime(samplePTS, aacClock.rate))
+					}
+					continue
 				}
 				r.mu.Lock()
 				m := r.muxer
@@ -823,75 +863,98 @@ func (r *H265Recorder) writeFrames(done chan struct{}) {
 
 	defer close(done)
 	dropLeadingRASL := false
-	for data := range r.frameCh {
-		// If paused, consume frames but don't write to disk
-		if r.paused.Load() {
-			if len(data) >= 6 {
-				naluType := (data[4] >> 1) & 0x3F
-				if naluType <= 31 {
-					r.preroll.Push(data, nalutil.IsH265RandomAccessNALU(data[4:]))
+	for queued := range r.frameCh {
+		paused := r.paused.Load()
+		var picture [][]byte
+		var randomAccess, rasl, trailing bool
+		var size int
+		for _, nalu := range queued.nalus {
+			if len(nalu) < 2 {
+				continue
+			}
+			typ := (nalu[0] >> 1) & 63
+			if typ <= 31 {
+				picture = append(picture, nalu)
+				randomAccess = randomAccess || nalutil.IsH265RandomAccessNALU(nalu)
+				rasl = rasl || typ == 8 || typ == 9
+				trailing = trailing || typ <= 5
+				size += len(nalu)
+				continue
+			}
+			if paused {
+				continue
+			}
+			var param *[]byte
+			switch typ {
+			case 32:
+				param = &r.vps
+			case 33:
+				param = &r.sps
+			case 34:
+				param = &r.pps
+			}
+			if param != nil && !bytes.Equal(*param, nalu) {
+				if *param != nil {
+					h265Logger.Info("parameter set changed, rotating segment", "camera_id", r.cfg.CameraID, "nal_type", typ)
+					r.closeCurrentSegment()
 				}
+				*param = bytes.Clone(nalu)
+			}
+		}
+		if len(picture) == 0 {
+			continue
+		}
+		if paused {
+			// Timestamp-less preroll cannot be mixed into the RTSP source clock.
+			if queued.sourceTime {
+				continue
+			}
+			if data, err := h264.AnnexB(picture).Marshal(); err == nil {
+				r.preroll.Push(data, randomAccess)
 			}
 			continue
 		}
-		if len(data) < 6 {
+		if dropLeadingRASL && rasl {
 			continue
 		}
-		nalu := data[4:]
-		// HEVC NALU type: 2-byte header, type is in bits 1-6 of first byte
-		// forbidden_zero_bit(1) | nal_unit_type(6) | nuh_layer_id(6) | nuh_temporal_id_plus1(3)
-		naluType := (nalu[0] >> 1) & 0x3F
-		switch naluType {
-		case 32: // VPS
-			if r.vps != nil && !bytes.Equal(r.vps, nalu) {
-				h265Logger.Info("VPS change detected, rotating segment", "camera_id", r.cfg.CameraID)
-				r.closeCurrentSegment()
-			}
-			r.vps = append([]byte(nil), nalu...)
-		case 33: // SPS
-			if r.sps != nil && !bytes.Equal(r.sps, nalu) {
-				h265Logger.Info("SPS change detected, rotating segment", "camera_id", r.cfg.CameraID)
-				r.closeCurrentSegment()
-			}
-			r.sps = append([]byte(nil), nalu...)
-		case 34: // PPS
-			if r.pps != nil && !bytes.Equal(r.pps, nalu) {
-				h265Logger.Info("PPS change detected, rotating segment", "camera_id", r.cfg.CameraID)
-				r.closeCurrentSegment()
-			}
-			r.pps = append([]byte(nil), nalu...)
-		}
-		// Only write VCL NALUs (slice segments). HEVC VCL types are 0-31, non-VCL are 32+.
-		// Skip parameter sets (VPS=32, SPS=33, PPS=34) and other non-VCL types.
-		if naluType >= 32 {
-			continue
-		}
-		// RASL pictures following a segment's first IRAP may reference pictures
-		// outside this file. Drop them until trailing pictures are reached.
-		if dropLeadingRASL && (naluType == 8 || naluType == 9) {
-			continue
-		}
-		if naluType <= 5 {
+		if trailing {
 			dropLeadingRASL = false
 		}
-		isRandomAccess := nalutil.IsH265RandomAccessNALU(nalu)
-		if !isRandomAccess {
-			r.cfg.Adaptive.ObservePFrame(len(nalu))
+		if !randomAccess {
+			r.cfg.Adaptive.ObservePFrame(size)
 		}
-		if !r.cfg.Adaptive.ShouldWrite(isRandomAccess, time.Now()) {
+		if !r.cfg.Adaptive.ShouldWrite(randomAccess, time.Now()) {
 			continue
 		}
 		if r.vps == nil || r.sps == nil || r.pps == nil {
 			continue
 		}
+		if queued.discontinuity {
+			r.closeCurrentSegment()
+			r.sourceFrameStep = 0
+		}
+
+		if queued.sourceTime && r.muxer != nil && r.segmentUsesSourceTime {
+			delta := queued.dts - r.lastSourceDTS
+			if delta < 0 {
+				r.closeCurrentSegment()
+				r.sourceFrameStep = 0
+			} else if delta > 0 {
+				if err := r.muxer.SetLastVideoSampleDuration(r.trackID, delta); err != nil {
+					h265Logger.Error("failed to update source video duration", "camera_id", r.cfg.CameraID, "error", err)
+					continue
+				}
+				r.sourceFrameStep = delta
+			}
+		}
 		// Rotate at a random access boundary once segment duration is reached.
-		if r.pendingRotate && r.muxer != nil && isRandomAccess {
+		if r.pendingRotate && r.muxer != nil && randomAccess {
 			r.closeCurrentSegment()
 		}
 
 		// Wait for BLA/IDR/CRA, never start on a dependent slice. Sources using
 		// open GOPs may only emit CRA after their initial IDR.
-		if r.muxer == nil && !isRandomAccess {
+		if r.muxer == nil && !randomAccess {
 			continue
 		}
 		if r.muxer == nil {
@@ -924,6 +987,9 @@ func (r *H265Recorder) writeFrames(done chan struct{}) {
 			r.audioTrackID = audioTrackID
 			r.muxer = m
 			r.segStart = time.Now()
+			r.segmentSourceStart = queued.dts
+			r.lastSourceDTS = queued.dts
+			r.segmentUsesSourceTime = queued.sourceTime
 			r.mu.Unlock()
 			r.curTempPath = tempPath
 			r.curFinalPath = finalPath
@@ -937,7 +1003,14 @@ func (r *H265Recorder) writeFrames(done chan struct{}) {
 			duration = time.Millisecond
 		}
 		r.lastFrameTime = now
-		if err := r.muxer.WriteSample(r.trackID, nalu, pts, duration); err != nil {
+		dts := pts
+		if queued.sourceTime && r.segmentUsesSourceTime {
+			dts = queued.dts - r.segmentSourceStart
+			pts = queued.pts - r.segmentSourceStart
+			duration = r.sourceFrameStep
+			r.lastSourceDTS = queued.dts
+		}
+		if err := r.muxer.WriteTimedVideoAccessUnit(r.trackID, picture, dts, pts, duration); err != nil {
 			h265Logger.Error("failed to write sample", "camera_id", r.cfg.CameraID, "error", err)
 			continue
 		}
