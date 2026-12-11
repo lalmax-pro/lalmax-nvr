@@ -258,6 +258,9 @@ func validateMergeSegments(segments []*SegmentInfo) error {
 	}
 	first := segments[0]
 	for i, seg := range segments {
+		if seg.UnsupportedAudio {
+			return fmt.Errorf("segment %d: unsupported audio; original must be retained", i)
+		}
 		if seg.Codec != first.Codec {
 			return fmt.Errorf("segment %d: codec mismatch (%s vs %s)", i, seg.Codec, first.Codec)
 		}

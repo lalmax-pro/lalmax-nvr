@@ -1576,3 +1576,29 @@ func TestIssue74JT808Downlink(t *testing.T) {
 		strings.NewReader(`{"key":"1003","payload":"`+base64.StdEncoding.EncodeToString(payload)+`"}`), "", "")
 	require.Equal(t, http.StatusBadGateway, rr.Code)
 }
+
+func TestIssue74VODUnsupportedAudioOffersOriginalDownload(t *testing.T) {
+	h, db := um74NewHandler(t)
+	path := filepath.Join(h.store.RootDir(), "g711.mp4")
+	m := muxer.NewMP4Muxer(path)
+	video, err := m.AddH264Track(um74SPS, um74PPS)
+	require.NoError(t, err)
+	audio, err := m.AddAudioTrack("g711", []byte{0, 0, 0, 0x1f, 0x40})
+	require.NoError(t, err)
+	require.NoError(t, m.WriteSample(video, []byte{0x65, 0x88, 0x80, 0x40}, 0, time.Second))
+	require.NoError(t, m.WriteAudioSample(audio, make([]byte, 160), 0, 20*time.Millisecond))
+	require.NoError(t, m.Close())
+	start := time.Date(2026, 1, 2, 3, 0, 0, 0, time.UTC)
+	um74SeedRecording(t, db, "rec-g711", "cam-g711", path, model.FormatH264, start, time.Second)
+	base := "/api/cameras/cam-g711/playback/"
+	query := um74VODQuery(start, start.Add(time.Second))
+	for _, endpoint := range []string{"playlist.m3u8" + query, "export.m3u8" + query, "rec-g711/init.mp4", "rec-g711/f0-0.m4s"} {
+		rr := doRequest(t, h.Routes(), "GET", base+endpoint, nil, "", "")
+		require.Equal(t, http.StatusUnprocessableEntity, rr.Code, rr.Body.String())
+		require.Contains(t, rr.Body.String(), "vod_unsupported_audio")
+		require.Contains(t, rr.Body.String(), "/api/recordings/rec-g711/download")
+	}
+	rr := doRequest(t, h.Routes(), "GET", "/api/recordings/rec-g711/download", nil, "", "")
+	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+	require.NotEmpty(t, rr.Body.Bytes())
+}

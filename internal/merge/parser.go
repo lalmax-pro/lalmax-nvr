@@ -34,7 +34,11 @@ type SegmentInfo struct {
 	VideoTimelineOffset time.Duration
 	AudioTimelineOffset time.Duration
 
-	// Audio track fields (populated when segment contains audio).
+	// UnsupportedAudio is distinct from silence: regrouping this segment
+	// with the AAC-only writer would otherwise discard existing audio.
+	UnsupportedAudio bool
+
+	// Audio track fields (populated for a supported AAC track).
 	HasAudio         bool
 	AudioConfig      []byte // AAC AudioSpecificConfig bytes
 	AudioTimescale   uint32
@@ -65,6 +69,7 @@ type trackAccum struct {
 
 	// Audio codec fields
 	audioConfig []byte
+	isAAC       bool
 
 	// Sample table fields
 	sttsEntries []mp4.SttsEntry
@@ -73,6 +78,7 @@ type trackAccum struct {
 	stszSizes   []uint32 // per-sample sizes (used when SampleSize == 0)
 	stszUniform uint32   // uniform size (when SampleSize != 0)
 	sampleCount uint32
+	hasStsz     bool
 	stscEntries []mp4.StscEntry
 	stcoOffsets []uint32
 	co64Offsets []uint64
@@ -197,6 +203,7 @@ func parseSegment(filePath string, detectKeys bool) (*SegmentInfo, error) {
 			current.stss = b
 
 		case *mp4.Stsz:
+			current.hasStsz = true
 			current.sampleCount = b.SampleCount
 			if b.SampleSize != 0 {
 				current.stszUniform = b.SampleSize
@@ -246,6 +253,11 @@ func parseSegment(filePath string, detectKeys bool) (*SegmentInfo, error) {
 
 		case *mp4.Esds:
 			for _, d := range b.Descriptors {
+				if cfg := d.DecoderConfigDescriptor; d.Tag == mp4.DecoderConfigDescrTag && cfg != nil {
+					// MPEG-4 Audio and the three MPEG-2 AAC object type indications.
+					oti := cfg.ObjectTypeIndication
+					current.isAAC = oti == 0x40 || (oti >= 0x66 && oti <= 0x68)
+				}
 				if d.Tag == mp4.DecSpecificInfoTag && len(d.Data) > 0 {
 					current.audioConfig = make([]byte, len(d.Data))
 					copy(current.audioConfig, d.Data)
@@ -261,9 +273,14 @@ func parseSegment(filePath string, detectKeys bool) (*SegmentInfo, error) {
 
 	// Identify video and audio tracks.
 	var videoTrack, audioTrack *trackAccum
+	audioTrackCount := 0
 	for _, tr := range tracks {
 		if bytes.Equal(tr.handlerType[:], []byte("soun")) {
-			audioTrack = tr
+			// Only an explicitly empty sample table proves there's no audio.
+			if !tr.hasStsz || tr.sampleCount > 0 {
+				audioTrack = tr
+				audioTrackCount++
+			}
 		} else {
 			// Default to video for 'vide' or any unrecognized handler.
 			videoTrack = tr
@@ -331,13 +348,22 @@ func parseSegment(filePath string, detectKeys bool) (*SegmentInfo, error) {
 		VideoTimelineOffset: timelineOffset(videoTrack, movieTimescale),
 	}
 
-	// Build audio sample entries if audio track present.
-	if audioTrack != nil && audioTrack.sampleCount > 0 && len(audioTrack.audioConfig) > 0 {
+	// Never report a populated or unrecognized audio track as silent.
+	if audioTrackCount > 0 && (audioTrackCount != 1 || !audioTrack.isAAC || !audioTrack.hasStsz ||
+		audioTrack.timescale == 0 || len(audioTrack.audioConfig) == 0) {
+		info.UnsupportedAudio = true
+		return info, nil
+	}
+	if audioTrack != nil {
 		audioSamples, err := buildTrackSamples(audioTrack)
 		if err != nil {
 			return nil, fmt.Errorf("build audio samples: %w", err)
 		}
 
+		if len(audioSamples) != int(audioTrack.sampleCount) {
+			info.UnsupportedAudio = true
+			return info, nil
+		}
 		info.HasAudio = true
 		info.AudioConfig = audioTrack.audioConfig
 		info.AudioTimescale = audioTrack.timescale

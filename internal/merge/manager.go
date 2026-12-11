@@ -394,18 +394,23 @@ func (m *MergeManager) mergeFormatGroup(ctx context.Context, cameraID, format st
 			parseFailedIDs = append(parseFailedIDs, rec.ID)
 			continue
 		}
+		if info.UnsupportedAudio {
+			logger.Warn("merge skipped; retaining segment with unsupported audio", "recording_id", rec.ID)
+			parseFailedIDs = append(parseFailedIDs, rec.ID)
+			continue
+		}
 		if info.Codec != format {
 			continue
 		}
 		parsed = append(parsed, parsedRec{rec: rec, info: info})
 	}
 
-	// Mark parse-failed recordings permanently.
+	// Stop auto-retrying unreadable or unsupported segments; the originals stay indexed.
 	if len(parseFailedIDs) > 0 {
 		if err := m.db.SetMergeStatus(ctx, parseFailedIDs, model.MergeStatusFailed); err != nil {
-			logger.Warn("failed to mark parse-failed segments", "error", err)
+			logger.Warn("failed to mark skipped merge segments", "error", err)
 		} else {
-			logger.Info("marked parse-failed segments as merge_status=failed", "count", len(parseFailedIDs))
+			logger.Info("marked skipped segments as merge_status=failed", "count", len(parseFailedIDs))
 		}
 	}
 
@@ -595,21 +600,34 @@ func (m *MergeManager) mergeHourLocked(ctx context.Context, cameraID string, at 
 			rec  *model.Recording
 			info *SegmentInfo
 		}
-		parseAll := func(recs []*model.Recording) []parsedRec {
+		parseAll := func(recs []*model.Recording, pending bool) []parsedRec {
 			var out []parsedRec
+			var unsupportedIDs []string
 			for _, rec := range recs {
 				info, err := ParseSegmentTables(rec.FilePath)
 				if err != nil {
 					logger.Warn("rolling skip unreadable segment", "recording_id", rec.ID, "error", err)
 					continue
 				}
+				if info.UnsupportedAudio {
+					logger.Warn("rolling merge skipped; retaining segment with unsupported audio", "recording_id", rec.ID)
+					if pending {
+						unsupportedIDs = append(unsupportedIDs, rec.ID)
+					}
+					continue
+				}
 				out = append(out, parsedRec{rec: rec, info: info})
+			}
+			if len(unsupportedIDs) != 0 {
+				if err := m.db.SetMergeStatus(ctx, unsupportedIDs, model.MergeStatusFailed); err != nil {
+					logger.Warn("failed to mark unsupported rolling segments", "camera_id", cameraID, "error", err)
+				}
 			}
 			return out
 		}
 
-		pendingParsed := parseAll(pendingRecs)
-		bucketParsed := parseAll(filterByFormat(buckets, format))
+		pendingParsed := parseAll(pendingRecs, true)
+		bucketParsed := parseAll(filterByFormat(buckets, format), false)
 
 		pendingGroups := make(map[recordingMergeKey][]parsedRec)
 		for _, p := range pendingParsed {

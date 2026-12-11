@@ -3,6 +3,7 @@ package api
 import (
 	"fmt"
 	"net/http"
+	"net/url"
 	"regexp"
 	"strconv"
 	"time"
@@ -15,6 +16,14 @@ import (
 )
 
 var vodFragmentRE = regexp.MustCompile(`^f(\d+)-(\d+)\.m4s$`)
+
+func writeVODUnsupportedAudio(w http.ResponseWriter, recID string) {
+	writeJSON(w, http.StatusUnprocessableEntity, map[string]string{
+		"error":        vod.ErrUnsupportedAudio.Error(),
+		"code":         "vod_unsupported_audio",
+		"download_url": "/api/recordings/" + url.PathEscape(recID) + "/download",
+	})
+}
 
 func (h *Handler) handleRecordingsTimeline(w http.ResponseWriter, r *http.Request) {
 	cameraID := r.URL.Query().Get("camera_id")
@@ -70,6 +79,10 @@ func (h *Handler) handleVODPlaylist(w http.ResponseWriter, r *http.Request) {
 		info, err := merge.ParseSegment(rec.FilePath)
 		if err != nil || info == nil || len(info.Samples) == 0 {
 			continue
+		}
+		if info.UnsupportedAudio {
+			writeVODUnsupportedAudio(w, rec.ID)
+			return
 		}
 		info.FilePath = rec.FilePath
 		frags := vod.SplitFragments(info)
@@ -130,6 +143,10 @@ func (h *Handler) handleVODExport(w http.ResponseWriter, r *http.Request) {
 		frags := vod.ClipFragments(info, first, last)
 		if len(frags) == 0 {
 			continue
+		}
+		if info.UnsupportedAudio {
+			writeVODUnsupportedAudio(w, rec.ID)
+			return
 		}
 		items = append(items, vod.PlaylistItem{Recording: &rec, Info: info, Frags: frags})
 	}
@@ -212,6 +229,10 @@ func (h *Handler) loadVODSegment(w http.ResponseWriter, r *http.Request) (*merge
 	info, err := merge.ParseSegment(rec.FilePath)
 	if err != nil {
 		writeError(w, http.StatusNotFound, "segment missing")
+		return nil, nil, false
+	}
+	if info.UnsupportedAudio {
+		writeVODUnsupportedAudio(w, rec.ID)
 		return nil, nil, false
 	}
 	info.FilePath = rec.FilePath

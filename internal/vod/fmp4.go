@@ -2,6 +2,7 @@ package vod
 
 import (
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -12,6 +13,8 @@ import (
 	"github.com/bluenviron/mediacommon/v2/pkg/codecs/mpeg4audio"
 	"github.com/lalmax-pro/lalmax-nvr/internal/merge"
 )
+
+var ErrUnsupportedAudio = errors.New("recording audio is not supported by HLS; download the original recording")
 
 const TargetFragmentDur = 6 * time.Second
 
@@ -74,6 +77,9 @@ func ticksToDuration(ticks uint64, timescale uint32) time.Duration {
 func WriteInit(w io.Writer, info *merge.SegmentInfo) error {
 	if info == nil {
 		return fmt.Errorf("nil segment")
+	}
+	if info.UnsupportedAudio {
+		return ErrUnsupportedAudio
 	}
 	buf := &bytesWriter{}
 	mw := mp4.NewWriter(buf)
@@ -246,6 +252,9 @@ func (t *fragmentTrack) buildRun() error {
 func WriteFragment(w io.Writer, info *merge.SegmentInfo, seq uint32, first, last int) error {
 	if info == nil || first < 0 || last < first || last >= len(info.Samples) {
 		return fmt.Errorf("invalid fragment range")
+	}
+	if info.UnsupportedAudio {
+		return ErrUnsupportedAudio
 	}
 	tracks := fragmentTracks(info, first, last)
 	var dataSize uint64
