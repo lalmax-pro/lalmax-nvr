@@ -194,6 +194,9 @@ func um74WriteSegment(t *testing.T, path string, samples int) {
 	require.NoError(t, err)
 	for i := 0; i < samples; i++ {
 		nalu := []byte{0x41, 0x10, 0x00, 0x0c}
+		if i == 0 {
+			nalu = []byte{0x65, 0x88, 0x80, 0x40}
+		}
 		require.NoError(t, m.WriteSample(trackID, nalu, time.Duration(i)*time.Second, time.Second))
 	}
 	require.NoError(t, m.Close())
@@ -680,12 +683,14 @@ func TestIssue74VODPlaylistAndExport(t *testing.T) {
 	require.Contains(t, rr.Header().Get("Content-Disposition"), `filename="cam-vod-export.m3u8"`)
 	require.Contains(t, rr.Body.String(), "#EXTM3U")
 
-	// Partial window: the clip starts inside the recording.
+	// A non-keyframe cut prerolls to the preceding sync sample and reports its actual start.
 	partialStart := start.Add(2 * time.Second)
 	partial := um74VODQuery(partialStart, start.Add(6*time.Second))
 	rr = doRequest(t, h.Routes(), "GET", "/api/cameras/cam-vod/playback/export.m3u8"+partial, nil, "", "")
 	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
-	require.Contains(t, rr.Body.String(), partialStart.UTC().Format(time.RFC3339Nano))
+	require.Contains(t, rr.Body.String(), "#EXT-X-PROGRAM-DATE-TIME:"+start.UTC().Format(time.RFC3339Nano))
+	require.Contains(t, rr.Body.String(), "#EXT-X-INDEPENDENT-SEGMENTS")
+	require.Contains(t, rr.Body.String(), "f0-7.m4s")
 
 	// A window that begins exactly at the recording end has no samples to clip.
 	edge := um74VODQuery(start.Add(8*time.Second), start.Add(9*time.Second))
@@ -732,10 +737,11 @@ func TestIssue74VODSegmentServing(t *testing.T) {
 	require.Equal(t, "video/iso.segment", rr.Header().Get("Content-Type"))
 	require.NotZero(t, rr.Body.Len())
 
-	// Out-of-range fragment: the handler stays 200 but writes no payload.
-	rr = doRequest(t, h.Routes(), "GET", "/api/cameras/cam-serve/playback/rec-serve/f0-99.m4s", nil, "", "")
-	require.Equal(t, http.StatusOK, rr.Code)
-	require.Zero(t, rr.Body.Len())
+	// Missing/out-of-range fragments fail explicitly, not as empty media.
+	for _, name := range []string{"f0-99.m4s", "f7-0.m4s", "f0-999999999999999999999.m4s"} {
+		rr = doRequest(t, h.Routes(), "GET", "/api/cameras/cam-serve/playback/rec-serve/"+name, nil, "", "")
+		require.Equal(t, http.StatusNotFound, rr.Code)
+	}
 
 	// Non-matching fragment names.
 	rr = doRequest(t, h.Routes(), "GET", "/api/cameras/cam-serve/playback/rec-serve/nope.m4s", nil, "", "")

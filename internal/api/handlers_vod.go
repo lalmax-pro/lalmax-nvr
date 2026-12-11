@@ -127,17 +127,11 @@ func (h *Handler) handleVODExport(w http.ResponseWriter, r *http.Request) {
 		if !ok {
 			continue
 		}
-		frags := vod.FilterFragments(vod.SplitFragments(info), first, last)
+		frags := vod.ClipFragments(info, first, last)
 		if len(frags) == 0 {
 			continue
 		}
-		clipStart := rec.StartedAt
-		if start.After(clipStart) {
-			clipStart = start
-		}
-		recCopy := rec
-		recCopy.StartedAt = clipStart
-		items = append(items, vod.PlaylistItem{Recording: &recCopy, Info: info, Frags: frags})
+		items = append(items, vod.PlaylistItem{Recording: &rec, Info: info, Frags: frags})
 	}
 	if len(items) == 0 {
 		writeError(w, http.StatusNotFound, "no recordings in export window")
@@ -171,15 +165,30 @@ func (h *Handler) handleVODFragment(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "fragment not found")
 		return
 	}
-	first, _ := strconv.Atoi(m[1])
-	last, _ := strconv.Atoi(m[2])
+	first, firstErr := strconv.Atoi(m[1])
+	last, lastErr := strconv.Atoi(m[2])
+	if firstErr != nil || lastErr != nil || last < first {
+		writeError(w, http.StatusNotFound, "fragment not found")
+		return
+	}
 	info, rec, ok := h.loadVODSegment(w, r)
 	if !ok {
 		return
 	}
+	if last >= len(info.Samples) {
+		writeError(w, http.StatusNotFound, "fragment not found")
+		return
+	}
+	seq := uint32(1)
+	for _, frag := range vod.SplitFragments(info) {
+		if first <= frag.Last {
+			break
+		}
+		seq++
+	}
 	w.Header().Set("Content-Type", "video/iso.segment")
 	w.Header().Set("Cache-Control", "private, max-age=60")
-	if err := vod.WriteFragment(w, info, 1, first, last); err != nil {
+	if err := vod.WriteFragment(w, info, seq, first, last); err != nil {
 		logger.Warn("vod fragment failed", "error", err, "recording_id", rec.ID)
 	}
 }

@@ -34,7 +34,19 @@ func BuildPlaylist(cameraID string, items []PlaylistItem, fragmentBase string) s
 	b.WriteString("#EXTM3U\n")
 	b.WriteString("#EXT-X-VERSION:7\n")
 	b.WriteString("#EXT-X-PLAYLIST-TYPE:VOD\n")
-	b.WriteString("#EXT-X-INDEPENDENT-SEGMENTS\n")
+	independent := true
+	for _, it := range items {
+		if it.Info != nil {
+			for _, f := range it.Frags {
+				if f.First < 0 || f.First >= len(it.Info.Samples) || !it.Info.Samples[f.First].IsKeyFrame {
+					independent = false
+				}
+			}
+		}
+	}
+	if independent {
+		b.WriteString("#EXT-X-INDEPENDENT-SEGMENTS\n")
+	}
 	b.WriteString("#EXT-X-MEDIA-SEQUENCE:0\n")
 
 	target := int(TargetFragmentDur.Seconds())
@@ -60,7 +72,11 @@ func BuildPlaylist(cameraID string, items []PlaylistItem, fragmentBase string) s
 			b.WriteString("#EXT-X-DISCONTINUITY\n")
 		}
 		if !it.Recording.StartedAt.IsZero() {
-			fmt.Fprintf(&b, "#EXT-X-PROGRAM-DATE-TIME:%s\n", it.Recording.StartedAt.UTC().Format(time.RFC3339Nano))
+			start := it.Recording.StartedAt
+			if it.Info != nil {
+				start = start.Add(ticksToDuration(it.Frags[0].DecodeTime, videoTimescale(it.Info)))
+			}
+			fmt.Fprintf(&b, "#EXT-X-PROGRAM-DATE-TIME:%s\n", start.UTC().Format(time.RFC3339Nano))
 		}
 		recEsc := url.PathEscape(it.Recording.ID)
 		initURI := strings.ReplaceAll(fragmentBase, "{recId}", recEsc) + "/init.mp4"
