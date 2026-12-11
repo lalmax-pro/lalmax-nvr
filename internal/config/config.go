@@ -237,6 +237,9 @@ type CameraConfig struct {
 	Adaptive        *CameraAdaptiveConfig `yaml:"adaptive,omitempty" json:"adaptive,omitempty"`
 	Longitude       float64               `yaml:"longitude,omitempty" json:"longitude,omitempty"`
 	Latitude        float64               `yaml:"latitude,omitempty" json:"latitude,omitempty"`
+
+	// ManualRecordingPaused is loaded from the camera row, not from YAML or extras.
+	ManualRecordingPaused bool `yaml:"-" json:"-"`
 }
 
 // IngestStreamID is the lalmax group name for this camera.

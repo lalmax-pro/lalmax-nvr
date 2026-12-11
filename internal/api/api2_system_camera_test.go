@@ -31,6 +31,8 @@ import (
 	"github.com/lalmax-pro/lalmax-nvr/internal/media"
 	"github.com/lalmax-pro/lalmax-nvr/internal/model"
 	"github.com/lalmax-pro/lalmax-nvr/internal/storage"
+
+	"github.com/stretchr/testify/require"
 )
 
 // ==================== request helpers ====================
@@ -2919,9 +2921,9 @@ func TestApi2SysCameraStartStopErrors(t *testing.T) {
 	rr = doRequest(t, h.Routes(), "POST", "/api/cameras/missing/pause-recording", nil, "", "")
 	api2sysStatus(t, rr, http.StatusNotFound)
 
-	// Resume reports an untyped "not paused" error when no recorder is paused.
+	// An unknown camera cannot have a durable pause to clear.
 	rr = doRequest(t, h.Routes(), "POST", "/api/cameras/missing/resume-recording", nil, "", "")
-	api2sysStatus(t, rr, http.StatusInternalServerError)
+	api2sysStatus(t, rr, http.StatusNotFound)
 
 	// A disabled camera reports a disabled error on start.
 	disabled := api2sysCreateCamera(t, h, `{"name":"Disabled","protocol":"http","url":"http://127.0.0.1:1/snap.jpg","enabled":false}`)
@@ -2932,12 +2934,17 @@ func TestApi2SysCameraStartStopErrors(t *testing.T) {
 		t.Fatalf("unexpected disabled error: %v", body)
 	}
 
-	// Pause/resume on a camera without a recorder surfaces a not-found error
-	// and exercise the recording-plan toggle path.
+	// A known camera can remember manual intent without a running recorder.
 	rr = doRequest(t, h.Routes(), "POST", "/api/cameras/"+disabled.ID+"/pause-recording", nil, "", "")
-	api2sysStatus(t, rr, http.StatusNotFound)
+	api2sysStatus(t, rr, http.StatusOK)
+	rr = doRequest(t, h.Routes(), "GET", "/api/cameras/"+disabled.ID, nil, "", "")
+	api2sysStatus(t, rr, http.StatusOK)
+	require.Equal(t, true, api2sysJSON(t, rr)["recording_paused"])
 	rr = doRequest(t, h.Routes(), "POST", "/api/cameras/"+disabled.ID+"/resume-recording", nil, "", "")
-	api2sysStatus(t, rr, http.StatusInternalServerError)
+	api2sysStatus(t, rr, http.StatusOK)
+	rr = doRequest(t, h.Routes(), "GET", "/api/cameras/"+disabled.ID, nil, "", "")
+	api2sysStatus(t, rr, http.StatusOK)
+	require.Equal(t, false, api2sysJSON(t, rr)["recording_paused"])
 
 	// Pause/resume flip an existing recording plan.
 	planRow := api2sysCreateCamera(t, h, `{"name":"Plan Cam","protocol":"http","url":"http://127.0.0.1:1/snap.jpg","enabled":false}`)
@@ -2947,7 +2954,7 @@ func TestApi2SysCameraStartStopErrors(t *testing.T) {
 		t.Fatalf("failed to seed plan: %v", err)
 	}
 	rr = doRequest(t, h.Routes(), "POST", "/api/cameras/"+planRow.ID+"/pause-recording", nil, "", "")
-	api2sysStatus(t, rr, http.StatusNotFound)
+	api2sysStatus(t, rr, http.StatusOK)
 	plan, err := h.db.GetRecordingPlanByStream(context.Background(), planRow.ID)
 	if err != nil || plan == nil {
 		t.Fatalf("plan lookup failed: %+v %v", plan, err)

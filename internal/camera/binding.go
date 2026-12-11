@@ -102,7 +102,7 @@ func (cm *CameraManager) reconcileCameraBindingHeld(ctx context.Context, cameraI
 func (cm *CameraManager) applyCameraBindingHeld(ctx context.Context, cameraID string, reload bool) error {
 	cm.mu.RLock()
 	retry, pending := cm.bindingRetries[cameraID]
-	paused := cm.pausedRecorders[cameraID]
+	paused := cm.recordingPausedLocked(cameraID)
 	cm.mu.RUnlock()
 	if !pending || paused {
 		return nil
@@ -188,7 +188,7 @@ func (cm *CameraManager) reconcilePendingBindings(ctx context.Context, now time.
 	cm.mu.RLock()
 	var due []string
 	for id, retry := range cm.bindingRetries {
-		if !cm.pausedRecorders[id] && !retry.next.After(now) {
+		if !cm.recordingPausedLocked(id) && !retry.next.After(now) {
 			due = append(due, id)
 		}
 	}

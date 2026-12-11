@@ -63,7 +63,7 @@ func (cm *CameraManager) pauseRecordingLockedIfNeeded(cameraID string) {
 		return
 	}
 	rec, ok := cm.recorders[cameraID]
-	if !ok || cm.pausedRecorders[cameraID] {
+	if !ok || cm.recordingPausedLocked(cameraID) {
 		return
 	}
 	if pausable, ok := rec.(model.PausableRecorder); ok {

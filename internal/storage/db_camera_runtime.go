@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/lalmax-pro/lalmax-nvr/internal/config"
+	"github.com/lalmax-pro/lalmax-nvr/internal/model"
 )
 
 // SaveCameraExtras persists non-column per-camera settings as JSON.
@@ -69,6 +70,32 @@ func (d *DB) CreateCameraWithBinding(ctx context.Context, cam config.CameraConfi
 		return err
 	}
 	return tx.Commit()
+}
+
+// SetManualRecordingPaused stores the operator override on the camera, not its current stream.
+func (d *DB) SetManualRecordingPaused(ctx context.Context, id string, paused bool) error {
+	value := 0
+	if paused {
+		value = 1
+	}
+	res, err := d.execContext(ctx, `UPDATE cameras SET manual_recording_paused=? WHERE id=? AND archived=0`, value, id)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil || n != 0 {
+		return err
+	}
+	// MySQL can report no changed rows for a repeated write.
+	var current int
+	err = d.queryRowContext(ctx, `SELECT manual_recording_paused FROM cameras WHERE id=? AND archived=0`, id).Scan(&current)
+	if err == sql.ErrNoRows {
+		return &model.CameraNotFoundError{CameraID: id}
+	}
+	if err == nil && current != value {
+		return fmt.Errorf("manual recording pause changed concurrently for camera %q", id)
+	}
+	return err
 }
 
 // ListCameraConfigs returns runtime camera configs from the database (including passwords).
@@ -201,7 +228,7 @@ func listCameraConfigs(ctx context.Context, query func(context.Context, string, 
 	rows, err := query(ctx, `SELECT id, name, protocol, encoding, rtsp_transport, url, username, password, enabled,
 		onvif_endpoint, profile_token, stream_encoding, extras_json,
 		merge_enabled, merge_check_interval, merge_window_size, merge_batch_limit, merge_min_segment_age, merge_min_segments_to_merge, merge_rolling_enabled, merge_rolling_debounce,
-		COALESCE(activation_state,'active'), COALESCE(stable_id,'')
+		COALESCE(activation_state,'active'), COALESCE(stable_id,''), manual_recording_paused
 		FROM cameras `+filter+` ORDER BY id`, args...)
 	if err != nil {
 		return nil, err
@@ -219,7 +246,7 @@ func listCameraConfigs(ctx context.Context, query func(context.Context, string, 
 			&cam.ID, &cam.Name, &cam.Protocol, &cam.Encoding, &cam.RTSPTransport, &cam.URL, &cam.Username, &cam.Password, &cam.Enabled,
 			&cam.ONVIFEndpoint, &cam.ProfileToken, &cam.StreamEncoding, &extrasRaw,
 			&mergeEnabled, &mergeCheckInterval, &mergeWindowSize, &mergeBatchLimit, &mergeMinSegmentAge, &mergeMinSegmentsToMerge, &mergeRollingEnabled, &mergeRollingDebounce,
-			&cam.ActivationState, &cam.StableID,
+			&cam.ActivationState, &cam.StableID, &cam.ManualRecordingPaused,
 		); err != nil {
 			return nil, err
 		}

@@ -25,7 +25,7 @@ func (cm *CameraManager) ReconcilePlannedWriter(ctx context.Context, streamID st
 	}
 	cm.mu.RLock()
 	writer, tasks := cm.groupWriter, cm.recordTasks
-	paused := cm.pausedRecorders[cam.ID]
+	paused := cm.recordingPausedLocked(cam.ID)
 	cm.mu.RUnlock()
 
 	group := writer != nil && writer.Covers(*current)

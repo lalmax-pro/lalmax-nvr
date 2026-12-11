@@ -494,6 +494,7 @@ func (h *Handler) handleGetCamera(w http.ResponseWriter, r *http.Request) {
 	// Inject recorder status
 	if h.camMgr != nil {
 		row.Status = h.camMgr.CameraStatus(id)
+		row.RecordingPaused = h.camMgr.RecordingPaused(id)
 		h.syncCameraStatusWithStream(r.Context(), row)
 	}
 	// For GB28181 cameras, check if the stream is active in lalmax
@@ -873,11 +874,7 @@ func (h *Handler) handlePauseRecording(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusServiceUnavailable, "camera manager not available")
 		return
 	}
-	// Pausing disables the stream's recording plan so the scheduler keeps it paused.
-	if err := h.setStreamRecordingEnabled(r, id, false); err != nil {
-		logger.Warn("failed to disable recording plan", "camera_id", id, "error", err)
-	}
-	if err := h.camMgr.PauseRecording(r.Context(), id); err != nil {
+	if err := h.camMgr.PauseRecordingManually(r.Context(), id); err != nil {
 		var cnf *model.CameraNotFoundError
 		if errors.As(err, &cnf) {
 			writeAPIError(w, http.StatusNotFound, err)
@@ -885,6 +882,9 @@ func (h *Handler) handlePauseRecording(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusInternalServerError, err.Error())
 		}
 		return
+	}
+	if err := h.setStreamRecordingEnabled(r, id, false); err != nil {
+		logger.Warn("failed to disable recording plan", "camera_id", id, "error", err)
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"status": "paused"})
 }
@@ -895,11 +895,7 @@ func (h *Handler) handleResumeRecording(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusServiceUnavailable, "camera manager not available")
 		return
 	}
-	// Resuming re-enables the stream's recording plan.
-	if err := h.setStreamRecordingEnabled(r, id, true); err != nil {
-		logger.Warn("failed to enable recording plan", "camera_id", id, "error", err)
-	}
-	if err := h.camMgr.ResumeRecording(r.Context(), id); err != nil {
+	if err := h.camMgr.ResumeRecordingManually(r.Context(), id); err != nil {
 		var cnf *model.CameraNotFoundError
 		if errors.As(err, &cnf) {
 			writeAPIError(w, http.StatusNotFound, err)
@@ -907,6 +903,9 @@ func (h *Handler) handleResumeRecording(w http.ResponseWriter, r *http.Request) 
 			writeError(w, http.StatusInternalServerError, err.Error())
 		}
 		return
+	}
+	if err := h.setStreamRecordingEnabled(r, id, true); err != nil {
+		logger.Warn("failed to enable recording plan", "camera_id", id, "error", err)
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"status": "recording"})
 }

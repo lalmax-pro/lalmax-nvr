@@ -738,7 +738,12 @@ func (d *DB) Init(ctx context.Context) error {
 			}
 		}
 	}
-	_, _ = d.execContext(ctx, "UPDATE schema_meta SET value='33' WHERE key='schema_version'")
+	// Migration v33 → v34: record manual camera pause separately from stream plans.
+	// New and existing databases both use the same idempotent migration.
+	if _, err := d.execContext(ctx, `ALTER TABLE cameras ADD COLUMN manual_recording_paused INTEGER NOT NULL DEFAULT 0`); err != nil {
+		return err
+	}
+	_, _ = d.execContext(ctx, "UPDATE schema_meta SET value='34' WHERE key='schema_version'")
 	return nil
 
 }
