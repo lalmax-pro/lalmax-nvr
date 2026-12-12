@@ -130,3 +130,53 @@ func TestRecoveryRequiresLatestActiveBinding(t *testing.T) {
 	b.archived = true
 	check("gamma", false)
 }
+
+type recordingMedia struct {
+	Media
+	ready bool
+}
+
+func (m *recordingMedia) Ready(context.Context, string) (bool, error) { return m.ready, nil }
+
+func TestEnsureRecordingWithoutViewer(t *testing.T) {
+	ctx := context.Background()
+	b := &recoveryBindings{aliasBindings: &aliasBindings{alias: "alpha"}}
+	m := &recordingMedia{}
+	target := Target{DeviceID: device, ChannelID: channel, StreamID: "alpha"}
+	count := 0
+	wanted := true
+	var during func()
+	s := Service{Bindings: b, Media: m, SIP: fakeSignaling{start: func(got Target, reuse bool) (Dialog, error) {
+		if !reuse || got != target {
+			t.Fatalf("unexpected invite %+v reuse=%v", got, reuse)
+		}
+		count++
+		if during != nil {
+			during()
+		}
+		return Dialog{Finalize: func(ctx context.Context, v func(context.Context) error) error { return v(ctx) }}, nil
+	}}}
+	run := func(want int, expected error) {
+		t.Helper()
+		err := s.EnsureRecording(ctx, target, func() bool { return wanted })
+		if !errors.Is(err, expected) || count != want {
+			t.Fatalf("started %d, err %v", count, err)
+		}
+	}
+	run(1, nil)
+	m.ready = true
+	run(1, nil)
+	m.ready = false
+	wanted = false
+	run(1, nil)
+	wanted = true
+	b.archived = true
+	run(1, ErrBindingChanged)
+	b.archived = false
+	during = func() { wanted = false }
+	run(2, ErrBindingChanged)
+	wanted = true
+	during = func() { b.alias = "beta" }
+	run(3, ErrBindingChanged)
+	run(3, ErrBindingChanged)
+}

@@ -434,6 +434,7 @@ type App struct {
 	apiHandler   *api.Handler
 
 	cameraStartDone      chan struct{}
+	gbRecordingDone      chan struct{}
 	bindingReconcileDone chan struct{}
 	streamMonitorDone    chan struct{}
 
@@ -1266,6 +1267,8 @@ func (a *App) Start() (retErr error) {
 		}
 	}
 
+	// Shutdown waits for active requests; it does not cancel SSE or media handlers.
+	a.httpServer.BaseContext = func(net.Listener) context.Context { return ctx }
 	addr := a.httpServer.Addr
 	if addr == "" {
 		addr = ":http"
@@ -1504,9 +1507,16 @@ func (a *App) shutdown() {
 		// 1. HTTP server — stop accepting new requests
 		log.Info("stopping HTTP server")
 		if a.httpServer != nil {
-			if err := a.httpServer.Shutdown(shutdownCtx); err != nil {
-				log.Warn("HTTP server shutdown error", "error", err)
+			// Reserve the rest of the shutdown budget for recorder flush and SIP.
+			drain, cancel := context.WithTimeout(shutdownCtx, 3*time.Second)
+			if err := a.httpServer.Shutdown(drain); err != nil {
+				log.Warn("HTTP drain incomplete; closing remaining connections", "error", err)
+				_ = a.httpServer.Close()
 			}
+			cancel()
+		}
+		if a.gbRecordingDone != nil {
+			<-a.gbRecordingDone
 		}
 		if a.cameraStartDone != nil {
 			<-a.cameraStartDone

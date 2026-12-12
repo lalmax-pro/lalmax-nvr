@@ -337,16 +337,30 @@ func TestAppStartAndGracefulShutdown(t *testing.T) {
 	require.NotNil(t, app.jt808Svr)
 	t.Cleanup(func() { signal.Reset(syscall.SIGTERM) })
 
+	canceled := make(chan struct{})
+	app.httpServer.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.(http.Flusher).Flush()
+		<-r.Context().Done()
+		close(canceled)
+	})
 	done := make(chan error, 1)
 	go func() { done <- app.Start() }()
 	waitForTCP(t, addr)
-
+	resp, err := (&http.Client{Timeout: 10 * time.Second}).Get("http://" + addr + "/events")
+	require.NoError(t, err)
+	defer resp.Body.Close()
 	require.NoError(t, syscall.Kill(os.Getpid(), syscall.SIGTERM))
 	select {
 	case err := <-done:
 		require.NoError(t, err)
-	case <-time.After(30 * time.Second):
+	case <-time.After(6 * time.Second):
 		t.Fatal("Start did not return after SIGTERM")
+	}
+	select {
+	case <-canceled:
+	default:
+		t.Fatal("SSE request was not canceled")
 	}
 }
 

@@ -233,6 +233,11 @@ func (a *App) startRecording(ctx context.Context) {
 		}
 	}(a.cameraStartDone)
 
+	a.gbRecordingDone = make(chan struct{})
+	go func() {
+		defer close(a.gbRecordingDone)
+		a.runGBRecording(ctx)
+	}()
 	a.bindingReconcileDone = make(chan struct{})
 	go func(done chan struct{}) {
 		defer close(done)

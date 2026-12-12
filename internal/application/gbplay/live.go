@@ -366,3 +366,34 @@ func (s Service) RecoveryAllowed(ctx context.Context, t Target) (bool, error) {
 	}
 	return err == nil, err
 }
+
+// EnsureRecording borrows a live dialog without provisioning a camera or
+// depending on a viewer. Recheck demand under the dialog generation guard:
+// a pause, archive or rebind can race with the INVITE response.
+func (s Service) EnsureRecording(ctx context.Context, t Target, wanted func() bool) error {
+	if !wanted() || ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if err := s.CheckOnline(t); err != nil {
+		return err
+	}
+	ready, err := s.MediaReady(ctx, t.StreamID)
+	if err != nil || ready {
+		return err
+	}
+	validate := func(ctx context.Context) error {
+		ok, err := s.RecoveryAllowed(ctx, t)
+		if err != nil {
+			return err
+		}
+		if !ok || !wanted() {
+			return ErrBindingChanged
+		}
+		return ctx.Err()
+	}
+	if err := validate(ctx); err != nil {
+		return err
+	}
+	_, err = s.play(ctx, t, true, validate)
+	return err
+}
