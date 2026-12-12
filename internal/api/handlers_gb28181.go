@@ -189,8 +189,21 @@ func writeGB28181CleanupError(w http.ResponseWriter, err error, status int) bool
 	return true
 }
 
+func (h *Handler) SetGBControls(c gbplay.Controls) { h.gbControls = c }
+
+func writeGBControlError(w http.ResponseWriter, err error) {
+	status := http.StatusInternalServerError
+	switch {
+	case errors.Is(err, gbplay.ErrUnavailable):
+		status = http.StatusServiceUnavailable
+	case errors.Is(err, gbplay.ErrSpeed):
+		status = http.StatusBadRequest
+	}
+	writeError(w, status, err.Error())
+}
+
 func (h *Handler) handleGB28181StopPlay(w http.ResponseWriter, r *http.Request) {
-	if h.gb28181Server == nil {
+	if !h.gbControls.Available() {
 		writeError(w, http.StatusServiceUnavailable, "GB28181 server not available")
 		return
 	}
@@ -206,11 +219,11 @@ func (h *Handler) handleGB28181StopPlay(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusBadRequest, "device_id and channel_id are required")
 		return
 	}
-	if err := h.gb28181Server.StopPlay(&gb28181.StopPlayInput{DeviceID: req.DeviceID, ChannelID: req.ChannelID}); err != nil {
+	if err := h.gbControls.Stop(r.Context(), gbplay.Target{DeviceID: req.DeviceID, ChannelID: req.ChannelID}); err != nil {
 		if writeGB28181CleanupError(w, err, http.StatusInternalServerError) {
 			return
 		}
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeGBControlError(w, err)
 		return
 	}
 	h.logSuccess(r, "gb28181.stop", "gb28181", req.DeviceID+"/"+req.ChannelID, "GB28181 live play stopped", nil)
@@ -218,7 +231,7 @@ func (h *Handler) handleGB28181StopPlay(w http.ResponseWriter, r *http.Request) 
 }
 
 func (h *Handler) handleGB28181RecordInfo(w http.ResponseWriter, r *http.Request) {
-	if h.gb28181Server == nil {
+	if !h.gbControls.Available() {
 		writeError(w, http.StatusServiceUnavailable, "GB28181 server not available")
 		return
 	}
@@ -246,16 +259,16 @@ func (h *Handler) handleGB28181RecordInfo(w http.ResponseWriter, r *http.Request
 		writeError(w, http.StatusBadRequest, "invalid end_time")
 		return
 	}
-	records, err := h.gb28181Server.QueryRecordInfo(req.DeviceID, req.ChannelID, startTime, endTime)
+	records, err := h.gbControls.Catalog(r.Context(), gbplay.Target{DeviceID: req.DeviceID, ChannelID: req.ChannelID}, startTime, endTime)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeGBControlError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, records)
 }
 
 func (h *Handler) handleGB28181Playback(w http.ResponseWriter, r *http.Request) {
-	if h.gb28181Server == nil {
+	if !h.gbControls.Available() {
 		writeError(w, http.StatusServiceUnavailable, "GB28181 server not available")
 		return
 	}
@@ -284,28 +297,18 @@ func (h *Handler) handleGB28181Playback(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusBadRequest, "invalid end_time")
 		return
 	}
-	streamID := req.StreamID
-	if streamID == "" {
-		streamID = gb28181.StreamID(req.DeviceID, req.ChannelID) + "_pb"
-	}
-	ssrc, err := h.gb28181Server.Playback(&gb28181.PlaybackInput{
-		DeviceID:   req.DeviceID,
-		ChannelID:  req.ChannelID,
-		StreamMode: 0,
-		InternalID: streamID,
-		StartTime:  startTime,
-		EndTime:    endTime,
-	})
+	result, err := h.gbControls.Playback(r.Context(), gbplay.Target{DeviceID: req.DeviceID, ChannelID: req.ChannelID, StreamID: req.StreamID}, startTime, endTime)
+	streamID := result.StreamID
 	if err != nil {
 		if writeGB28181CleanupError(w, err, http.StatusConflict) {
 			return
 		}
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeGBControlError(w, err)
 		return
 	}
 	h.logSuccess(r, "gb28181.playback", "gb28181", req.DeviceID+"/"+req.ChannelID, "GB28181 playback started", map[string]any{"stream_id": streamID})
 	writeJSON(w, http.StatusOK, map[string]any{
-		"ssrc":      ssrc,
+		"ssrc":      result.SSRC,
 		"stream_id": streamID,
 		"urls":      h.buildGB28181PlayURLs(r.Context(), streamID, "rtp"),
 	})
@@ -335,7 +338,7 @@ func (h *Handler) buildGB28181PlayURLs(ctx context.Context, streamID, appName st
 }
 
 func (h *Handler) handleGB28181PlaySpeed(w http.ResponseWriter, r *http.Request) {
-	if h.gb28181Server == nil {
+	if !h.gbControls.Available() {
 		writeError(w, http.StatusServiceUnavailable, "GB28181 server not available")
 		return
 	}
@@ -352,12 +355,8 @@ func (h *Handler) handleGB28181PlaySpeed(w http.ResponseWriter, r *http.Request)
 		writeError(w, http.StatusBadRequest, "device_id and channel_id are required")
 		return
 	}
-	if req.Speed != 0.5 && req.Speed != 1 && req.Speed != 2 && req.Speed != 4 {
-		writeError(w, http.StatusBadRequest, "speed must be 0.5, 1, 2, or 4")
-		return
-	}
-	if err := h.gb28181Server.PlaySpeed(&gb28181.PlaySpeedInput{DeviceID: req.DeviceID, ChannelID: req.ChannelID, Speed: req.Speed}); err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+	if err := h.gbControls.Speed(r.Context(), gbplay.Target{DeviceID: req.DeviceID, ChannelID: req.ChannelID}, req.Speed); err != nil {
+		writeGBControlError(w, err)
 		return
 	}
 	h.logSuccess(r, "gb28181.playback.speed", "gb28181", req.DeviceID+"/"+req.ChannelID, "GB28181 playback speed changed", map[string]any{"speed": req.Speed})
@@ -365,7 +364,7 @@ func (h *Handler) handleGB28181PlaySpeed(w http.ResponseWriter, r *http.Request)
 }
 
 func (h *Handler) handleGB28181PlaySeek(w http.ResponseWriter, r *http.Request) {
-	if h.gb28181Server == nil {
+	if !h.gbControls.Available() {
 		writeError(w, http.StatusServiceUnavailable, "GB28181 server not available")
 		return
 	}
@@ -382,8 +381,8 @@ func (h *Handler) handleGB28181PlaySeek(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusBadRequest, "device_id and channel_id are required")
 		return
 	}
-	if err := h.gb28181Server.PlaySeek(&gb28181.PlaySeekInput{DeviceID: req.DeviceID, ChannelID: req.ChannelID, SeekTime: req.SeekTime}); err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+	if err := h.gbControls.Seek(r.Context(), gbplay.Target{DeviceID: req.DeviceID, ChannelID: req.ChannelID}, req.SeekTime); err != nil {
+		writeGBControlError(w, err)
 		return
 	}
 	h.logSuccess(r, "gb28181.playback.seek", "gb28181", req.DeviceID+"/"+req.ChannelID, "GB28181 playback seek", map[string]any{"seek_time": req.SeekTime})
@@ -399,7 +398,7 @@ func (h *Handler) handleGB28181PlayResume(w http.ResponseWriter, r *http.Request
 }
 
 func (h *Handler) handleGB28181PlayPauseState(w http.ResponseWriter, r *http.Request, resume bool) {
-	if h.gb28181Server == nil {
+	if !h.gbControls.Available() {
 		writeError(w, http.StatusServiceUnavailable, "GB28181 server not available")
 		return
 	}
@@ -415,15 +414,9 @@ func (h *Handler) handleGB28181PlayPauseState(w http.ResponseWriter, r *http.Req
 		writeError(w, http.StatusBadRequest, "device_id and channel_id are required")
 		return
 	}
-	in := &gb28181.PlayPauseInput{DeviceID: req.DeviceID, ChannelID: req.ChannelID}
-	var err error
-	if resume {
-		err = h.gb28181Server.PlayResume(in)
-	} else {
-		err = h.gb28181Server.PlayPause(in)
-	}
+	err := h.gbControls.Pause(r.Context(), gbplay.Target{DeviceID: req.DeviceID, ChannelID: req.ChannelID}, resume)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeGBControlError(w, err)
 		return
 	}
 	action := "gb28181.playback.pause"

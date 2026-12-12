@@ -113,3 +113,31 @@ func TestArchiveRuntimeRollsBackOnIndexFailure(t *testing.T) {
 	require.True(t, rec.Archived)
 
 }
+
+func TestArchiveRuntimeOfflineReleaseRollback(t *testing.T) {
+	db := newTestDB(t)
+	ctx := context.Background()
+	const id = "offline"
+	require.NoError(t, db.UpsertCamera(ctx, id, id, "rtsp", "h264", "", "", "", true, "", "", ""))
+	require.NoError(t, db.SetCameraStream(ctx, id, id))
+	require.NoError(t, db.InsertRecording(ctx, archiveTestRecording("offline-seg", id)))
+	_, err := db.execContext(ctx, `CREATE TRIGGER reject_offline BEFORE UPDATE OF archived ON recordings
+ BEGIN SELECT RAISE(ABORT,'archive rejected'); END`)
+	require.NoError(t, err)
+	_, err = db.ArchiveOfflineCamera(ctx, id)
+	require.ErrorContains(t, err, "archive rejected")
+	require.NoError(t, db.CheckCameraStreamBinding(ctx, id, id))
+	row, err := db.GetCamera(ctx, id)
+	require.NoError(t, err)
+	require.False(t, row.Archived)
+}
+
+func TestReleaseOrphanBindingRechecksCameraAndOwner(t *testing.T) {
+	db := newTestDB(t)
+	ctx := context.Background()
+	require.NoError(t, db.BindStreamToCamera(ctx, "slot", "old"))
+	require.ErrorIs(t, db.ReleaseOrphanBinding(ctx, "slot", "other"), ErrCameraStreamBindingChanged)
+	require.NoError(t, db.UpsertCamera(ctx, "old", "old", "rtsp", "h264", "", "", "", false, "", "", ""))
+	require.ErrorIs(t, db.ReleaseOrphanBinding(ctx, "slot", "old"), ErrCameraStreamBindingChanged)
+	require.NoError(t, db.CheckCameraStreamBinding(ctx, "old", "slot"))
+}

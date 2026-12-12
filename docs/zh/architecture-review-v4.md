@@ -4,7 +4,7 @@
 
 ## 接受
 
-- **先提交、再同步，优先修换绑。** `CameraManager.SetCameraStream` 持有同一摄像头锁时调用再次取锁的 `RestartRecorder`；同时它先改内存再写库。两项都能在当前分支的 [CameraManager](../../internal/camera/manager.go) 确认。复用 [已有绑定事务](../../internal/storage/db_camera.go)，不新增第二套事实来源。统一写入入口时把预期旧绑定及目标归属放进事务校验；不默认抢占别的摄像头。保留解绑回默认流的兼容语义；兼容边界由回归测试锁定。
+- **先提交、再同步，优先修换绑。** `CameraManager.SetCameraStream` 持有同一摄像头锁时调用再次取锁的 `RestartRecorder`；同时它先改内存再写库。两项是整改前的历史问题，见 [CameraManager](../../internal/camera/manager.go) （当前版本已修复）。复用 [已有绑定事务](../../internal/storage/db_camera.go)，不新增第二套事实来源。统一写入入口时把预期旧绑定及目标归属放进事务校验；不默认抢占别的摄像头。保留解绑回默认流的兼容语义；兼容边界由回归测试锁定。
 - **对账只读最新已提交状态。** 提交后唤醒是提示，不是唯一驱动；启动恢复、有界重试与必要的周期对账补偿丢提示。按稳定资源键串行；涉及共享流时，不能仅靠摄像头锁隔离网络副作用。停止必须针对仍属本次操作的会话或代次；外置接口没有条件停止能力时，不做可能误停共享会话的盲停，也不承诺绝无短暂不一致。保留现有响应结构，不把 DB 成功描述成运行态已应用或视频就绪。归档与迟到补索引的交叠列为回归条件。
 - **录像验收用完整 AU 和真实时间戳，不按协议名称背书。** 评审时的 [组时间换算](../../internal/recorder/group_rtmp.go) 使用无符号 [CTS](../../third/lal/pkg/base/t_rtmp.go)，[组录像](../../internal/recorder/group_session.go) 按 VCL NAL 写样本，AAC 时长落到 1 ms 默认值；[通用帧](../../internal/media/frames.go) 没有独立 DTS。采纳完整 AU（不是每个 slice 一个 sample）、DTS/PTS/时基、按轨道样本时钟计时、配置变化与重连分段，以及“音轨未探明、确认无轨、明确降级”三者分开。先用固定素材对照源、引擎、适配和成品，逐轨验证时序、漂移、音轨和独立解码，再切换选路。
 - **录像策略与写入执行分开。** 一个任务同一时刻只有一个有效 writer 代次；迟到回调不进入新段。可探测多个候选，不默认并拉。启停录像不越权停止共享源或直播；写入、文件完成和索引可查分别观测。连续 VOD、合并、下载和历史回放单独验收，不能由单段有声推断通过。
@@ -46,3 +46,10 @@
 
 - `media.mode: http` 的外置录像任务仍拉 RTSP，不改变选路。连续 H.264/H.265 任务使用 RTP 显示时钟和编码图像顺序恢复 DTS，H.265 将整 AU 写成一个 MP4 样本。可识别的 AAC-LC 使用同一会话时钟和按音频帧计算的时长。旧录像不回写。
 - 在独立 lalmax 和 NVR 的 loopback 实例中，用 RTMP 发布 H.264 与 Enhanced HEVC 的闭合 GOP 多 slice / B 帧和 AAC-LC；通过提升流为设备和连续计划触发录像，下载自动合并的 MP4，并从实际 HLS 和导出接口拉 init 和多个媒体片段。验收以录制帧与源逐帧一致、PTS 重排、AAC 可解码及音画时间线一致为准。此结果不覆盖真机、adaptive、G.726、或未验证的外置入口。
+
+
+### 收尾核对：跨入口一致性
+
+- [相机命令](../../internal/application/cameras/service.go)与[国标播放控制](../../internal/application/gbplay/control.go)补齐控制路径；媒体数据不穿过应用包。设备归档、解绑与离线删除不再分别按流名无条件删索引。
+- [离线删除回归](../../internal/api/stream_binding_conflict_test.go)覆盖同名相机已换绑、默认流被占用、媒体查询失败和恢复重占；[事务回归](../../internal/storage/db_archive_runtime_test.go)覆盖索引更新失败时绑定回滚。
+- [模拟设备](../../cmd/lalmax-nvr/gb28181_live_wiring_test.go)验证连续及事件录像没有播放器时的 INVITE、ACK、BYE。它验证信令，不代替真机媒体质量、首帧完整性或长时间音画同步验收。

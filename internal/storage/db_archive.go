@@ -26,6 +26,15 @@ func lockCameraArchiveState(ctx context.Context, tx *dialectTx, cameraID string)
 
 // ArchiveCameraRuntime commits camera and recording visibility together.
 func (d *DB) ArchiveCameraRuntime(ctx context.Context, cameraID string) (int64, error) {
+	return d.archiveCameraRuntime(ctx, cameraID, false)
+}
+
+// ArchiveOfflineCamera releases only the camera's own default binding, in the
+// same transaction as visibility. A moved camera is not an offline default.
+func (d *DB) ArchiveOfflineCamera(ctx context.Context, cameraID string) (int64, error) {
+	return d.archiveCameraRuntime(ctx, cameraID, true)
+}
+func (d *DB) archiveCameraRuntime(ctx context.Context, cameraID string, release bool) (int64, error) {
 	tx, err := d.beginTx(ctx, nil)
 	if err != nil {
 		return 0, err
@@ -37,6 +46,28 @@ func (d *DB) ArchiveCameraRuntime(ctx context.Context, cameraID string) (int64, 
 	}
 	if !exists {
 		return 0, sql.ErrNoRows
+	}
+	if release {
+		if archived {
+			return 0, ErrCameraStreamBindingChanged
+		}
+		var raw sql.NullString
+		if err := tx.QueryRowContext(ctx, "SELECT extras_json FROM cameras WHERE id=?", cameraID).Scan(&raw); err != nil {
+			return 0, err
+		}
+		extras, err := unmarshalCameraExtras(raw.String)
+		if err != nil {
+			return 0, err
+		}
+		if extras.StreamID != "" && extras.StreamID != cameraID {
+			return 0, ErrCameraStreamBindingChanged
+		}
+		if _, err := claimRuntimeStream(ctx, tx, cameraID, cameraID); err != nil {
+			return 0, err
+		}
+		if _, err := tx.ExecContext(ctx, "DELETE FROM stream_bindings WHERE stream_id=? AND camera_id=?", cameraID, cameraID); err != nil {
+			return 0, err
+		}
 	}
 	if !archived {
 		if _, err := tx.ExecContext(ctx, "UPDATE cameras SET archived=1, archived_at=datetime('now') WHERE id=?", cameraID); err != nil {

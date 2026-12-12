@@ -675,40 +675,17 @@ func (h *Handler) handleDeleteCamera(w http.ResponseWriter, r *http.Request) {
 	id := getCameraID(r)
 	ctx := r.Context()
 
-	cam, err := h.db.GetCamera(ctx, id)
+	changed, err := h.cameraCommands().Archive(ctx, id)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "failed to get camera")
+		if !writeCameraReadError(w, err) {
+			writeError(w, http.StatusInternalServerError, "failed to archive camera")
+		}
 		return
 	}
-	if cam == nil {
-		writeError(w, http.StatusNotFound, "camera not found")
-		return
+	if changed {
+		h.logSuccess(r, "camera.delete", "camera", id, "camera archived", nil)
 	}
-	if cam.Archived {
-		writeJSON(w, http.StatusOK, map[string]string{"status": "archived"})
-		return
-	}
-
-	if err := h.archiveCameraRecord(ctx, id); err != nil {
-		writeError(w, http.StatusInternalServerError, "failed to archive camera")
-		return
-	}
-
-	h.logSuccess(r, "camera.delete", "camera", id, "camera archived", nil)
 	writeJSON(w, http.StatusOK, map[string]string{"status": "archived"})
-}
-
-// archiveCameraRecord stops recording and archives a camera in DB/config.
-func (h *Handler) archiveCameraRecord(ctx context.Context, id string) error {
-	if h.camMgr != nil && h.camMgr.GetCameraConfig(id) != nil {
-		// Don't fall back to a second write after a managed transition fails.
-		return h.camMgr.ArchiveCamera(ctx, id)
-	}
-	if h.db == nil {
-		return nil
-	}
-	_, err := h.db.ArchiveCameraRuntime(ctx, id)
-	return err
 }
 
 func (h *Handler) handlePermanentDeleteCamera(w http.ResponseWriter, r *http.Request) {

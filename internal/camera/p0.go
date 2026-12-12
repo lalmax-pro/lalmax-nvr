@@ -73,6 +73,8 @@ func (cm *CameraManager) pauseRecordingLockedIfNeeded(cameraID string) {
 }
 
 func (cm *CameraManager) IsEventRecordingCamera(cameraID string) bool {
+	cm.mu.RLock()
+	defer cm.mu.RUnlock()
 	return cm.recordingModeOf(cameraID) == storage.RecordingModeEvent
 }
 
@@ -400,16 +402,18 @@ func (cm *CameraManager) subscribeMotionIfNeeded(ctx context.Context, cameraID s
 
 // HandleActivity is invoked by MQTT / ONVIF motion to start event or adaptive recording.
 func (cm *CameraManager) HandleActivity(cameraID, source string) {
-	switch cm.recordingModeOf(cameraID) {
+	cm.mu.RLock()
+	mode := cm.recordingModeOf(cameraID)
+	events := cm.eventMgr
+	hold := 30 * time.Second
+	if cm.cfg != nil && mode == storage.RecordingModeAdaptive {
+		hold = cm.cfg.Event.PostRollDuration()
+	}
+	cm.mu.RUnlock()
+	switch mode {
 	case storage.RecordingModeEvent:
-		if cm.eventMgr != nil {
-			cm.eventMgr.Trigger(cameraID, source)
-		}
+		events.Trigger(cameraID, source)
 	case storage.RecordingModeAdaptive:
-		hold := 30 * time.Second
-		if cm.cfg != nil {
-			hold = cm.cfg.Event.PostRollDuration()
-		}
 		cm.TriggerAdaptive(cameraID, hold)
 	}
 }

@@ -195,6 +195,10 @@ func (d *DB) RestoreCameraRuntime(ctx context.Context, id string) (*config.Camer
 	if target == nil {
 		return nil, sql.ErrNoRows
 	}
+	target.StreamID, err = claimRuntimeStream(ctx, tx, id, target.StreamID)
+	if err != nil {
+		return nil, err
+	}
 	res, err := tx.ExecContext(ctx, `UPDATE cameras SET archived=0, archived_at=NULL WHERE id=? AND archived=1`, id)
 	if err != nil {
 		return nil, err
@@ -309,4 +313,25 @@ func (d *DB) GetCameraIngestConfig(ctx context.Context, cameraID string) (*confi
 	}
 	cam.StreamID = config.IngestStreamID(cam)
 	return &cam, nil
+}
+
+// The caller holds the camera row lock. Legacy rows may only have an index;
+// never guess between multiple owners, or overwrite a subsequent claim.
+func claimRuntimeStream(ctx context.Context, tx *dialectTx, id, stream string) (string, error) {
+	var indexed sql.NullString
+	var count int
+	if err := tx.QueryRowContext(ctx, "SELECT MIN(stream_id),COUNT(*) FROM stream_bindings WHERE camera_id=?", id).Scan(&indexed, &count); err != nil {
+		return "", err
+	}
+	stream = strings.TrimSpace(stream)
+	if stream == "" {
+		stream = indexed.String
+	}
+	if stream == "" {
+		stream = id
+	}
+	if count > 1 || (count == 1 && indexed.String != stream) {
+		return "", ErrCameraStreamBindingChanged
+	}
+	return stream, claimStreamBinding(ctx, tx, stream, id)
 }

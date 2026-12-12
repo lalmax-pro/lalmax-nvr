@@ -365,6 +365,12 @@ func gb74WireLivePlayback(h *Handler, db *storage.DB) {
 		s.Cameras = gbplaydeps.Cameras(h.camMgr)
 	}
 	h.SetGBLivePlayback(s)
+	h.SetGBControls(gbplay.Controls{Ready: s.Available, Borrow: func(fn func(gbplay.ControlPort) error) error {
+		if h.gb28181Server == nil {
+			return gbplay.ErrUnavailable
+		}
+		return fn(gbplaydeps.Signaling{Server: h.gb28181Server})
+	}})
 }
 
 // gb74NewServer starts an in-process GB28181 SIP server on an ephemeral port.

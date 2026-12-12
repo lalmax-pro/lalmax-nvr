@@ -76,3 +76,14 @@ func (a *App) startGBOnDemand(target gbplay.Target) error {
 	defer a.gb28181Mu.RUnlock()
 	return a.gbLiveService().OnDemand(context.Background(), target)
 }
+
+func (a *App) gbControls() gbplay.Controls {
+	return gbplay.Controls{Ready: gbLiveHTTP{app: a}.Available, Borrow: func(fn func(gbplay.ControlPort) error) error {
+		a.gb28181Mu.RLock()
+		defer a.gb28181Mu.RUnlock()
+		if a.gb28181Svr == nil {
+			return gbplay.ErrUnavailable
+		}
+		return fn(gbplaydeps.Signaling{Server: a.gb28181Svr})
+	}}
+}

@@ -19,6 +19,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/lalmax-pro/lalmax-nvr/internal/ai"
 	"github.com/lalmax-pro/lalmax-nvr/internal/ai/webhook"
+	"github.com/lalmax-pro/lalmax-nvr/internal/application/gbplay"
 	"github.com/lalmax-pro/lalmax-nvr/internal/camera"
 	"github.com/lalmax-pro/lalmax-nvr/internal/config"
 	"github.com/lalmax-pro/lalmax-nvr/internal/emby"
@@ -205,6 +206,7 @@ type Handler struct {
 	gb28181Restarter  GB28181Restarter
 	gb28181Server     *gb28181.Server
 	gbLivePlayback    GBLivePlayback
+	gbControls        gbplay.Controls
 	jt808Server       jt808Signaling
 	snapshotMgr       *camera.SnapshotManager
 	relayMgr          *relay.Manager

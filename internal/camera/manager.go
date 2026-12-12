@@ -333,6 +333,8 @@ func (cm *CameraManager) SetMediaEngine(engine media.Engine) {
 }
 
 func (cm *CameraManager) SetEventManager(m *recorder.EventManager) {
+	cm.mu.Lock()
+	defer cm.mu.Unlock()
 	cm.eventMgr = m
 }
 
@@ -1857,6 +1859,14 @@ func (cm *CameraManager) RemoveCamera(ctx context.Context, cameraID string) (ret
 // The camera row and recordings are preserved in the database.
 // Merge failure is non-blocking (logged but continues).
 func (cm *CameraManager) ArchiveCamera(ctx context.Context, cameraID string) error {
+	return cm.archiveCamera(ctx, cameraID, false)
+}
+
+func (cm *CameraManager) ArchiveOfflineCamera(ctx context.Context, cameraID string) error {
+	return cm.archiveCamera(ctx, cameraID, true)
+}
+
+func (cm *CameraManager) archiveCamera(ctx context.Context, cameraID string, release bool) error {
 	unlockCam := cm.lockCamera(cameraID)
 	defer unlockCam()
 
@@ -1875,7 +1885,14 @@ func (cm *CameraManager) ArchiveCamera(ctx context.Context, cameraID string) err
 	camCopy := cm.cfg.Cameras[idx]
 	cm.mu.Unlock()
 
-	affected, err := cm.db.ArchiveCameraRuntime(ctx, cameraID)
+	archive := cm.db.ArchiveCameraRuntime
+	if release {
+		if config.IngestStreamID(camCopy) != cameraID {
+			return storage.ErrCameraStreamBindingChanged
+		}
+		archive = cm.db.ArchiveOfflineCamera
+	}
+	affected, err := archive(ctx, cameraID)
 	if err != nil {
 		return fmt.Errorf("failed to archive camera in DB: %w", err)
 	}
@@ -2021,19 +2038,24 @@ func (cm *CameraManager) RestoreArchivedCamera(ctx context.Context, row *storage
 		return fmt.Errorf("archived camera not found")
 	}
 
-	unlockCam := cm.lockCamera(row.ID)
+	return cm.RestoreArchivedCameraID(ctx, row.ID)
+}
+
+// RestoreArchivedCameraID reloads the authoritative configuration under the camera lock.
+func (cm *CameraManager) RestoreArchivedCameraID(ctx context.Context, id string) error {
+	unlockCam := cm.lockCamera(id)
 	defer unlockCam()
 
 	cm.mu.Lock()
 	for _, existing := range cm.cfg.Cameras {
-		if existing.ID == row.ID {
+		if existing.ID == id {
 			cm.mu.Unlock()
-			return &model.CameraAlreadyExistsError{CameraID: row.ID}
+			return &model.CameraAlreadyExistsError{CameraID: id}
 		}
 	}
 
 	cm.mu.Unlock()
-	restored, err := cm.db.RestoreCameraRuntime(ctx, row.ID)
+	restored, err := cm.db.RestoreCameraRuntime(ctx, id)
 	if err != nil {
 		return fmt.Errorf("failed to restore camera in DB: %w", err)
 	}

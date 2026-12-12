@@ -43,6 +43,7 @@ type StreamBindingRepository interface {
 // CameraArchiveRepository commits the camera and its recording visibility together.
 type CameraArchiveRepository interface {
 	ArchiveCameraRuntime(ctx context.Context, cameraID string) (int64, error)
+	ArchiveOfflineCamera(ctx context.Context, cameraID string) (int64, error)
 	RestoreCameraRuntime(ctx context.Context, id string) (*config.CameraConfig, error)
 }
 
@@ -52,10 +53,8 @@ type RecordingRepository interface {
 	InsertRecordingWithRetry(ctx context.Context, recording *model.Recording, maxRetries int, backoff time.Duration) error
 }
 
-// RecordingPlanRepository provides the desired recording state computed from
-// persisted plans.
+// RecordingPlanRepository supplies one plan list per planner refresh.
 type RecordingPlanRepository interface {
-	DesiredRecordingStreams(ctx context.Context) (map[string]bool, error)
 	ListRecordingPlans(ctx context.Context) ([]RecordingPlan, error)
 }
 

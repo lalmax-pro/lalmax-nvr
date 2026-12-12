@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/lalmax-pro/lalmax-nvr/internal/application/cameras"
 	"github.com/lalmax-pro/lalmax-nvr/internal/camera"
 	"github.com/lalmax-pro/lalmax-nvr/internal/config"
 	"github.com/lalmax-pro/lalmax-nvr/internal/media"
@@ -1236,39 +1237,7 @@ func (h *Handler) handleBindCamera(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	info, err := h.mediaEngine.GetStream(r.Context(), streamID)
-	if err != nil {
-		logger.Error("get stream for bind failed", "stream_id", streamID, "err", err)
-		writeError(w, http.StatusInternalServerError, "failed to get stream")
-		return
-	}
-	if info == nil {
-		writeError(w, http.StatusNotFound, "stream not found")
-		return
-	}
-
-	cam, err := h.db.GetCamera(r.Context(), req.CameraID)
-	if err != nil {
-		logger.Error("get camera for bind failed", "camera_id", req.CameraID, "err", err)
-		writeError(w, http.StatusInternalServerError, "failed to get camera")
-		return
-	}
-	if cam == nil || cam.Archived {
-		writeError(w, http.StatusNotFound, "camera not found")
-		return
-	}
-
-	current, err := h.db.GetBindingByCameraID(r.Context(), req.CameraID)
-	if err != nil {
-		logger.Error("read current camera binding failed", "camera_id", req.CameraID, "err", err)
-		writeError(w, http.StatusInternalServerError, "failed to get camera binding")
-		return
-	}
-	var expectedStream string
-	if current != nil {
-		expectedStream = current.StreamID
-	}
-	if err := h.changeCameraStream(r.Context(), req.CameraID, streamID, expectedStream); err != nil {
+	if err := h.cameraCommands().Bind(r.Context(), req.CameraID, streamID); err != nil {
 		writeCameraStreamChangeError(w, err, req.CameraID, streamID, "failed to bind stream to camera")
 		return
 	}
@@ -1292,20 +1261,9 @@ func (h *Handler) handleUnbindCamera(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	binding, err := h.db.GetStreamBinding(r.Context(), streamID)
+	cameraID, err := h.cameraCommands().Unbind(r.Context(), streamID)
 	if err != nil {
-		logger.Error("get stream binding failed", "stream_id", streamID, "err", err)
-		writeError(w, http.StatusInternalServerError, "failed to get stream binding")
-		return
-	}
-	if binding == nil {
-		writeError(w, http.StatusNotFound, "stream binding not found")
-		return
-	}
-
-	// Revert the camera to its own stream (a pull camera ingests live/{camera_id}).
-	if err := h.changeCameraStream(r.Context(), binding.CameraID, binding.CameraID, streamID); err != nil {
-		writeCameraStreamChangeError(w, err, binding.CameraID, streamID, "failed to unbind stream from camera")
+		writeCameraStreamChangeError(w, err, cameraID, streamID, "failed to unbind stream from camera")
 		return
 	}
 
@@ -1315,14 +1273,10 @@ func (h *Handler) handleUnbindCamera(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func (h *Handler) changeCameraStream(ctx context.Context, cameraID, streamID, expectedStream string) error {
-	if h.camMgr != nil {
-		return h.camMgr.SetCameraStreamIfCurrent(ctx, cameraID, streamID, expectedStream)
-	}
-	return h.db.SetCameraStreamIfCurrent(ctx, cameraID, streamID, expectedStream)
-}
-
 func writeCameraStreamChangeError(w http.ResponseWriter, err error, cameraID, streamID, message string) {
+	if writeCameraReadError(w, err) {
+		return
+	}
 	if errors.Is(err, storage.ErrCameraStreamBindingChanged) || errors.Is(err, storage.ErrStreamAlreadyBound) {
 		writeError(w, http.StatusConflict, err.Error())
 		return
@@ -1476,12 +1430,18 @@ func (h *Handler) handleDeleteStream(w http.ResponseWriter, r *http.Request) {
 
 	info, err := h.mediaEngine.GetStream(ctx, streamID)
 	if err != nil {
+		if keepPlan && created == nil {
+			writeError(w, http.StatusServiceUnavailable, "failed to verify camera stream state")
+			return
+		}
 		// Idle created slots and direct-push leftovers should still be removable
 		// even if lalmax returns a transient group lookup error.
 		logger.Warn("get stream for delete failed", "stream_id", streamID, "err", err)
 		info = nil
 	}
-	h.disconnectStreamSessions(ctx, streamID, info)
+	if info != nil {
+		h.disconnectStreamSessions(ctx, streamID, info)
+	}
 
 	removedCreated, err := h.db.DeleteCreatedStream(ctx, streamID)
 	if err != nil {
@@ -1494,6 +1454,10 @@ func (h *Handler) handleDeleteStream(w http.ResponseWriter, r *http.Request) {
 	if info == nil && !removedCreated {
 		ok, err := h.deleteOfflineStream(ctx, streamID)
 		if err != nil {
+			if errors.Is(err, cameras.ErrReserved) || errors.Is(err, storage.ErrCameraStreamBindingChanged) || errors.Is(err, storage.ErrStreamAlreadyBound) {
+				writeError(w, http.StatusConflict, err.Error())
+				return
+			}
 			logger.Error("delete offline stream failed", "stream_id", streamID, "err", err)
 			writeError(w, http.StatusInternalServerError, "failed to delete stream")
 			return
@@ -1576,32 +1540,8 @@ func (h *Handler) disconnectStreamSessions(ctx context.Context, streamID string,
 
 // deleteOfflineStream removes stream records that are visible in the list but no longer active in lalmax.
 func (h *Handler) deleteOfflineStream(ctx context.Context, streamID string) (bool, error) {
-	cam, err := h.db.GetCamera(ctx, streamID)
-	if err != nil {
-		return false, err
-	}
-	if cam != nil && !cam.Archived {
-		if err := h.archiveCameraRecord(ctx, streamID); err != nil {
-			return false, err
-		}
-		_ = h.db.UnbindStreamFromCamera(ctx, streamID)
-		if binding, err := h.db.GetBindingByCameraID(ctx, streamID); err != nil {
-			return false, err
-		} else if binding != nil {
-			_ = h.db.UnbindStreamFromCamera(ctx, binding.StreamID)
-		}
-		return true, nil
-	}
-
-	binding, err := h.db.GetStreamBinding(ctx, streamID)
-	if err != nil {
-		return false, err
-	}
-	if binding != nil {
-		if err := h.db.UnbindStreamFromCamera(ctx, streamID); err != nil {
-			return false, err
-		}
-		return true, nil
+	if handled, err := h.cameraCommands().DeleteOffline(ctx, streamID); handled || err != nil {
+		return handled, err
 	}
 
 	removed, err := h.db.DeleteCreatedStream(ctx, streamID)

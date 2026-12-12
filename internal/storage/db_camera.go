@@ -504,3 +504,21 @@ func (d *DB) GetBindingByCameraID(ctx context.Context, cameraID string) (*Stream
 	}
 	return &b, nil
 }
+
+// ReleaseOrphanBinding removes a legacy dangling row only if neither the
+// observed owner nor its missing-camera status changed since lookup.
+func (d *DB) ReleaseOrphanBinding(ctx context.Context, stream, id string) error {
+	result, err := d.execContext(ctx, `DELETE FROM stream_bindings WHERE stream_id=? AND camera_id=?
+ AND NOT EXISTS (SELECT 1 FROM cameras WHERE id=?)`, stream, id, id)
+	if err != nil {
+		return err
+	}
+	n, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n != 1 {
+		return ErrCameraStreamBindingChanged
+	}
+	return nil
+}

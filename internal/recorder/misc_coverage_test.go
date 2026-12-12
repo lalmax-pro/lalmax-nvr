@@ -453,9 +453,15 @@ func TestCovPlanner_ModeAndErrors(t *testing.T) {
 	require.Empty(t, mode)
 	require.Equal(t, map[string]bool{"a": true}, p.Desired())
 
-	// DesiredRecordingStreams failure.
-	badState := NewRecordingPlanner(&covPlanRepo{covStateRepo: covStateRepo{err: errors.New("state failed")}})
-	require.ErrorContains(t, badState.Refresh(context.Background()), "state failed")
+	// Mode and desired state must use one read. A failed refresh keeps both.
+	repo.err = errors.New("unexpected second state read")
+	repo.plans[0].Mode = storage.RecordingModeEvent
+	require.NoError(t, p.Refresh(context.Background()))
+	require.False(t, p.Desired()["a"])
+	repo.listErr = errors.New("refresh failed")
+	require.ErrorContains(t, p.Refresh(context.Background()), "refresh failed")
+	allowed, loaded := p.EventAllowed("a")
+	require.True(t, allowed && loaded)
 
 	// ListRecordingPlans failure.
 	badList := NewRecordingPlanner(&covPlanRepo{

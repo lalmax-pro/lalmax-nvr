@@ -1041,6 +1041,7 @@ func (a *App) buildRouter() http.Handler {
 		handler.SetJT808Server(a.jt808Svr)
 	}
 	handler.SetGBLivePlayback(gbLiveHTTP{app: a})
+	handler.SetGBControls(a.gbControls())
 	handler.SetGB28181Restarter(a)
 	handler.SetVoIPRestarter(a)
 	handler.SetWSManager(a.media.WS())

@@ -41,6 +41,7 @@ type AlarmRuleManagementRepository interface {
 // ArchiveManagementRepository manages camera archive state and archive statistics.
 type ArchiveManagementRepository interface {
 	ArchiveCameraRuntime(ctx context.Context, cameraID string) (int64, error)
+	ArchiveOfflineCamera(ctx context.Context, cameraID string) (int64, error)
 	GetArchiveGroupStats(ctx context.Context, cameraID string) (count int, totalSize int64, err error)
 	GetCameraRecordingStats(ctx context.Context, cameraID string) (count int, totalSize int64, err error)
 	SetArchiveRetention(ctx context.Context, cameraID string, retentionDays int) error
@@ -61,6 +62,7 @@ type APICameraRepository interface {
 	SetCameraStreamIfCurrent(ctx context.Context, cameraID, streamID, expectedStream string) error
 	SetCameraStreamIfUnbound(ctx context.Context, cameraID, streamID string) error
 	UnbindStreamFromCamera(ctx context.Context, streamID string) error
+	ReleaseOrphanBinding(ctx context.Context, streamID, cameraID string) error
 	UpdateCameraMetadata(ctx context.Context, id, description, location, brand, model, serialNumber string, retentionDays int) error
 	UpdateCameraProfileName(ctx context.Context, id, profileName string) error
 	UpsertCamera(ctx context.Context, id, name, protocol, encoding, url, username, password string, enabled bool, onvifEndpoint, profileToken, streamEncoding string, extras ...string) error

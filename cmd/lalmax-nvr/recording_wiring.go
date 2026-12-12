@@ -39,6 +39,9 @@ func (a *App) eventActive(streamID string) bool {
 	if a.eventMgr == nil {
 		return false
 	}
+	if allowed, loaded := a.recPlanner.EventAllowed(streamID); loaded && !allowed {
+		return false
+	}
 	if a.eventMgr.IsActive(streamID) {
 		return true
 	}

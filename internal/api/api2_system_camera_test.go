@@ -3621,7 +3621,7 @@ func TestApi2SysDirectDeleteAndPlanHelpers(t *testing.T) {
 
 	// Direct helper calls with a fully nil handler.
 	var nilHandler Handler
-	if err := nilHandler.archiveCameraRecord(ctx, "x"); err != nil {
+	if err := nilHandler.cameraCommands().Port.Archive(ctx, "x"); err != nil {
 		t.Fatalf("nil handler archive should be a no-op: %v", err)
 	}
 	if err := nilHandler.setStreamRecordingEnabled(nil, "x", false); err != nil {
@@ -3637,7 +3637,7 @@ func TestApi2SysDirectDeleteAndPlanHelpers(t *testing.T) {
 	if err := failing.permanentlyDeleteCamera(ctx, "closed"); err == nil {
 		t.Fatal("expected permanent delete error on closed db")
 	}
-	if err := failing.archiveCameraRecord(ctx, "closed"); err == nil {
+	if err := failing.cameraCommands().Port.Archive(ctx, "closed"); err == nil {
 		t.Fatal("expected archive error on closed db")
 	}
 

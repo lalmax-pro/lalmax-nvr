@@ -7,13 +7,14 @@ import (
 	"time"
 
 	"github.com/lalmax-pro/lalmax-nvr/internal/application/gbplay"
+	"github.com/lalmax-pro/lalmax-nvr/internal/application/recording"
 	"github.com/lalmax-pro/lalmax-nvr/internal/config"
 	"github.com/lalmax-pro/lalmax-nvr/internal/model"
 )
 
 func (a *App) gbRecordingTarget(id string) (gbplay.Target, bool) {
 	want, _ := a.recPlanner.ShouldRecord(id)
-	if !want {
+	if !recording.Wanted(want, a.eventActive(id)) {
 		return gbplay.Target{}, false
 	}
 	cam := a.camMgr.CameraByStream(id)
@@ -48,11 +49,11 @@ func (a *App) runGBRecording(ctx context.Context) {
 					delete(next, id)
 				}
 			}
-			for id, on := range a.recPlanner.Desired() {
+			for id := range a.recPlanner.Desired() {
 				if len(pending) >= cap(finished) || ctx.Err() != nil {
 					break
 				}
-				if !on || pending[id] || now.Before(next[id]) {
+				if pending[id] || now.Before(next[id]) {
 					continue
 				}
 				target, ok := a.gbRecordingTarget(id)

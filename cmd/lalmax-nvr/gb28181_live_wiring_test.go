@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/emiago/sipgo/sip"
+	"github.com/lalmax-pro/lalmax-nvr/internal/application/gbplay"
 	"github.com/lalmax-pro/lalmax-nvr/internal/config"
 	"github.com/lalmax-pro/lalmax-nvr/internal/gb28181"
 	"github.com/lalmax-pro/lalmax-nvr/internal/storage"
@@ -88,10 +89,33 @@ func TestGBRecordingTargetFromPlan(t *testing.T) {
 	plan.Enabled = true
 	plan.Mode = storage.RecordingModeEvent
 	check(false)
+	app.camMgr.SetRecordingModeSource(app.recPlanner.Mode)
+	app.eventMgr.SetControls(nil, nil)
+	app.camMgr.HandleActivity(id, "motion")
+	defer app.eventMgr.Stop()
+	require.True(t, app.eventMgr.IsActive(id))
+	check(true)
+	require.NoError(t, app.camMgr.PauseRecordingManually(ctx, id))
+	check(false)
+	require.NoError(t, app.camMgr.ResumeRecordingManually(ctx, id))
+	check(true)
+	plan.Enabled = false
+	check(false)
+	require.False(t, app.eventActive("alpha"))
+	plan.Enabled = true
+	check(true)
+	app.eventMgr.End(id, "expired")
+	check(false)
 }
 
 // Only the media engine is stubbed. No HTTP play request, viewer or REGISTER.
 func TestGBRecordingKeepaliveWithoutViewer(t *testing.T) {
+	for _, mode := range []string{storage.RecordingModeContinuous, storage.RecordingModeEvent} {
+		t.Run(mode, func(t *testing.T) { testGBRecordingKeepalive(t, mode) })
+	}
+}
+func testGBRecordingKeepalive(t *testing.T, mode string) {
+	t.Helper()
 	peer, err := net.ListenPacket("udp4", "127.0.0.1:0")
 	require.NoError(t, err)
 	defer peer.Close()
@@ -117,8 +141,14 @@ func TestGBRecordingKeepaliveWithoutViewer(t *testing.T) {
 	_, err = app.db.CreateGB28181Camera(ctx, id, "camera", "")
 	require.NoError(t, err)
 	require.NoError(t, app.camMgr.SyncGB28181Camera(ctx, id, id, false))
-	require.NoError(t, app.db.UpsertRecordingPlan(ctx, &storage.RecordingPlan{StreamID: id, Mode: storage.RecordingModeContinuous, Enabled: true}))
+	require.NoError(t, app.db.UpsertRecordingPlan(ctx, &storage.RecordingPlan{StreamID: id, Mode: mode, Enabled: true}))
 	require.NoError(t, app.recPlanner.Refresh(ctx))
+	if mode == storage.RecordingModeEvent {
+		app.camMgr.SetRecordingModeSource(app.recPlanner.Mode)
+		app.eventMgr.SetControls(nil, nil)
+		app.camMgr.HandleActivity(id, "motion")
+		defer app.eventMgr.Stop()
+	}
 	enabled := true
 	gb := &config.GB28181Config{Enabled: &enabled, ID: "34020000002000000001", Password: "secret", MediaIP: "127.0.0.1", Host: "127.0.0.1", Port: freeTCPPort(t)}
 	require.NoError(t, app.RestartGB28181(ctx, gb))
@@ -163,7 +193,9 @@ func TestGBRecordingKeepaliveWithoutViewer(t *testing.T) {
 	cancel()
 	<-done
 	stopped := make(chan error, 1)
-	go func() { stopped <- app.gb28181Svr.StopPlay(&gb28181.StopPlayInput{DeviceID: dev, ChannelID: ch}) }()
+	go func() {
+		stopped <- app.gbControls().Stop(context.Background(), gbplay.Target{DeviceID: dev, ChannelID: ch})
+	}()
 	n, from, err := peer.ReadFrom(buf)
 	require.NoError(t, err)
 	msg, err := sip.ParseMessage(buf[:n])
