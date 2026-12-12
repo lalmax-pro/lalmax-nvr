@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/abema/go-mp4"
+	"github.com/lalmax-pro/lalmax-nvr/internal/g726"
 )
 
 // SegmentInfo contains parsed metadata and sample table from an MP4 segment.
@@ -39,6 +40,7 @@ type SegmentInfo struct {
 	UnsupportedAudio bool
 	// G711 indicates a sole A-law or mu-law track eligible for VOD derivation.
 	G711 bool
+	G726 bool // private packet archive; requires continuous predictor history
 	// AudioData is playback-only derived AAC; sample offsets index this slice.
 	AudioData []byte
 
@@ -343,7 +345,9 @@ func parseSegment(filePath string, detectKeys bool) (*SegmentInfo, error) {
 		totalDur += time.Duration(e.SampleCount) * time.Duration(e.SampleDelta) * time.Second / time.Duration(videoTrack.timescale)
 	}
 
+	rawG726 := g726.Present(f, fileSize)
 	info := &SegmentInfo{
+		G726: rawG726, UnsupportedAudio: rawG726,
 		Codec:               videoTrack.codec,
 		SPS:                 videoTrack.sps,
 		PPS:                 videoTrack.pps,

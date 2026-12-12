@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"time"
 
 	"github.com/lalmax-pro/lalmax-nvr/internal/application/gbplay"
@@ -160,7 +161,11 @@ func (m Media) Ready(ctx context.Context, streamID string) (bool, error) {
 		return false, nil
 	}
 	info, err := m.Engine.GetStream(ctx, streamID)
-	return streamReady(info), err
+	ready := err == nil && streamReady(info)
+	if ready {
+		slog.DebugContext(ctx, "GB28181 video active", "state", "media_active", "stream_id", streamID)
+	}
+	return ready, err
 }
 
 func streamReady(info *media.StreamInfo) bool {

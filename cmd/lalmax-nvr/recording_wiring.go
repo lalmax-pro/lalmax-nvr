@@ -60,9 +60,11 @@ func (a *App) wireRecordTasks() {
 	}
 	if _, ok := a.mediaEngine.(*media.EmbeddedLalmax); ok {
 		a.groupWriter = recorder.NewGroupWriter(a.store, a.db, a.eventBus, a.mediaEngine, segDur, a.metrics)
+		a.groupWriter.RequireAudio(a.cfg.Media.RecordingAudio == "required")
 		a.camMgr.SetGroupWriter(a.groupWriter)
 	}
 	tasks := recorder.NewTaskManager(a.mediaEngine, a.store, a.db, a.metrics, a.eventBus, segDur)
+	tasks.SetRecordingRoute(a.cfg.Media.RecordingRoute, a.cfg.Media.RecordingAudio == "allow_video_only")
 	tasks.SetOwnerFunc(func(streamID string) recorder.StreamOwner {
 		if a.transcodeAdapter != nil {
 			if source, ok := a.transcodeAdapter.RecordingSource(streamID); ok {

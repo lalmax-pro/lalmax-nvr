@@ -2,6 +2,8 @@ package recorder
 
 import (
 	"context"
+	"encoding/binary"
+	"errors"
 	"log/slog"
 	"os"
 	"sync"
@@ -23,20 +25,24 @@ const groupGOPLimit = 300
 // recSession is one camera's subscriber queue. OnMsg only enqueues.
 // Disk IO and the write switch run on loop.
 type recSession struct {
-	cameraID  string
-	streamID  string
-	subID     string
-	audio     bool
-	audioOnly bool
-	segDur    time.Duration
-	store     segmentStore
-	db        recordingDB
-	bus       *event.EventBus
-	metrics   *metrics.Metrics
-	group     subscribeGroup
-	voip      bool
-	hub       *model.StreamHub
-	traceCtx  context.Context
+	cameraID     string
+	streamID     string
+	subID        string
+	audio        bool
+	audioOnly    bool
+	requireAudio bool
+	audioSamples int
+	routeLog     *slog.Logger
+	writeErr     error
+	segDur       time.Duration
+	store        segmentStore
+	db           recordingDB
+	bus          *event.EventBus
+	metrics      *metrics.Metrics
+	group        subscribeGroup
+	voip         bool
+	hub          *model.StreamHub
+	traceCtx     context.Context
 
 	streamMu  sync.RWMutex
 	liveCodec string
@@ -242,6 +248,9 @@ func (s *recSession) apply(msg base.RtmpMsg) {
 			s.closeSegment()
 			s.videoStep = 0
 		}
+		if s.routeLog != nil && s.codec == "" {
+			s.routeLog.Info("recording waiting for random access", "state", "waiting_keyframe", "codec", codec)
+		}
 		s.codec, s.sps, s.pps, s.vps = codec, sps, pps, vps
 		return
 	}
@@ -258,34 +267,31 @@ func (s *recSession) apply(msg base.RtmpMsg) {
 			return
 		}
 	}
-	nals, ok := videoNALUs(msg)
+	if s.sps == nil || s.codec == "" || msg.Header.MsgTypeId != base.RtmpTypeIdVideo {
+		return
+	}
+	unit, ok := decodeUnit(s.codec, msg)
 	if !ok {
+		if isVideoKey(msg) {
+			s.closeSegment()
+			s.videoStep = 0
+			slog.Warn("recording rejected invalid random access unit", "camera_id", s.cameraID)
+		}
 		return
 	}
-	dts, pts, ok := media.RTMPVideoTimes(msg)
-	if !ok {
-		return
-	}
-	if s.sps == nil || s.codec == "" {
-		return
-	}
-	key, hasPicture := false, false
-	for _, nalu := range nals {
-		vclKey, vcl := isVCL(s.codec, nalu)
-		key = key || vclKey
-		hasPicture = hasPicture || vcl
-	}
-	if !hasPicture {
-		return
-	}
+	nals, dts, pts, key := unit.nals, unit.dts, unit.pts, unit.key
 	// Track the preceding duration from the next DTS, not the next PTS (which
 	// can go backwards with B frames). A DTS reset is a new timeline.
 	if s.hasDts {
+		offset := pts - dts
+		dts = extendClock(msg.Dts(), s.lastDts)
+		pts = dts + offset
 		if dts < s.lastDts {
 			s.closeSegment()
 			s.videoStep = 0
 		} else if delta := dts - s.lastDts; delta > 0 {
 			if err := s.mux.SetLastVideoSampleDuration(s.videoTrack, delta); err != nil {
+				s.writeErr = err
 				slog.Error("group recorder failed to finalize video duration", "camera_id", s.cameraID, "error", err)
 				return
 			}
@@ -300,13 +306,18 @@ func (s *recSession) apply(msg base.RtmpMsg) {
 			return
 		}
 		if err := s.openSegment(); err != nil {
+			s.writeErr = err
 			slog.Error("group recorder failed to open segment", "camera_id", s.cameraID, "error", err)
 			return
 		}
 	}
 	if err := s.mux.WriteTimedVideoAccessUnit(s.videoTrack, nals, dts, pts, s.videoStep); err != nil {
+		s.writeErr = err
 		slog.Error("group recorder failed to write video", "camera_id", s.cameraID, "error", err)
 		return
+	}
+	if s.frames == 0 && s.routeLog != nil {
+		s.routeLog.Info("first video sample written", "state", "writing")
 	}
 	s.hasDts, s.lastDts = true, dts
 	s.frames++
@@ -343,6 +354,7 @@ func (s *recSession) writeAudio(msg base.RtmpMsg, af audioFrame) {
 	if s.audioTrack == 0 {
 		id, err := s.mux.AddAudioTrack(af.codec, cfg)
 		if err != nil {
+			s.writeErr = err
 			slog.Error("group recorder failed to add audio track", "camera_id", s.cameraID, "error", err)
 			return
 		}
@@ -357,12 +369,18 @@ func (s *recSession) writeAudio(msg base.RtmpMsg, af audioFrame) {
 		}
 	}
 	dts := time.Duration(msg.Dts()) * time.Millisecond
+	if s.hasDts {
+		dts = extendClock(msg.Dts(), s.lastDts)
+	}
 	duration := audioDuration(af)
 	if af.codec == "aac" && s.aacClock.rate != 0 {
 		duration = s.aacClock.next()
 	}
 	if err := s.mux.WriteTimedSample(s.audioTrack, af.frame, dts, dts, duration); err != nil {
+		s.writeErr = err
 		slog.Error("group recorder failed to write audio", "camera_id", s.cameraID, "error", err)
+	} else {
+		s.audioSamples++
 	}
 	if s.audioOnly {
 		s.frames++
@@ -423,18 +441,30 @@ func (s *recSession) closeSegment() {
 	var finalizeErr error
 	defer func() { observability.EndBusinessSpan(span, finalizeErr) }()
 	frames := s.frames
+	missingAudio := s.requireAudio && s.audioSamples == 0
+	if s.audio && s.audioSamples == 0 && s.routeLog != nil {
+		s.routeLog.Warn("no audio samples in segment", "audio", "unknown", "required", s.requireAudio)
+	}
+	s.audioSamples = 0
 	tempPath := s.tempPath
 	finalPath := s.finalPath
 	start := s.segStart
 	codec := s.codec
 	if err := s.mux.Close(); err != nil {
 		finalizeErr = err
+		s.writeErr = err
 		slog.Default().ErrorContext(baseCtx, "group recorder failed to close segment", "camera_id", s.cameraID, "error", err)
 		os.Remove(tempPath)
 		s.resetSegment()
 		return
 	}
 	s.resetSegment()
+	if missingAudio {
+		s.writeErr = errors.New("required audio absent from segment")
+		slog.Error("recording rejected", "camera_id", s.cameraID, "reason", s.writeErr)
+		os.Remove(tempPath)
+		return
+	}
 	if frames == 0 {
 		os.Remove(tempPath)
 		return
@@ -442,7 +472,10 @@ func (s *recSession) closeSegment() {
 	rec := segmentMetadata(s.cameraID, streamID, finalPath, model.Format(codec), start, frames)
 	if err := commitSegment(baseCtx, s.store, s.db, s.bus, tempPath, rec); err != nil {
 		finalizeErr = err
+		s.writeErr = err
 		slog.Default().ErrorContext(baseCtx, "group recorder failed to commit segment", "camera_id", s.cameraID, "error", err)
+	} else if s.routeLog != nil && s.db != nil {
+		s.routeLog.Info("recording published and indexed", "state", "indexed", "recording_id", rec.ID, "frames", frames)
 	}
 
 }
@@ -475,7 +508,13 @@ func bytesEqual(a, b []byte) bool {
 
 func audioDuration(af audioFrame) time.Duration {
 	if af.codec == "g711" {
-		return time.Duration(len(af.frame)) * time.Second / 8000
+		// FLV A-law and mu-law use the 8 kHz mono profile. An adapter
+		// with explicit clock metadata overrides the legacy profile.
+		rate := uint32(8000)
+		if len(af.config) >= 5 && binary.BigEndian.Uint32(af.config[1:]) != 0 {
+			rate = binary.BigEndian.Uint32(af.config[1:])
+		}
+		return time.Duration(len(af.frame)) * time.Second / time.Duration(rate)
 	}
 	if af.codec == "opus" && len(af.frame) > 0 {
 		c := af.frame[0] >> 3

@@ -58,7 +58,20 @@ func (p *MuxerPart) Encode(lastSampleDuration time.Duration, end bool) error {
 		SequenceNumber: uint32(p.partId),
 	}
 
-	if p.VideoSamples != nil {
+	if len(p.VideoSamples) > 0 {
+		// Duration belongs to the preceding picture. Use the next part's
+		// leading DTS for the last sample when available, not the previous GOP.
+		for i, s := range p.VideoSamples {
+			next := lastSampleDuration
+			if i+1 < len(p.VideoSamples) {
+				next = p.VideoSamples[i+1].Dts
+			} else if end {
+				break
+			}
+			if next > s.Dts {
+				s.Duration = uint32(durationGoToMp4(next-s.Dts, 90000))
+			}
+		}
 		part.Tracks = append(part.Tracks, &PartTrack{
 			ID:       1,
 			BaseTime: durationGoToMp4(p.videoStartDTS, 90000),

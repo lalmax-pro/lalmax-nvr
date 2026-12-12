@@ -67,17 +67,18 @@ func (lalmaxGroups) Each(fn func(streamName string)) {
 // The subscription stays up while the group exists. Recording plans only flip
 // the per-camera write switch.
 type GroupWriter struct {
-	store    segmentStore
-	db       recordingDB
-	bus      *event.EventBus
-	engine   media.Engine
-	metrics  *metrics.Metrics
-	segDur   time.Duration
-	groups   groupFinder
-	lookup   func(string) (config.CameraConfig, bool)
-	should   func(string) bool
-	canWrite func(cameraID, streamID string) bool
-	accept   func(config.CameraConfig) bool
+	requireAudio bool
+	store        segmentStore
+	db           recordingDB
+	bus          *event.EventBus
+	engine       media.Engine
+	metrics      *metrics.Metrics
+	segDur       time.Duration
+	groups       groupFinder
+	lookup       func(string) (config.CameraConfig, bool)
+	should       func(string) bool
+	canWrite     func(cameraID, streamID string) bool
+	accept       func(config.CameraConfig) bool
 
 	// Lifecycle operations serialize replacement through Add/Remove and segment finalization.
 	// Subscriber callbacks never acquire lifecycleMu.
@@ -122,6 +123,13 @@ func NewGroupWriter(store *storage.Manager, db RecordingDB, bus *event.EventBus,
 		sessions: make(map[string]*recSession),
 		desired:  make(map[string]groupWriteIntent),
 	}
+}
+
+// RequireAudio sets the embedded publication policy before attaching groups.
+func (w *GroupWriter) RequireAudio(required bool) {
+	w.lifecycleMu.Lock()
+	defer w.lifecycleMu.Unlock()
+	w.requireAudio = required
 }
 
 // SetLookup resolves a stream name to a camera. Called from the writer goroutine.
@@ -324,23 +332,25 @@ func (w *GroupWriter) AttachCameraContext(ctx context.Context, cam config.Camera
 	}
 	w.nextSubID++
 	s := &recSession{
-		cameraID:  cam.ID,
-		streamID:  streamID,
-		subID:     fmt.Sprintf("nvr-record-%s-%d", cam.ID, w.nextSubID),
-		audio:     cam.AudioEnabled,
-		audioOnly: cam.Encoding == "audio",
-		traceCtx:  observability.DetachedContext(ctx),
-		segDur:    w.segDur,
-		store:     w.store,
-		db:        w.db,
-		bus:       w.bus,
-		metrics:   w.metrics,
-		group:     group,
-		voip:      cam.Protocol == "voip",
-		hub:       model.NewStreamHub(),
-		queue:     make(chan base.RtmpMsg, groupQueueSize),
-		stop:      make(chan struct{}),
-		done:      make(chan struct{}),
+		requireAudio: w.requireAudio && cam.AudioEnabled,
+		routeLog:     slog.With("camera_id", cam.ID, "stream_id", streamID, "route", "embedded", "generation", w.nextSubID),
+		cameraID:     cam.ID,
+		streamID:     streamID,
+		subID:        fmt.Sprintf("nvr-record-%s-%d", cam.ID, w.nextSubID),
+		audio:        cam.AudioEnabled,
+		audioOnly:    cam.Encoding == "audio",
+		traceCtx:     observability.DetachedContext(ctx),
+		segDur:       w.segDur,
+		store:        w.store,
+		db:           w.db,
+		bus:          w.bus,
+		metrics:      w.metrics,
+		group:        group,
+		voip:         cam.Protocol == "voip",
+		hub:          model.NewStreamHub(),
+		queue:        make(chan base.RtmpMsg, groupQueueSize),
+		stop:         make(chan struct{}),
+		done:         make(chan struct{}),
 	}
 	s.hub.SetCameraID(cam.ID)
 	on := w.wantStreamWrite(cam.ID, streamID)

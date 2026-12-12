@@ -224,9 +224,7 @@ The camera pause/resume endpoints retain their stream-plan toggle for existing p
 2. Returns when a task for that `stream_id` is already running.
 3. `newRecorder` reads the live codec from `engine.GetStream` and accepts only H.264 / H.265.
 4. An `adaptive` plan attaches `AdaptiveGate`. Calm periods keep keyframes at the device's `adaptive.timelapse_interval`; active periods write full rate. For the external lalmax RTSP relay with AAC or no audio, switches take effect at the next random-access frame so active recording keeps whole GOPs. A calm picture is held on the RTP timeline while AAC continues.
-5. `Recorder.Start`. Frames come from `engine.SubscribeFrames`.
-
-`SubscribeFrames` on the embedded engine (`internal/media/frames_subscribe.go`) is also `group.AddSubscriber`. The subscriber id looks like `nvr-record-{streamID}-{nanoseconds}` and the protocol is `NVR-RECORD`. It converts `RtmpMsg` to `MediaFrame` and keeps `msg.Pts()` as the only timestamp. In HTTP mode, `SubscribeFrames` returns `ErrFramesNotSupported`, and the recorder pulls the RTSP play URL from `BuildPlayURL`.
+5. Embedded tasks use frame subscriptions with separate DTS and PTS where available. The HTTP engine has no in-process subscription. External tasks now try RTMP, HTTP-FLV and HTTP-fMP4 in order. Set `media.recording_route: rtsp` explicitly for validated RTSP-only deployments and external adaptive plans. Audio-enabled external auto tasks require audio unless `media.recording_audio: allow_video_only` is set.
 
 The group writer and this frame subscription must not both sit on the same group. `SetSkip` and the `SetWriteSwitch` return value are what keep them apart.
 

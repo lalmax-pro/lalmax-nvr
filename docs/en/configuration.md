@@ -1,5 +1,8 @@
 # Configuration Reference
 
+> External recording migration: `media.recording_route` defaults to `auto` (RTMP, HTTP-FLV, HTTP-fMP4). Explicitly set `rtsp` for validated RTSP-only or adaptive plans. For audio-enabled auto tasks, missing audio blocks recording unless `media.recording_audio: allow_video_only` is set. Check actual media endpoints before rollout.
+
+
 lalmax-nvr uses a YAML file for all modules. Layers, ports, and data paths: [Architecture](architecture.md). Install: [Getting Started](getting-started.md).
 
 Example file: [`config/config.example.yaml`](../../config/config.example.yaml). The binary default is `config/lalmax-nvr.yaml`.

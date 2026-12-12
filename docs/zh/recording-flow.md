@@ -224,9 +224,7 @@ sequenceDiagram
 2. 同一 `stream_id` 已有 task 则返回。
 3. `newRecorder`：`engine.GetStream` 取实际编码，只接受 H.264 / H.265。
 4. 计划模式是 `adaptive` 时挂 `AdaptiveGate`。平静时按设备的 `adaptive.timelapse_interval` 抽关键帧，活动时全速。 外置 lalmax 的 RTSP 转发在 AAC 或无音频时按随机访问帧切换，保留活动期间的完整 GOP；低频画面沿 RTP 时间轴保持显示，AAC 继续录制。
-5. `Recorder.Start`。帧来自 `engine.SubscribeFrames`。
-
-嵌入式引擎的 `SubscribeFrames`（`internal/media/frames_subscribe.go`）也是 `group.AddSubscriber`，订阅者 ID 形如 `nvr-record-{streamID}-{纳秒}`，协议名 `NVR-RECORD`。它把 `RtmpMsg` 转成 `MediaFrame`，PTS 取 `msg.Pts()`，DTS 不再单独保留。HTTP 模式的 `SubscribeFrames` 返回 `ErrFramesNotSupported`，录像器改拉 `BuildPlayURL` 给出的 RTSP 播放地址。
+5. 内嵌任务使用帧订阅，支持的帧分别提供 DTS 和 PTS。外置 HTTP 引擎不支持进程内订阅；默认顺序探测 RTMP、HTTP-FLV、HTTP-fMP4，RTSP 仅显式选用。外置 adaptive 须显式配置 RTSP，详见[迁移与验收](recording-v4-acceptance.md)。
 
 组写入器和这条订帧路径不要同时挂在同一路 group 上。`SetSkip` 和 `SetWriteSwitch` 的返回值就是为了把两路分开。
 

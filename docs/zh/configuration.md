@@ -1,5 +1,8 @@
 # NVR-04 配置规范
 
+> 外置录像升级：默认不再自动拉 RTSP。切换前请核对 `media.recording_route`、`media.recording_audio`、adaptive 计划和音频能力，详见[录像 v4 验收表](recording-v4-acceptance.md)。
+
+
 ## 1. 事实源与配置原则
 
 配置字段定义、默认值和启动校验分别位于：

@@ -26,10 +26,10 @@ func writeVODUnsupportedAudio(w http.ResponseWriter, recID string) {
 	})
 }
 
-// g711VODSource resolves the configured encoder and restricts the input to
+// encodedVODSource resolves the configured encoder and restricts the input to
 // recorded media under the storage root before FFmpeg opens it.
-func (h *Handler) g711VODSource(info *merge.SegmentInfo, path string) (string, string, error) {
-	if !info.G711 {
+func (h *Handler) encodedVODSource(info *merge.SegmentInfo, path string) (string, string, error) {
+	if !info.G711 && !info.G726 {
 		return "", "", vod.ErrUnsupportedAudio
 	}
 	ffmpeg, err := h.resolveSnapshotFFmpegPath()
@@ -44,7 +44,7 @@ func (h *Handler) vodAudioAvailable(info *merge.SegmentInfo, path string) bool {
 	if !info.UnsupportedAudio {
 		return true
 	}
-	_, _, err := h.g711VODSource(info, path)
+	_, _, err := h.encodedVODSource(info, path)
 	return err == nil
 }
 
@@ -267,8 +267,10 @@ func (h *Handler) loadVODSegment(w http.ResponseWriter, r *http.Request) (*merge
 		return nil, nil, false
 	}
 	if info.UnsupportedAudio {
-		ffmpeg, path, err := h.g711VODSource(info, rec.FilePath)
-		if err == nil {
+		ffmpeg, path, err := h.encodedVODSource(info, rec.FilePath)
+		if err == nil && info.G726 {
+			err = h.deriveG726(r, ffmpeg, path, rec, info)
+		} else if err == nil {
 			err = vod.DeriveG711Audio(r.Context(), ffmpeg, path, info)
 		}
 		if err != nil {
@@ -288,4 +290,37 @@ func parseStartEnd(r *http.Request) (time.Time, time.Time, bool) {
 		return time.Time{}, time.Time{}, false
 	}
 	return start, end, true
+}
+
+// Use only indexed segments of the same owner and stream, never filenames
+// discovered from an untrusted archive. Export validates generation and order.
+func (h *Handler) deriveG726(r *http.Request, ffmpeg, path string, rec *model.Recording, info *merge.SegmentInfo) error {
+	count, err := vod.G726HistoryLength(path)
+	if err != nil {
+		return err
+	}
+	paths := make([]string, count)
+	paths[count-1] = path
+	if count > 1 {
+		rows, err := h.db.ListRecordings(r.Context(), model.RecordingFilter{
+			CameraID: rec.CameraID, StreamID: rec.StreamID, Archived: &rec.Archived, EndTime: rec.StartedAt, SortBy: "started_at", SortOrder: "desc", Limit: count,
+		})
+		if err != nil {
+			return err
+		}
+		if len(rows) != count || rows[0].ID != rec.ID {
+			return vod.ErrUnsupportedAudio
+		}
+		for i := 1; i < count; i++ {
+			row := rows[i]
+			if row.CameraID != rec.CameraID || row.StreamID != rec.StreamID || row.Archived != rec.Archived {
+				return vod.ErrUnsupportedAudio
+			}
+			paths[count-1-i], err = storage.ValidatePath(h.store.RootDir(), row.FilePath)
+			if err != nil {
+				return err
+			}
+		}
+	}
+	return vod.DeriveG726Audio(r.Context(), ffmpeg, paths, info)
 }

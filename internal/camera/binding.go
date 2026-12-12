@@ -49,6 +49,7 @@ func (cm *CameraManager) setCameraStream(ctx context.Context, cameraID, streamID
 		if err != nil {
 			return err
 		}
+		logger.InfoContext(ctx, "camera binding committed", "state", "committed", "camera_id", cameraID, "stream_id", streamID)
 	}
 
 	cm.publishBindingHeld(ctx, cameraID, streamID)
@@ -84,6 +85,7 @@ func (cm *CameraManager) updateBindingHeld(ctx context.Context, cameraID, stream
 	cm.mu.Unlock()
 
 	if changed {
+		logger.InfoContext(ctx, "in-memory binding applied", "state", "binding_applied", "camera_id", cameraID, "stream_id", streamID, "recorder_pending", pending)
 		// Plans stay with their streams. Retire the previous binding's write
 		// intent and let the scheduler apply the current plan to the new one.
 		if writer != nil {

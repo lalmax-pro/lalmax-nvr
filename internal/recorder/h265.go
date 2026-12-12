@@ -60,9 +60,10 @@ type H265Config struct {
 
 // H265Recorder records H.265/HEVC video from an RTSP source.
 type H265Recorder struct {
-	cfg     H265Config
-	store   SegmentStore
-	metrics *metrics.Metrics
+	rawAudio *g726Source
+	cfg      H265Config
+	store    SegmentStore
+	metrics  *metrics.Metrics
 
 	mu      sync.Mutex
 	status  model.RecorderStatus
@@ -233,6 +234,9 @@ func (r *H265Recorder) Pause() {
 	r.mu.Lock()
 	if r.muxer != nil {
 		r.closeCurrentSegmentLocked()
+	}
+	if r.rawAudio != nil {
+		r.rawAudio.pause()
 	}
 	r.mu.Unlock()
 	r.setStatus(model.StatusPaused)
@@ -581,6 +585,11 @@ func (r *H265Recorder) connectAndRecordRTSP(ctx context.Context) (error, bool) {
 	var audioDec *rtpmpeg4audio.Decoder
 	var audioForma *format.MPEG4Audio
 	var g711Dec *rtplpcm.Decoder
+	r.mu.Lock()
+	r.rawAudio = nil
+	r.audioCodec = ""
+	r.audioMuxerConfig = nil
+	r.mu.Unlock()
 	var g711Forma *format.G711
 	var audioMedi *description.Media
 	if r.cfg.AudioEnabled {
@@ -635,7 +644,18 @@ func (r *H265Recorder) connectAndRecordRTSP(ctx context.Context) (error, bool) {
 			}
 		}
 		if audioDec == nil && g711Dec == nil {
-			h265Logger.Debug("no supported audio format found in stream", "camera_id", r.cfg.CameraID)
+			src, setupErr := setupG726(client, desc, r.paused.Load)
+			if setupErr != nil {
+				return fmt.Errorf("G.726 SETUP: %w", setupErr), false
+			}
+			r.mu.Lock()
+			r.rawAudio = src
+			r.mu.Unlock()
+			if src != nil {
+				h265Logger.Info("preserving G.726 packet archive", "camera_id", r.cfg.CameraID)
+			} else {
+				h265Logger.Warn("no supported audio format found in stream", "camera_id", r.cfg.CameraID)
+			}
 		}
 	}
 
@@ -658,10 +678,15 @@ func (r *H265Recorder) connectAndRecordRTSP(ctx context.Context) (error, bool) {
 	go r.writeFrames(writerDone)
 
 	aacClock := newAACSampleClock(r.audioMuxerConfig)
-	timedRTSP := r.cfg.rtspSourceClock &&
+	timedRTSP := r.rawAudio != nil || r.cfg.rtspSourceClock &&
 		(r.audioCodec == "" || (audioDec != nil && aacClock.rate == audioForma.ClockRate()))
 	clock := rtspVideoClock{hevc: true, sps: r.sps, pps: r.pps}
 	client.OnPacketRTP(medi, forma, func(pkt *rtp.Packet) {
+		// A fragmented IDR ends on a continuation packet. Prime the shared
+		// clock on the start fragment, where the format recognizes an IDR.
+		if timedRTSP && forma.PTSEqualsDTS(pkt) {
+			client.PacketPTS(medi, pkt)
+		}
 		au, err := rtpDec.Decode(pkt)
 		if err != nil {
 			if err != rtph265.ErrNonStartingPacketAndNoPrevious && err != rtph265.ErrMorePacketsNeeded {
@@ -1084,6 +1109,12 @@ func (r *H265Recorder) closeCurrentSegmentLocked() {
 		return
 	}
 
+	if err := r.rawAudio.commit(r.curTempPath, r.segmentSourceStart, r.segmentUsesSourceTime); err != nil {
+		finalizeErr = err
+		h265Logger.ErrorContext(baseCtx, "incomplete G.726 recording, not publishing", "camera_id", r.cfg.CameraID, "error", err)
+		os.Remove(r.curTempPath)
+		return
+	}
 	rec := segmentMetadata(r.cfg.CameraID, streamIDOrCameraID(r.cfg.StreamID, r.cfg.CameraID), r.curFinalPath, model.FormatH265, r.segStart, r.frameCount)
 	if r.hasPendingReconnect {
 		rec.ReconnectedAt = r.reconnectTime

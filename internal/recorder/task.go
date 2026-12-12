@@ -49,21 +49,23 @@ type StreamOwnerFunc func(streamID string) StreamOwner
 // TaskManager owns in-process record tasks keyed by stream_id.
 // A task exists only while a plan (or event window) wants the stream written to disk.
 type TaskManager struct {
-	engine     media.Engine
-	store      SegmentStore
-	db         RecordingDB
-	metrics    *metrics.Metrics
-	eventBus   *event.EventBus
-	segmentDur time.Duration
-	ownerOf    StreamOwnerFunc
-	sourceTime func(context.Context, string) (bool, error)
-	shouldRec  func(streamID string) bool
-	playURL    func(ctx context.Context, streamID string) string
-	planMode   func(streamID string) (string, bool)
-	adaptEvery func(streamID string) time.Duration
-	skip       func(streamID string) bool
-	onStart    func(streamID string, rec model.Recorder)
-	onStop     func(streamID string, rec model.Recorder)
+	recordingRoute string
+	allowVideoOnly bool
+	engine         media.Engine
+	store          SegmentStore
+	db             RecordingDB
+	metrics        *metrics.Metrics
+	eventBus       *event.EventBus
+	segmentDur     time.Duration
+	ownerOf        StreamOwnerFunc
+	sourceTime     func(context.Context, string) (bool, error)
+	shouldRec      func(streamID string) bool
+	playURL        func(ctx context.Context, streamID string) string
+	planMode       func(streamID string) (string, bool)
+	adaptEvery     func(streamID string) time.Duration
+	skip           func(streamID string) bool
+	onStart        func(streamID string, rec model.Recorder)
+	onStop         func(streamID string, rec model.Recorder)
 
 	mu              sync.Mutex
 	tasks           map[string]model.Recorder
@@ -545,6 +547,8 @@ func (m *TaskManager) retireStaleOwner(ctx context.Context, streamID string) (bo
 	}
 	var ownerID string
 	switch r := rec.(type) {
+	case *pullRecorder:
+		ownerID = r.owner.CameraID
 	case *H264Recorder:
 		ownerID = r.cfg.CameraID
 	case *H265Recorder:
@@ -572,9 +576,19 @@ func (m *TaskManager) streamOwner(streamID string) StreamOwner {
 	return owner
 }
 
+// SetRecordingRoute selects external recording transports before tasks start.
+func (m *TaskManager) SetRecordingRoute(route string, allowVideoOnly bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.recordingRoute = route
+	m.allowVideoOnly = allowVideoOnly
+}
+
 func (m *TaskManager) newRecorder(ctx context.Context, streamID string) (model.Recorder, error) {
 	owner := m.streamOwner(streamID)
 	m.mu.Lock()
+	route := m.recordingRoute
+	allowVideoOnly := m.allowVideoOnly
 	playURL := m.playURL
 	modeFn := m.planMode
 	adaptFn := m.adaptEvery
@@ -630,9 +644,22 @@ func (m *TaskManager) newRecorder(ctx context.Context, streamID string) (model.R
 		}
 	}
 
-	// Keep the existing RTSP relay route; use its RTP clock in external
-	// recording tasks where the lalmax engine cannot provide in-process frames.
+	// External transport selection is explicit. Never fall through to RTSP on a failed probe.
 	_, external := m.engine.(*media.LalmaxHTTP)
+	if external && route != "rtsp" {
+		if gate != nil || preserveSourceTime {
+			return nil, errors.New("adaptive or source-clock recording needs an explicitly validated RTSP route")
+		}
+		routes := []string{"rtmp", "flv", "fmp4"}
+		switch route {
+		case "", "auto":
+		case "rtmp", "flv", "fmp4":
+			routes = []string{route}
+		default:
+			return nil, errors.New("unknown recording route")
+		}
+		return &pullRecorder{manager: m, allowVideoOnly: allowVideoOnly, owner: owner, stream: streamID, codec: encoding, routes: routes}, nil
+	}
 	switch encoding {
 	case string(model.FormatH264):
 		return NewH264Recorder(H264Config{

@@ -153,7 +153,9 @@ type DatabaseTargetConfig struct {
 }
 
 type MediaConfig struct {
-	Mode string `yaml:"mode"`
+	RecordingAudio string `yaml:"recording_audio,omitempty"`
+	RecordingRoute string `yaml:"recording_route,omitempty"`
+	Mode           string `yaml:"mode"`
 	// HTTPPlayAuthEnabled controls NVR account authentication for direct embedded
 	// lalmax HTTP playback routes (WHEP/HLS/fMP4). Default true.
 	// Publishing and control APIs use separate authentication policies.
@@ -166,8 +168,8 @@ type MediaConfig struct {
 	// RTMPListenAddr optionally constrains the embedded RTMP listener host.
 	// Empty preserves the historical all-interface binding.
 	RTMPListenAddr string `yaml:"rtmp_listen_addr,omitempty"`
-	RTSPPort int `yaml:"rtsp_port,omitempty"`
-	HTTPPort int `yaml:"http_port,omitempty"` // HTTP-FLV port
+	RTSPPort       int    `yaml:"rtsp_port,omitempty"`
+	HTTPPort       int    `yaml:"http_port,omitempty"` // HTTP-FLV port
 	// RTSP server authentication
 	RTSPAuthEnable bool `yaml:"rtsp_auth_enable,omitempty"` // RTSP Basic/Digest server auth (default false)
 	// RTSPPublishAuthEnabled controls shared auth.publish_tokens on RTSP publishes.
@@ -959,6 +961,16 @@ func Validate(cfg *Config) error {
 		return fmt.Errorf("storage.segment_duration invalid: %w", err)
 	} else if dur < time.Second || dur > 30*time.Minute {
 		return fmt.Errorf("storage.segment_duration must be between 1s and 30m, got %s", cfg.Storage.SegmentDuration)
+	}
+	switch cfg.Media.RecordingAudio {
+	case "", "required", "allow_video_only":
+	default:
+		return fmt.Errorf("invalid media.recording_audio: %s", cfg.Media.RecordingAudio)
+	}
+	switch cfg.Media.RecordingRoute {
+	case "", "auto", "rtmp", "flv", "fmp4", "rtsp":
+	default:
+		return fmt.Errorf("invalid media.recording_route: %s", cfg.Media.RecordingRoute)
 	}
 	if cfg.Media.Mode != "embedded" && cfg.Media.Mode != "http" {
 		return fmt.Errorf("media.mode invalid: %s (must be embedded/http)", cfg.Media.Mode)

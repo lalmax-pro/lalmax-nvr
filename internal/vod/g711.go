@@ -39,6 +39,10 @@ func DeriveG711Audio(ctx context.Context, ffmpeg, path string, info *merge.Segme
 		"-protocol_whitelist", "file", "-f", "mov", "-ignore_editlist", "1", "-i", path,
 		"-map", "0:a:0", "-vn", "-sn", "-dn", "-c:a", "aac", "-profile:a", "aac_low",
 		"-ac", "1", "-ar", "48000", "-b:a", "48k", "-f", "adts", "pipe:1")
+	return attachAAC(cmd, info)
+}
+
+func attachAAC(cmd *exec.Cmd, info *merge.SegmentInfo) error {
 	data := &limitedAudioBuffer{}
 	cmd.Stdout = data
 	if err := cmd.Run(); err != nil {
