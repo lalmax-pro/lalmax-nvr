@@ -514,6 +514,7 @@ func (cm *CameraManager) createRecorder(cam config.CameraConfig, segDur time.Dur
 			logger.Warn("MJPEG recording uses direct camera pull (lalmax does not relay MJPEG)",
 				"camera_id", cam.ID)
 			mjpegCfg := recorder.MJPEGConfig{
+				StreamID:       cm.ingestStreamID(cam),
 				CameraID:       cam.ID,
 				RTSPURL:        cam.URL,
 				SegmentDur:     segDur,
@@ -532,6 +533,7 @@ func (cm *CameraManager) createRecorder(cam config.CameraConfig, segDur time.Dur
 		logger.Warn("HTTP/JPEG recording uses direct camera pull (lalmax does not relay HTTP/JPEG)",
 			"camera_id", cam.ID)
 		httpJpegCfg := recorder.HTTPJPEGConfig{
+			StreamID:   cm.ingestStreamID(cam),
 			CameraID:   cam.ID,
 			URL:        cam.URL,
 			SegmentDur: segDur,

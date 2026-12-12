@@ -24,6 +24,9 @@ func TestLiveExternalV4(t *testing.T) {
 	if os.Getenv("V4_URLS") == "" {
 		t.Skip("use scripts/unix/soak-recording-v4.py")
 	}
+	drift := recordingBudget(t, "AV_DRIFT", 80).Seconds()
+	edge := recordingBudget(t, "AV_EDGE", 120).Seconds()
+	seam := recordingBudget(t, "INDEX_SEAM", 1)
 	var urls map[string]string
 	require.NoError(t, json.Unmarshal([]byte(os.Getenv("V4_URLS")), &urls))
 	seconds, err := strconv.Atoi(os.Getenv("V4_SECONDS"))
@@ -86,12 +89,13 @@ func TestLiveExternalV4(t *testing.T) {
 				require.InDelta(t, val(v.Duration), rec.Duration, 0.001)
 				require.InDelta(t, rec.Duration, rec.EndedAt.Sub(rec.StartedAt).Seconds(), 0.001)
 				if !lastEnd.IsZero() {
-					require.LessOrEqual(t, rec.StartedAt.Sub(lastEnd).Abs(), time.Millisecond)
+					require.LessOrEqual(t, rec.StartedAt.Sub(lastEnd).Abs(), seam)
 				}
 				lastEnd = rec.EndedAt
 				require.NoError(t, db.DeleteRecording(ctx, rec.ID))
-				require.InDelta(t, val(v.Start), val(a.Start), 0.120)
-				require.InDelta(t, val(v.Start)+val(v.Duration), val(a.Start)+val(a.Duration), 0.120)
+				require.InDelta(t, val(v.Start), val(a.Start), edge)
+				require.InDelta(t, val(v.Start)+val(v.Duration), val(a.Start)+val(a.Duration), edge)
+				require.InDelta(t, video, audio, drift)
 				t.Logf("%s frames=%d video=%.6f audio=%.6f drift_ms=%.3f", proto, count, video, audio, (audio-video)*1000)
 				return os.Remove(path)
 			}
@@ -129,7 +133,7 @@ func TestLiveExternalV4(t *testing.T) {
 			require.NoError(t, s.writeErr)
 			require.NoError(t, verify(path))
 			require.Equal(t, frames, count)
-			require.InDelta(t, video, audio, 0.080)
+			require.InDelta(t, video, audio, drift)
 		})
 	}
 }

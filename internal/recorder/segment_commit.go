@@ -123,7 +123,9 @@ func sourceAtOpen(obs *storage.WriterObservation, db any, cam, stream string) (*
 			return nil, storage.ErrCameraStreamBindingChanged
 		}
 		source.BindingRevision = b.Revision
-	} else if cam != streamIDOrCameraID(stream, cam) {
+	} else if cam != streamIDOrCameraID(stream, cam) || source.Route == "rtsp" || source.Route == "rtsp-mjpeg" || source.Route == "http-jpeg" {
+		// Direct device pulls cannot become anonymous plan streams when a
+		// camera moves away from its default ID. Group subscriptions can.
 		if lookup, ok := db.(interface {
 			GetBindingByCameraID(context.Context, string) (*storage.StreamBinding, error)
 		}); ok {
@@ -131,9 +133,13 @@ func sourceAtOpen(obs *storage.WriterObservation, db any, cam, stream string) (*
 			if e != nil {
 				return nil, e
 			}
-			if current == nil || current.StreamID != stream {
+			if current == nil && cam == streamIDOrCameraID(stream, cam) {
+				return source, nil
+			}
+			if current == nil || current.StreamID != streamIDOrCameraID(stream, cam) {
 				return nil, storage.ErrCameraStreamBindingChanged
 			}
+			source.BindingRevision = current.Revision
 		}
 	}
 	return source, nil

@@ -26,6 +26,7 @@ var mjpegLogger = slog.Default().With("component", "mjpeg-recorder")
 
 // MJPEGConfig holds configuration for the MJPEG recorder.
 type MJPEGConfig struct {
+	StreamID       string
 	CameraID       string
 	RTSPURL        string
 	SegmentDur     time.Duration
@@ -47,13 +48,10 @@ type MJPEGRecorder struct {
 	cancel context.CancelFunc
 	done   chan struct{}
 
-	curTempPath  string
-	curFinalPath string
-	segStart     time.Time
-	frameCount   int
-	frameSeq     int64 // monotonic counter for frame sampling
+	jpegSegments
+	frameSeq int64 // monotonic counter for frame sampling
 
-	frameCh chan []byte
+	frameCh chan jpegFrame
 	dropped atomic.Int64
 	Hub     *model.StreamHub // Frame fan-out (nil for MJPEG — no HLS support, reserved for future consumers)
 
@@ -213,7 +211,7 @@ func (r *MJPEGRecorder) run(ctx context.Context) {
 func (r *MJPEGRecorder) connectAndRecord(ctx context.Context) (error, bool) {
 	attrs := []attribute.KeyValue{
 		attribute.String("nvr.camera.id", r.cfg.CameraID),
-		attribute.String("nvr.stream.id", r.cfg.CameraID),
+		attribute.String("nvr.stream.id", streamIDOrCameraID(r.cfg.StreamID, r.cfg.CameraID)),
 		attribute.String("nvr.media.protocol", "rtsp"),
 		attribute.String("nvr.media.encoding", "mjpeg"),
 		attribute.Int("nvr.connection.retry_count", r.retryCount),
@@ -265,7 +263,9 @@ func (r *MJPEGRecorder) connectAndRecord(ctx context.Context) (error, bool) {
 		return fmt.Errorf("SETUP: %w", err), false
 	}
 
-	r.frameCh = make(chan []byte, DefaultRingBufCap)
+	r.begin(r.store, r.cfg.CameraID, r.cfg.StreamID, "rtsp-mjpeg")
+	defer r.finish(r.closeCurrentSegment)
+	r.frameCh = make(chan jpegFrame, DefaultRingBufCap)
 	r.dropped.Store(0)
 	r.frameSeq = 0
 	writerDone := make(chan struct{})
@@ -277,11 +277,12 @@ func (r *MJPEGRecorder) connectAndRecord(ctx context.Context) (error, bool) {
 			mjpegLogger.Error("RTP decode error", "camera_id", r.cfg.CameraID, "error", err)
 			return
 		}
+		captured := time.Now()
 		if r.Hub != nil {
 			r.Hub.Broadcast(int64(pkt.Timestamp), [][]byte{jpeg}, true)
 		}
 		select {
-		case r.frameCh <- jpeg:
+		case r.frameCh <- jpegFrame{data: jpeg, captured: captured, losses: r.dropped.Load()}:
 		default:
 			d := r.dropped.Add(1)
 			if r.metrics != nil {
@@ -309,6 +310,7 @@ func (r *MJPEGRecorder) connectAndRecord(ctx context.Context) (error, bool) {
 		return err
 	}, attrs...)
 	if err != nil {
+		client.Close()
 		close(r.frameCh)
 		<-writerDone
 		return fmt.Errorf("PLAY: %w", err), false
@@ -321,13 +323,11 @@ func (r *MJPEGRecorder) connectAndRecord(ctx context.Context) (error, bool) {
 	case err := <-errCh:
 		close(r.frameCh)
 		<-writerDone
-		r.closeCurrentSegment()
 		return err, true
 	case <-ctx.Done():
 		client.Close()
 		close(r.frameCh)
 		<-writerDone
-		r.closeCurrentSegment()
 		return ctx.Err(), true
 	}
 }
@@ -344,8 +344,8 @@ func (r *MJPEGRecorder) writeFrames(done chan struct{}) {
 
 	defer close(done)
 
-	for data := range r.frameCh {
-		if len(data) == 0 {
+	for f := range r.frameCh {
+		if len(f.data) == 0 {
 			continue
 		}
 
@@ -355,26 +355,10 @@ func (r *MJPEGRecorder) writeFrames(done chan struct{}) {
 			continue
 		}
 
-		if r.curTempPath == "" {
-			tempPath, finalPath, err := r.store.CreateSegment(r.cfg.CameraID, string(model.FormatMJPEG))
-			if err != nil {
-				mjpegLogger.Error("failed to create segment", "camera_id", r.cfg.CameraID, "error", err)
-				continue
-			}
-			r.curTempPath = tempPath
-			r.curFinalPath = finalPath
-			r.segStart = time.Now()
-			r.frameCount = 0
-		}
-
-		if _, err := r.store.WriteFrame(r.curTempPath, data); err != nil {
-			mjpegLogger.Error("failed to write frame", "camera_id", r.cfg.CameraID, "error", err)
-			continue
-		}
-		r.frameCount++
-
-		if time.Since(r.segStart) >= r.cfg.SegmentDur {
-			r.closeCurrentSegment()
+		if n, err := r.write(f, r.store, r.cfg.DB, r.cfg.CameraID, r.cfg.StreamID, r.cfg.SegmentDur, r.closeCurrentSegment); err != nil {
+			mjpegLogger.Error("failed to record frame", "camera_id", r.cfg.CameraID, "error", err)
+		} else {
+			r.recordBytes(int64(n))
 		}
 	}
 }
@@ -395,16 +379,20 @@ func (r *MJPEGRecorder) closeCurrentSegment() {
 		}
 		return
 	}
-	rec := segmentMetadata(r.cfg.CameraID, "", r.curFinalPath, model.FormatMJPEG, r.segStart, r.frameCount)
+	rec := r.metadata(r.cfg.CameraID, r.cfg.StreamID)
 	if r.hasPendingReconnect {
 		rec.ReconnectedAt = r.reconnectTime
 		rec.GapReason = r.gapReason
 	}
 	if err := commitSegment(context.Background(), r.store, r.cfg.DB, r.cfg.EventBus, r.curTempPath, rec); err != nil {
+		markCommitError(r.obs, rec.FilePath)
 		mjpegLogger.ErrorContext(context.Background(), "failed to commit recording segment", "camera_id", r.cfg.CameraID, "error", err)
 		return
 	}
 
+	if r.cfg.DB != nil {
+		r.obs.Mark("indexed", rec.ID)
+	}
 	// Publish RecorderReconnected event if this was the first segment after recovery.
 	if r.hasPendingReconnect && r.cfg.EventBus != nil && r.cfg.DB != nil {
 		downtime := r.reconnectTime.Sub(r.disconnectedAt)
@@ -417,6 +405,8 @@ func (r *MJPEGRecorder) closeCurrentSegment() {
 			GapReason:      r.gapReason,
 			RecordingID:    rec.ID,
 		})
+	}
+	if r.hasPendingReconnect && r.cfg.DB != nil {
 		// Clear pending state — only the first segment carries reconnection metadata.
 		r.hasPendingReconnect = false
 		r.disconnectedAt = time.Time{}

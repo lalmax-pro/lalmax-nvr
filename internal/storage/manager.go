@@ -202,15 +202,29 @@ func (m *Manager) WriteFrame(tempPath string, data []byte) (int, error) {
 	}
 
 	if info.IsDir() {
-		// MJPEG: write individual JPEG file with timestamp name
-		ts := time.Now().Format("20060102_150405.000")
-		jpgPath := filepath.Join(tempPath, ts+".jpg")
-		return 0, func() error {
-			if err := os.WriteFile(jpgPath, data, 0644); err != nil {
-				return fmt.Errorf("storage: failed to write JPEG frame: %w", err)
+		// Queued frames can drain in the same millisecond. Never overwrite a
+		// previous sample, even on a filesystem with coarse clock resolution.
+		ts := time.Now()
+		for {
+			path := filepath.Join(tempPath, ts.Format("20060102_150405.000000000")+".jpg")
+			f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0644)
+			if os.IsExist(err) {
+				ts = ts.Add(time.Nanosecond)
+				continue
 			}
-			return nil
-		}()
+			if err != nil {
+				return 0, fmt.Errorf("storage: failed to write JPEG frame: %w", err)
+			}
+			_, err = f.Write(data)
+			if e := f.Close(); err == nil {
+				err = e
+			}
+			if err != nil {
+				_ = os.Remove(path)
+				return 0, fmt.Errorf("storage: failed to write JPEG frame: %w", err)
+			}
+			return 0, nil
+		}
 	}
 
 	// H.264: append to temp file

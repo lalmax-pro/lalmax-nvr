@@ -326,6 +326,9 @@ func TestPullReconnectAfterTruncation(t *testing.T) {
 	}
 	data, err := exec.Command(ff, "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=192x128:rate=25", "-f", "lavfi", "-i", "sine=sample_rate=48000", "-t", "2", "-c:v", "libx264", "-g", "25", "-threads", "1", "-bf", "2", "-c:a", "aac", "-f", "flv", "-").Output()
 	require.NoError(t, err)
+	gapBudget := recordingBudget(t, "RECONNECT_GAP", 6000)
+	resumeBudget := recordingBudget(t, "RESUME_WRITE", 2000)
+	lost := make(chan time.Time, 1)
 	ready := make(chan time.Time, 1)
 	first := make(chan struct{}, 1)
 	first <- struct{}{}
@@ -333,6 +336,7 @@ func TestPullReconnectAfterTruncation(t *testing.T) {
 		select {
 		case <-first:
 			_, _ = w.Write(data[:len(data)*3/4])
+			lost <- time.Now()
 			return
 		default:
 		}
@@ -353,14 +357,18 @@ func TestPullReconnectAfterTruncation(t *testing.T) {
 	defer rec.Stop()
 	select {
 	case start := <-ready:
+		disconnected := <-lost
 		require.Eventually(t, func() bool {
 			n, closed := st.stats()
 			return n == 2 && closed == 1 && rec.Status() == model.StatusRecording
-		}, 2*time.Second, time.Millisecond*5)
+		}, resumeBudget, time.Millisecond*5)
 		elapsed := time.Since(start)
-		require.LessOrEqual(t, elapsed, 2*time.Second)
+		require.LessOrEqual(t, elapsed, resumeBudget)
+		gap := time.Since(disconnected)
+		require.LessOrEqual(t, gap, gapBudget)
+		t.Log("truncation to resumed recording", gap)
 		t.Log("recovery", elapsed)
-	case <-time.After(6 * time.Second):
+	case <-time.After(gapBudget + time.Second):
 		t.Fatal("no reconnect")
 	}
 	require.NoError(t, rec.Stop())
