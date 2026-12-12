@@ -111,8 +111,8 @@ func (r *pullRecorder) attempt(ctx context.Context, proto string, log *slog.Logg
 	s := &recSession{obs: obs, cameraID: r.owner.CameraID, streamID: r.stream, segDur: m.segmentDur, store: m.store, db: m.db, bus: m.eventBus, traceCtx: ctx, audio: r.owner.AudioEnabled, requireAudio: r.owner.AudioEnabled && !r.allowVideoOnly, routeLog: log}
 
 	gate := pullGate{expectedAudio: r.expectedAudio, s: s, codec: r.codec, started: time.Now()}
-	err = consumeInput(ctx, proto, u.URL, func(msg base.RtmpMsg) error {
-		if err := gate.accept(msg); err != nil {
+	err = consumeInput(ctx, proto, u.URL, func(msg base.RtmpMsg, received time.Time) error {
+		if err := gate.acceptAt(msg, received); err != nil {
 			return err
 		}
 		if !gate.wrote && s.frames > 0 {
@@ -135,13 +135,17 @@ type pullGate struct {
 	codec, audio                  string
 	started, lastAudio, lastVideo time.Time
 	wrote                         bool
-	pending                       []base.RtmpMsg
+	pending                       []pullSample
 	size                          int
 }
 
 func (g *pullGate) accept(m base.RtmpMsg) error {
+	return g.acceptAt(m, time.Now())
+}
+
+func (g *pullGate) acceptAt(m base.RtmpMsg, now time.Time) error {
 	s := g.s
-	now := time.Now()
+	s.received = now
 	if !g.wrote && now.Sub(g.started) > 12*time.Second {
 		return errors.New("recording probe timeout: tracks or IDR missing")
 	}
@@ -237,22 +241,24 @@ func (g *pullGate) accept(m base.RtmpMsg) error {
 			if g.size > maxInput || len(g.pending) >= 300 {
 				return errors.New("required audio remains unknown")
 			}
-			g.pending = append(g.pending, m)
+			g.pending = append(g.pending, pullSample{m, now})
 			return nil
 		}
 	default:
 		return nil
 	}
 	for _, p := range g.pending {
-		if s.hasDts && extendClock(p.Dts(), s.lastDts) <= s.lastDts {
+		if s.hasDts && extendClock(p.msg.Dts(), s.lastDts) <= s.lastDts {
 			return errors.New("non-increasing buffered video DTS")
 		}
-		s.apply(p)
+		s.received = p.received
+		s.apply(p.msg)
 		if s.writeErr != nil {
 			return s.writeErr
 		}
 	}
 	g.pending = nil
+	s.received = now
 	s.apply(m)
 	return s.writeErr
 }

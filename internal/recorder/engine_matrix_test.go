@@ -147,13 +147,13 @@ func TestEngineMatrix(t *testing.T) {
 							require.NoError(t, err)
 							s := &recSession{cameraID: name, store: store, segDur: time.Hour, audio: true, requireAudio: true}
 							gate := pullGate{s: s, codec: codec, expectedAudio: audio, started: time.Now()}
-							err = consumeInput(ctx, proto, endpoint(proto), func(m base.RtmpMsg) error {
+							err = consumeInput(ctx, proto, endpoint(proto), func(m base.RtmpMsg, received time.Time) error {
 								if s.frames >= 25 && m.Header.MsgTypeId == 9 {
 									if _, ok := decodeUnit(codec, m); ok {
 										return soakComplete
 									}
 								}
-								return gate.accept(m)
+								return gate.acceptAt(m, received)
 							})
 							count := s.frames
 							path := s.finalPath

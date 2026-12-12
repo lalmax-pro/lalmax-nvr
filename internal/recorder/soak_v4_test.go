@@ -99,9 +99,9 @@ func TestLiveExternalV4(t *testing.T) {
 				t.Logf("%s frames=%d video=%.6f audio=%.6f drift_ms=%.3f", proto, count, video, audio, (audio-video)*1000)
 				return os.Remove(path)
 			}
-			err = consumeInput(ctx, proto, url, func(m base.RtmpMsg) error {
+			err = consumeInput(ctx, proto, url, func(m base.RtmpMsg, received time.Time) error {
 				prev := s.finalPath
-				if err := g.accept(m); err != nil {
+				if err := g.acceptAt(m, received); err != nil {
 					return err
 				}
 				if prev != "" && prev != s.finalPath {

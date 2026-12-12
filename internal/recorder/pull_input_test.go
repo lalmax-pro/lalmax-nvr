@@ -116,7 +116,7 @@ func TestExternalRecordingMatrix(t *testing.T) {
 					}()
 					url = "rtmp://" + ln.Addr().String() + "/live/cam"
 				}
-				err = consumeInput(ctx, tc.protocol, url, gate.accept)
+				err = consumeInput(ctx, tc.protocol, url, gate.acceptAt)
 				require.ErrorIs(t, err, io.EOF)
 				require.Equal(t, 25, s.frames)
 				require.Positive(t, s.audioSamples)
@@ -379,4 +379,36 @@ func TestPullReconnectAfterTruncation(t *testing.T) {
 		out, err := exec.Command(ff, "-v", "error", "-xerror", "-i", path, "-map", "0:v", "-map", "0:a", "-f", "null", "-").CombinedOutput()
 		require.NoError(t, err, string(out))
 	}
+}
+
+func TestIssue259PullConsumerPause(t *testing.T) {
+	header := []byte{'F', 'L', 'V', 1, 4, 0, 0, 0, 9, 0, 0, 0, 0}
+	tag := []byte{8, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0x70, 0, 0, 0, 0, 13}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write(header)
+		w.Write(tag)
+		w.Write(tag)
+	}))
+	defer srv.Close()
+	g := pullGate{started: time.Now(), s: &recSession{audio: true, requireAudio: true}}
+	count := 0
+	err := consumeInput(context.Background(), "flv", srv.URL, func(m base.RtmpMsg, received time.Time) error {
+		if err := g.acceptAt(m, received); err != nil {
+			return err
+		}
+		count++
+		if count == 1 {
+			time.Sleep(3100 * time.Millisecond)
+		}
+		return nil
+	})
+	require.ErrorIs(t, err, io.EOF)
+	require.Equal(t, 2, count)
+}
+
+func TestIssue259PullSourceStall(t *testing.T) {
+	now := time.Now()
+	g := pullGate{started: now, s: &recSession{audio: true, requireAudio: true}}
+	require.NoError(t, g.acceptAt(packet(8, 0, []byte{0x70, 0}), now))
+	require.ErrorContains(t, g.acceptAt(packet(9, 3040, nil), now.Add(3040*time.Millisecond)), "required audio stalled")
 }

@@ -114,13 +114,20 @@ func readFLV(r io.Reader, emit emitPacket) error {
 	}
 }
 
+// Timestamp before queueing. Slow segment commits and verification must
+// not be mistaken for a source outage or shift the first sample's index.
+type pullSample struct {
+	msg      base.RtmpMsg
+	received time.Time
+}
+
 // Bound both the number and total size of queued packets. Losing even one
 // reference frame invalidates this generation; never skip ahead silently.
-func consumeInput(ctx context.Context, protocol, endpoint string, accept emitPacket) error {
+func consumeInput(ctx context.Context, protocol, endpoint string, accept func(base.RtmpMsg, time.Time) error) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	var buffered atomic.Int64
-	queue := make(chan base.RtmpMsg, 512)
+	queue := make(chan pullSample, 512)
 	result := make(chan error, 1)
 	go func() {
 		defer close(queue)
@@ -129,7 +136,7 @@ func consumeInput(ctx context.Context, protocol, endpoint string, accept emitPac
 				return errInput
 			}
 			select {
-			case queue <- msg:
+			case queue <- pullSample{msg, time.Now()}:
 				return nil
 			case <-ctx.Done():
 				return ctx.Err()
@@ -146,12 +153,13 @@ func consumeInput(ctx context.Context, protocol, endpoint string, accept emitPac
 			return ctx.Err()
 		case <-timer.C:
 			return errors.New("recording input stalled")
-		case msg, ok := <-queue:
+		case sample, ok := <-queue:
 			if !ok {
 				return <-result
 			}
+			msg := sample.msg
 			buffered.Add(-int64(len(msg.Payload)))
-			if err := accept(msg); err != nil {
+			if err := accept(msg, sample.received); err != nil {
 				return err
 			}
 			if msg.Header.MsgTypeId == 9 {
