@@ -55,33 +55,6 @@ func admitRTSPAudio(desc *description.Session, required bool, expected, codec st
 	return nil
 }
 
-func candidateRoutes(route, audio string) ([]string, error) {
-	routes := []string{"rtmp", "flv", "fmp4"}
-	if route != "" && route != "auto" {
-		routes = []string{route}
-	}
-	var eligible []string
-	for _, p := range routes {
-		switch p {
-		case "flv", "rtmp":
-			if strings.Contains(strings.ToUpper(audio), "G726") {
-				continue
-			}
-		case "fmp4":
-			if audio != "" && audio != "aac" {
-				continue
-			}
-		default:
-			return nil, errors.New("unknown recording route")
-		}
-		eligible = append(eligible, p)
-	}
-	if len(eligible) == 0 {
-		return nil, errors.New("no candidate preserves the source audio")
-	}
-	return eligible, nil
-}
-
 // The subscriber loop owns this gate. While the track is unknown, remember
 // only the bounded pre-roll; the first real packet releases the cached IDR.
 // Private G.726 has its own packet buffer and is checked at finalization.

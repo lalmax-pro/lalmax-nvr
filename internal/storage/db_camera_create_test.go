@@ -51,3 +51,35 @@ func TestCreateCameraWithBindingRollsBackOnBindingWriteFailure(t *testing.T) {
 	require.NoError(t, db.CheckCameraStreamBinding(ctx, cam.ID, "alias"))
 	require.ErrorIs(t, db.CheckCameraStreamBinding(ctx, cam.ID, "new-alias"), ErrCameraStreamBindingChanged)
 }
+
+func TestLegacyBatchAtomicReplay(t *testing.T) {
+	db := newTestDB(t)
+	ctx := context.Background()
+	a := config.CameraConfig{ID: "a", Name: "first", Protocol: "rtsp", StreamID: " x ", AudioEnabled: true}
+	b := config.CameraConfig{ID: "b", Protocol: "rtsp", StreamID: "x"}
+	require.ErrorIs(t, db.ImportLegacyCameras(ctx, []config.CameraConfig{a, b}), ErrStreamAlreadyBound)
+	rows, err := db.ListCameras(ctx)
+	require.NoError(t, err)
+	require.Empty(t, rows)
+	bindings, err := db.ListStreamBindings(ctx)
+	require.NoError(t, err)
+	require.Empty(t, bindings)
+	require.Error(t, db.ImportLegacyCameras(ctx, []config.CameraConfig{a, a}))
+	require.NoError(t, db.UpsertCamera(ctx, "a", "existing", "rtsp", "", "", "", "", true, "", "", ""))
+	require.NoError(t, db.ImportLegacyCameras(ctx, []config.CameraConfig{a}))
+	require.NoError(t, db.CheckCameraStreamBinding(ctx, "a", "x"))
+	require.NoError(t, db.UnbindStreamFromCamera(ctx, "x"))
+	require.NoError(t, db.ImportLegacyCameras(ctx, []config.CameraConfig{a}))
+	require.NoError(t, db.CheckCameraStreamBinding(ctx, "a", "x"))
+	rows, err = db.ListCameras(ctx)
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	require.Equal(t, "existing", rows[0].Name)
+	require.NoError(t, db.SetCameraStream(ctx, "a", "new"))
+	require.ErrorIs(t, db.ImportLegacyCameras(ctx, []config.CameraConfig{a}), ErrCameraStreamBindingChanged)
+	require.NoError(t, db.CheckCameraStreamBinding(ctx, "a", "new"))
+	_, err = db.execContext(ctx, "UPDATE cameras SET archived=1 WHERE id='a'")
+	require.NoError(t, err)
+	a.StreamID = "new"
+	require.ErrorIs(t, db.ImportLegacyCameras(ctx, []config.CameraConfig{a}), ErrCameraStreamBindingChanged)
+}

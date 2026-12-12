@@ -34,19 +34,13 @@ func (s *syncFailureRepository) step(name string) error {
 	}
 	return nil
 }
-func (s *syncFailureRepository) UpsertCamera(_ context.Context, _, _, _, _, _, _, _ string, _ bool, _, _, _ string, extras ...string) error {
-	if len(extras) != 1 || extras[0] != "udp" {
+func (s *syncFailureRepository) ImportLegacyCameras(_ context.Context, cams []config.CameraConfig) error {
+	if len(cams) != 1 || cams[0].RTSPTransport != "udp" {
 		panic("transport was not normalized")
 	}
-	return s.step("upsert")
-}
-func (s *syncFailureRepository) SaveCameraExtras(_ context.Context, cam config.CameraConfig) error {
-	s.saved = cam
-	return s.step("extras")
-}
-func (s *syncFailureRepository) BindStreamToCamera(_ context.Context, streamID, _ string) error {
-	s.streamID = streamID
-	return s.step("bind")
+	s.saved = cams[0]
+	s.streamID = cams[0].StreamID
+	return s.step("import")
 }
 func (s *syncFailureRepository) ListCameraConfigs(context.Context) ([]config.CameraConfig, error) {
 	return s.loaded, s.step("list")
@@ -56,14 +50,14 @@ func TestIssue74SyncFailuresAndStreamIdentity(t *testing.T) {
 	ctx := context.Background()
 	require.NoError(t, SyncCamerasFromStorage(ctx, nil, nil, ""))
 	require.NoError(t, SyncCamerasFromStorage(ctx, &config.Config{}, nil, ""))
-	for i, stage := range []string{"upsert", "extras", "bind", "list"} {
+	for i, stage := range []string{"import", "list"} {
 		t.Run(stage, func(t *testing.T) {
 			sentinel := errors.New("injected " + stage)
 			repo := &syncFailureRepository{fail: stage, err: sentinel}
 			original := config.CameraConfig{ID: "cam", RTSPTransport: " UDP "}
 			cfg := &config.Config{Cameras: []config.CameraConfig{original}}
 			require.ErrorIs(t, SyncCamerasFromStorage(ctx, cfg, repo, ""), sentinel)
-			require.Equal(t, []string{"upsert", "extras", "bind", "list"}[:i+1], repo.calls)
+			require.Equal(t, []string{"import", "list"}[:i+1], repo.calls)
 			require.Equal(t, []config.CameraConfig{original}, cfg.Cameras, "a failed migration must not replace config cameras")
 		})
 	}

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"testing"
@@ -19,6 +20,7 @@ import (
 	"github.com/lalmax-pro/lalmax-nvr/internal/g726"
 	"github.com/lalmax-pro/lalmax-nvr/internal/media"
 	"github.com/lalmax-pro/lalmax-nvr/internal/merge"
+	"github.com/lalmax-pro/lalmax-nvr/internal/model"
 	"github.com/pion/rtp"
 	"github.com/stretchr/testify/require"
 )
@@ -27,12 +29,26 @@ func TestG726RTSPArchive(t *testing.T) {
 	for _, external := range []bool{false, true} {
 		for _, high := range []bool{false, true} {
 			for _, rate := range []int{16, 24, 32, 40} {
-				t.Run(fmt.Sprintf("external=%v/high=%v/rate=%d", external, high, rate), func(t *testing.T) { testG726RTSPArchive(t, external, high, rate) })
+				t.Run(fmt.Sprintf("external=%v/high=%v/rate=%d", external, high, rate), func(t *testing.T) { testG726RTSPArchive(t, external, high, rate, "", "h264") })
 			}
 		}
 	}
 }
-func testG726RTSPArchive(t *testing.T, external, high bool, rate int) {
+func TestLalmaxG726Relay(t *testing.T) {
+	addr := os.Getenv("V4_RTSP_ADDR")
+	if addr == "" {
+		t.Skip("run soak-recording-v4.py --relay")
+	}
+	for _, high := range []bool{false, true} {
+		for _, rate := range []int{16, 24, 32, 40} {
+			for _, encoding := range []string{"h264", "h265"} {
+				name := fmt.Sprintf("%s_g726_%v_%d", encoding, high, rate)
+				t.Run(name, func(t *testing.T) { testG726RTSPArchive(t, true, high, rate, "rtsp://"+addr+"/live/"+name, encoding) })
+			}
+		}
+	}
+}
+func testG726RTSPArchive(t *testing.T, external, high bool, rate int, relay, encoding string) {
 	t.Helper()
 	ff, err := exec.LookPath("ffmpeg")
 	if err != nil {
@@ -44,7 +60,11 @@ func testG726RTSPArchive(t *testing.T, external, high bool, rate int) {
 		require.NoError(t, err)
 		return data
 	}
-	annex := run("-f", "lavfi", "-i", "testsrc2=size=192x128:rate=25", "-frames:v", "1", "-c:v", "libx264", "-f", "h264", "-")
+	params := []string{"-c:v", "libx264", "-f", "h264", "-"}
+	if encoding == "h265" {
+		params = []string{"-c:v", "libx265", "-x265-params", "pools=1:frame-threads=1", "-f", "hevc", "-"}
+	}
+	annex := run(append([]string{"-f", "lavfi", "-i", "testsrc2=size=192x128:rate=25", "-frames:v", "1"}, params...)...)
 	var au h264.AnnexB
 	require.NoError(t, au.Unmarshal(annex))
 	codec := "g726le"
@@ -55,8 +75,18 @@ func testG726RTSPArchive(t *testing.T, external, high bool, rate int) {
 	}
 	size := rate * 5
 	audio := run("-f", "lavfi", "-i", "sine=frequency=500:sample_rate=8000", "-t", "1", "-c:a", codec, "-b:a", fmt.Sprint(rate*1000), "-f", codec, "-")
-	video := &format.H264{PayloadTyp: 96, PacketizationMode: 1, SPS: au[0], PPS: au[1]}
-	enc, err := video.CreateEncoder()
+	avc := &format.H264{PayloadTyp: 96, PacketizationMode: 1, SPS: au[0], PPS: au[1]}
+	var video format.Format = avc
+	var enc interface {
+		Encode([][]byte) ([]*rtp.Packet, error)
+	}
+	if encoding == "h265" {
+		hevc := &format.H265{PayloadTyp: 96, VPS: au[0], SPS: au[1], PPS: au[2]}
+		video = hevc
+		enc, err = hevc.CreateEncoder()
+	} else {
+		enc, err = avc.CreateEncoder()
+	}
 	require.NoError(t, err)
 	desc := &description.Session{Medias: []*description.Media{
 		{Type: description.MediaTypeVideo, Formats: []format.Format{video}},
@@ -64,13 +94,25 @@ func testG726RTSPArchive(t *testing.T, external, high bool, rate int) {
 	}}
 	s := &testRTSPServer{playCh: make(chan struct{})}
 	addr := fmt.Sprintf("127.0.0.1:%d", findPort(t))
-	s.server = &gortsplib.Server{Handler: s, RTSPAddress: addr}
-	require.NoError(t, s.server.Start())
-	s.stream = &gortsplib.ServerStream{Server: s.server, Desc: desc}
-	require.NoError(t, s.stream.Initialize())
-	defer s.close()
+	url := "rtsp://" + addr + "/test"
+	var write func(*description.Media, *rtp.Packet) error
+	if relay != "" {
+		url = relay
+		tcp := gortsplib.ProtocolTCP
+		pub := &gortsplib.Client{Protocol: &tcp}
+		require.NoError(t, pub.StartRecording(url, desc))
+		defer pub.Close()
+		write = pub.WritePacketRTP
+	} else {
+		s.server = &gortsplib.Server{Handler: s, RTSPAddress: addr}
+		require.NoError(t, s.server.Start())
+		s.stream = &gortsplib.ServerStream{Server: s.server, Desc: desc}
+		require.NoError(t, s.stream.Initialize())
+		defer s.close()
+		write = s.stream.WritePacketRTP
+	}
 	store := newHXStore(t)
-	rec := NewH264Recorder(H264Config{CameraID: "cam", AudioEnabled: true, RTSPURL: "rtsp://" + addr + "/test", RTSPTransport: "tcp", SegmentDur: time.Hour}, store)
+	var rec model.Recorder = NewH264Recorder(H264Config{CameraID: "cam", AudioEnabled: true, RTSPURL: url, RTSPTransport: "tcp", SegmentDur: time.Hour}, store)
 	if external {
 		srv := httptest.NewServer(http.NotFoundHandler())
 		defer srv.Close()
@@ -78,33 +120,55 @@ func testG726RTSPArchive(t *testing.T, external, high bool, rate int) {
 		require.NoError(t, err)
 		tasks := NewTaskManager(engine, store, nil, nil, nil, time.Hour)
 		tasks.SetOwnerFunc(func(string) StreamOwner {
-			return StreamOwner{CameraID: "cam", Encoding: "h264", AudioEnabled: true, RTSPURL: "rtsp://" + addr + "/test"}
+			return StreamOwner{CameraID: "cam", Encoding: encoding, AudioEnabled: true, RTSPURL: url}
 		})
-		tasks.SetRecordingProfiles(map[string]config.RecordingProfile{"stream": {Video: "h264", Audio: profile, Route: "rtsp"}})
+		tasks.SetRecordingProfiles(map[string]config.RecordingProfile{"stream": {Video: encoding, Audio: profile, Route: "rtsp"}})
 		writer, err := tasks.newRecorder(context.Background(), "stream")
 		require.NoError(t, err)
-		rec = writer.(*H264Recorder)
-		require.True(t, rec.cfg.RequireAudio)
-		require.Equal(t, profile, rec.cfg.ExpectedAudio)
+		rec = writer
+		switch r := rec.(type) {
+		case *H264Recorder:
+			require.True(t, r.cfg.RequireAudio)
+			require.Equal(t, profile, r.cfg.ExpectedAudio)
+		case *H265Recorder:
+			require.True(t, r.cfg.RequireAudio)
+			require.Equal(t, profile, r.cfg.ExpectedAudio)
+		}
+	}
+	raw := func() *g726Source {
+		switch r := rec.(type) {
+		case *H264Recorder:
+			r.mu.Lock()
+			defer r.mu.Unlock()
+			return r.rawAudio
+		case *H265Recorder:
+			r.mu.Lock()
+			defer r.mu.Unlock()
+			return r.rawAudio
+		}
+		panic("expected RTSP recorder")
 	}
 	require.NoError(t, rec.Start(context.Background()))
 	defer rec.Stop()
-	s.waitPlay(t, 4*time.Second)
+	if relay == "" {
+		s.waitPlay(t, 4*time.Second)
+	} else {
+		require.Eventually(t, func() bool { return raw() != nil }, 4*time.Second, 10*time.Millisecond)
+		time.Sleep(150 * time.Millisecond)
+	}
 	for i := 0; i < 25; i++ {
 		packets, err := enc.Encode(au)
 		require.NoError(t, err)
 		for _, p := range packets {
 			p.Timestamp = uint32(i * 3600)
-			require.NoError(t, s.stream.WritePacketRTP(desc.Medias[0], p))
+			require.NoError(t, write(desc.Medias[0], p))
 		}
 		p := &rtp.Packet{Header: rtp.Header{Version: 2, PayloadType: 97, SSRC: 42, SequenceNumber: uint16(i), Timestamp: uint32(i * 320)}, Payload: audio[i*size : (i+1)*size]}
-		require.NoError(t, s.stream.WritePacketRTP(desc.Medias[1], p))
+		require.NoError(t, write(desc.Medias[1], p))
 		time.Sleep(10 * time.Millisecond)
 	}
 	require.Eventually(t, func() bool {
-		rec.mu.Lock()
-		src := rec.rawAudio
-		rec.mu.Unlock()
+		src := raw()
 		if src == nil {
 			return false
 		}

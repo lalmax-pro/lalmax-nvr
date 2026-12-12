@@ -156,7 +156,7 @@ type DLNARepository interface {
 // the writable WebDAV endpoints.
 type WebDAVRepository interface {
 	ListCameras(ctx context.Context) ([]CameraRow, error)
-	UpsertCamera(ctx context.Context, id, name, protocol, encoding, url, username, password string, enabled bool, onvifEndpoint, profileToken, streamEncoding string, extras ...string) error
+	CreateCameraWithBinding(context.Context, config.CameraConfig, CameraCreateMetadata) error
 	RecordingRepository
 }
 
@@ -309,10 +309,8 @@ type CameraManagerRepository interface {
 // CameraSyncRepository is the smaller contract needed when importing legacy
 // camera configuration into persistent storage.
 type CameraSyncRepository interface {
-	UpsertCamera(ctx context.Context, id, name, protocol, encoding, url, username, password string, enabled bool, onvifEndpoint, profileToken, streamEncoding string, extras ...string) error
-	SaveCameraExtras(ctx context.Context, camera config.CameraConfig) error
+	ImportLegacyCameras(context.Context, []config.CameraConfig) error
 	ListCameraConfigs(ctx context.Context) ([]config.CameraConfig, error)
-	BindStreamToCamera(ctx context.Context, streamID, cameraID string) error
 }
 
 var (

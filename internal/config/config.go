@@ -159,29 +159,55 @@ type RecordingProfile struct {
 	Audio string `yaml:"audio"`
 }
 
-func (p RecordingProfile) Valid() bool {
-	if p.Video != "h264" && p.Video != "h265" {
-		return false
+// RecordingEngine is an operator-confirmed capability class, not a server
+// version guessed from an HTTP banner. Empty preserves dynamic probing.
+type RecordingEngine string
+
+const (
+	RecordingLegacy RecordingEngine = "legacy"
+	RecordingV4     RecordingEngine = "v4"
+)
+
+// Routes is shared by config validation and runtime selection. Empty audio
+// means unpinned: actual tracks must still pass the recorder's admission gate.
+func (e RecordingEngine) Routes(route, audio string) []string {
+	if e != "" && e != RecordingLegacy && e != RecordingV4 {
+		return nil
 	}
-	switch p.Route {
-	case "auto", "rtmp", "flv", "fmp4", "rtsp":
-	default:
-		return false
+	options := []string{"rtmp", "flv", "fmp4"}
+	if route != "" && route != "auto" {
+		options = []string{route}
 	}
-	switch p.Audio {
-	case "aac":
-		return true
-	case "pcma", "pcmu":
-		return p.Route != "fmp4"
-	case "opus":
-		return p.Route != "fmp4" && p.Route != "rtsp"
-	default:
-		_, ok := recordaudio.Parse("gb96:" + p.Audio)
-		return ok && p.Route == "rtsp"
+	var routes []string
+	for _, r := range options {
+		switch r {
+		case "rtsp":
+			_, raw := recordaudio.Parse("gb96:" + audio)
+			if !raw && audio != "" && audio != "aac" && audio != "pcma" && audio != "pcmu" {
+				continue
+			}
+		case "rtmp", "flv":
+			if audio != "" && audio != "aac" && audio != "pcma" && audio != "pcmu" && audio != "opus" {
+				continue
+			}
+		case "fmp4":
+			if e == RecordingLegacy || (audio != "" && audio != "aac") {
+				continue
+			}
+		default:
+			continue
+		}
+		routes = append(routes, r)
 	}
+	return routes
+}
+func (p RecordingProfile) Valid() bool { return p.ValidFor("") }
+func (p RecordingProfile) ValidFor(engine RecordingEngine) bool {
+	return (p.Video == "h264" || p.Video == "h265") && p.Route != "" && p.Audio != "" && len(engine.Routes(p.Route, p.Audio)) > 0
 }
 
 type MediaConfig struct {
+	RecordingEngine      RecordingEngine             `yaml:"recording_engine,omitempty"`
 	VerifyRecordingStart bool                        `yaml:"verify_recording_start,omitempty"`
 	RecordingProfiles    map[string]RecordingProfile `yaml:"recording_profiles,omitempty"`
 	G726Sources          map[string]string           `yaml:"g726_sources,omitempty"`
@@ -995,7 +1021,7 @@ func Validate(cfg *Config) error {
 		return fmt.Errorf("storage.segment_duration must be between 1s and 30m, got %s", cfg.Storage.SegmentDuration)
 	}
 	for stream, p := range cfg.Media.RecordingProfiles {
-		if cfg.Media.Mode != "http" || strings.TrimSpace(stream) == "" || !p.Valid() {
+		if cfg.Media.Mode != "http" || strings.TrimSpace(stream) == "" || !p.ValidFor(cfg.Media.RecordingEngine) {
 			return fmt.Errorf("invalid external recording profile for %q", stream)
 		}
 	}
@@ -1009,10 +1035,8 @@ func Validate(cfg *Config) error {
 	default:
 		return fmt.Errorf("invalid media.recording_audio: %s", cfg.Media.RecordingAudio)
 	}
-	switch cfg.Media.RecordingRoute {
-	case "", "auto", "rtmp", "flv", "fmp4", "rtsp":
-	default:
-		return fmt.Errorf("invalid media.recording_route: %s", cfg.Media.RecordingRoute)
+	if (cfg.Media.RecordingEngine != "" && cfg.Media.Mode != "http") || len(cfg.Media.RecordingEngine.Routes(cfg.Media.RecordingRoute, "")) == 0 {
+		return fmt.Errorf("invalid media.recording_route: %s for recording_engine %q", cfg.Media.RecordingRoute, cfg.Media.RecordingEngine)
 	}
 	if cfg.Media.Mode != "embedded" && cfg.Media.Mode != "http" {
 		return fmt.Errorf("media.mode invalid: %s (must be embedded/http)", cfg.Media.Mode)

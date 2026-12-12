@@ -66,7 +66,7 @@ func (a *App) wireRecordTasks() {
 	}
 	tasks := recorder.NewTaskManager(a.mediaEngine, a.store, a.db, a.metrics, a.eventBus, segDur)
 	tasks.SetRecordingProfiles(a.cfg.Media.RecordingProfiles)
-	tasks.SetRecordingRoute(a.cfg.Media.RecordingRoute, a.cfg.Media.RecordingAudio == "allow_video_only")
+	tasks.SetRecordingRoute(a.cfg.Media.RecordingEngine, a.cfg.Media.RecordingRoute, a.cfg.Media.RecordingAudio == "allow_video_only")
 	tasks.SetOwnerFunc(func(streamID string) recorder.StreamOwner {
 		if a.transcodeAdapter != nil {
 			if source, ok := a.transcodeAdapter.RecordingSource(streamID); ok {

@@ -50,24 +50,25 @@ type StreamOwnerFunc func(streamID string) StreamOwner
 // TaskManager owns in-process record tasks keyed by stream_id.
 // A task exists only while a plan (or event window) wants the stream written to disk.
 type TaskManager struct {
-	recordingRoute string
-	allowVideoOnly bool
-	profiles       map[string]config.RecordingProfile
-	engine         media.Engine
-	store          SegmentStore
-	db             RecordingDB
-	metrics        *metrics.Metrics
-	eventBus       *event.EventBus
-	segmentDur     time.Duration
-	ownerOf        StreamOwnerFunc
-	sourceTime     func(context.Context, string) (bool, error)
-	shouldRec      func(streamID string) bool
-	playURL        func(ctx context.Context, streamID string) string
-	planMode       func(streamID string) (string, bool)
-	adaptEvery     func(streamID string) time.Duration
-	skip           func(streamID string) bool
-	onStart        func(streamID string, rec model.Recorder)
-	onStop         func(streamID string, rec model.Recorder)
+	recordingEngine config.RecordingEngine
+	recordingRoute  string
+	allowVideoOnly  bool
+	profiles        map[string]config.RecordingProfile
+	engine          media.Engine
+	store           SegmentStore
+	db              RecordingDB
+	metrics         *metrics.Metrics
+	eventBus        *event.EventBus
+	segmentDur      time.Duration
+	ownerOf         StreamOwnerFunc
+	sourceTime      func(context.Context, string) (bool, error)
+	shouldRec       func(streamID string) bool
+	playURL         func(ctx context.Context, streamID string) string
+	planMode        func(streamID string) (string, bool)
+	adaptEvery      func(streamID string) time.Duration
+	skip            func(streamID string) bool
+	onStart         func(streamID string, rec model.Recorder)
+	onStop          func(streamID string, rec model.Recorder)
 
 	mu              sync.Mutex
 	tasks           map[string]model.Recorder
@@ -585,9 +586,10 @@ func (m *TaskManager) SetRecordingProfiles(profiles map[string]config.RecordingP
 }
 
 // SetRecordingRoute selects external recording transports before tasks start.
-func (m *TaskManager) SetRecordingRoute(route string, allowVideoOnly bool) {
+func (m *TaskManager) SetRecordingRoute(engine config.RecordingEngine, route string, allowVideoOnly bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.recordingEngine = engine
 	m.recordingRoute = route
 	m.allowVideoOnly = allowVideoOnly
 }
@@ -595,6 +597,7 @@ func (m *TaskManager) SetRecordingRoute(route string, allowVideoOnly bool) {
 func (m *TaskManager) newRecorder(ctx context.Context, streamID string) (model.Recorder, error) {
 	owner := m.streamOwner(streamID)
 	m.mu.Lock()
+	engine := m.recordingEngine
 	route := m.recordingRoute
 	profile, pinned := m.profiles[streamID]
 	allowVideoOnly := m.allowVideoOnly
@@ -656,7 +659,7 @@ func (m *TaskManager) newRecorder(ctx context.Context, streamID string) (model.R
 	// External transport selection is explicit. Never fall through to RTSP on a failed probe.
 	_, external := m.engine.(*media.LalmaxHTTP)
 	if pinned {
-		if !external || !profile.Valid() || !owner.AudioEnabled || profile.Video != encoding {
+		if !external || !profile.ValidFor(engine) || !owner.AudioEnabled || profile.Video != encoding {
 			return nil, errors.New("stream does not match recording profile")
 		}
 		route = profile.Route
@@ -669,9 +672,9 @@ func (m *TaskManager) newRecorder(ctx context.Context, streamID string) (model.R
 		if gate != nil || preserveSourceTime {
 			return nil, errors.New("adaptive or source-clock recording needs an explicitly validated RTSP route")
 		}
-		routes, err := candidateRoutes(route, profile.Audio)
-		if err != nil {
-			return nil, err
+		routes := engine.Routes(route, profile.Audio)
+		if len(routes) == 0 {
+			return nil, errors.New("no compatible recording route for engine and tracks")
 		}
 		return &pullRecorder{expectedAudio: profile.Audio, manager: m, allowVideoOnly: allowVideoOnly, owner: owner, stream: streamID, codec: encoding, routes: routes}, nil
 	}

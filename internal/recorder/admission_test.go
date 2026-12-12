@@ -5,6 +5,7 @@ import (
 	"context"
 	"os"
 	"os/exec"
+	"strings"
 	"testing"
 	"time"
 
@@ -47,14 +48,17 @@ func TestStrictAudioAdmission(t *testing.T) {
 }
 func TestPinnedRoutes(t *testing.T) {
 	for _, video := range []string{"h264", "h265"} {
-		for _, audio := range []string{"aac", "opus", "pcma", "pcmu", "G726-32", "AAL2-G726-24", "bogus"} {
+		for _, audio := range []string{"aac", "opus", "pcma", "pcmu", "G726-16", "G726-24", "G726-32", "G726-40", "AAL2-G726-16", "AAL2-G726-24", "AAL2-G726-32", "AAL2-G726-40", "bogus"} {
 			for _, route := range []string{"auto", "rtmp", "flv", "fmp4", "rtsp"} {
 				p := config.RecordingProfile{Route: route, Video: video, Audio: audio}
-				valid := audio == "aac" || ((audio == "pcma" || audio == "pcmu") && route != "fmp4") || (audio == "opus" && route != "rtsp" && route != "fmp4") || ((audio == "G726-32" || audio == "AAL2-G726-24") && route == "rtsp")
+				valid := audio == "aac" || ((audio == "pcma" || audio == "pcmu") && route != "fmp4") || (audio == "opus" && route != "rtsp" && route != "fmp4") || (strings.Contains(audio, "G726-") && route == "rtsp")
 				require.Equal(t, valid, p.Valid(), "%+v", p)
+				require.Equal(t, valid && route != "fmp4", p.ValidFor(config.RecordingLegacy), "%+v", p)
+				require.NotContains(t, config.RecordingLegacy.Routes(route, audio), "fmp4")
+				require.False(t, p.ValidFor("unknown"))
 				if p.Valid() && route != "rtsp" {
-					routes, err := candidateRoutes(route, audio)
-					require.NoError(t, err)
+					routes := config.RecordingV4.Routes(route, audio)
+					require.NotEmpty(t, routes)
 					if audio != "aac" {
 						require.NotContains(t, routes, "fmp4")
 					}

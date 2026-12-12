@@ -10,13 +10,17 @@ import tempfile
 import time
 
 root = pathlib.Path(__file__).resolve().parents[2]
-seconds = int(sys.argv[1]) if len(sys.argv) > 1 else 12
+relay = "--relay" in sys.argv
+matrix = "--matrix" in sys.argv
+seconds = int(sys.argv[1]) if not (matrix or relay) and len(sys.argv)>1 else 12
+engine_root = pathlib.Path(os.environ.get("V4_ENGINE_ROOT",root)).resolve()
+print("engine", engine_root, subprocess.check_output(["git","rev-parse","HEAD"],cwd=engine_root,text=True).strip())
 assert 8 <= seconds <= 86400
 run = pathlib.Path(tempfile.mkdtemp(prefix="nvr-soak-"))
 print(run, flush=True)
 for target, package in [('engine','github.com/q191201771/lalmax'),('probe','./internal/recorder')]:
-    subprocess.run(['go',*(['test','-c'] if target=='probe' else ['build']),'-o',run/target,package],cwd=root,check=True)
-conf = json.loads((root/'third/lalmax/conf/lalmax.conf.json').read_text())
+    subprocess.run(['go',*(['test','-c'] if target=='probe' else ['build']),'-o',run/target,package],cwd=engine_root if target=="engine" else root,check=True)
+conf = json.loads((engine_root/'third/lalmax/conf/lalmax.conf.json').read_text())
 lal, mx = conf['lal'],conf['lalmax']
 with contextlib.ExitStack() as stack:
     def addr():
@@ -29,6 +33,8 @@ with contextlib.ExitStack() as stack:
                 if 'enable' in k and isinstance(section[k],bool):
                     section[k]=False
     mx['fmp4_config']['hls']['enable']=False
+    if relay:
+        lal['rtsp'].update(enable=True,addr=addr())
     lal['rtmp'].update(enable=True,addr=addr())
     lal['httpflv']['enable']=True
     lal['default_http']['http_listen_addr']=addr()
@@ -53,6 +59,12 @@ with contextlib.ExitStack() as stack:
     engine=start(['./engine','-c','conf.json'],'engine.log')
     time.sleep(1)
     assert engine.poll() is None
+    if relay:
+        subprocess.run(['./probe','-test.v','-test.run','^(TestLalmaxG726Relay|TestEngineRTSPAudio)$','-test.timeout','90s'],cwd=run,env=dict(os.environ,V4_RTSP_ADDR=lal['rtsp']['addr']),check=True)
+        sys.exit(0)
+    if matrix:
+        subprocess.run(["./probe","-test.v","-test.run","^TestEngineMatrix$","-test.timeout","120s"],cwd=run,env=dict(os.environ,V4_MATRIX=json.dumps(urls)),check=True)
+        sys.exit(0)
     pub=start(['ffmpeg','-nostdin','-v','error','-re','-f','lavfi','-i','testsrc2=size=192x128:rate=25','-f','lavfi','-i','sine=frequency=700:sample_rate=48000','-threads','1','-c:v','libx264','-g','25','-bf','2','-sc_threshold','0','-c:a','aac','-t',str(seconds+15),'-f','flv',urls['rtmp']],'publish.log')
     time.sleep(2)
     assert pub.poll() is None

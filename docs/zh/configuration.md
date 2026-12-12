@@ -2,6 +2,8 @@
 
 > 外置录像升级：默认不再自动拉 RTSP。切换前请核对 `media.recording_route`、`media.recording_audio`、adaptive 计划和音频能力，详见[录像 v4 验收表](recording-v4-acceptance.md)。
 
+> 外置引擎能力档：已验证旧版请设 `media.recording_engine: legacy`（禁用 fMP4）；`v4` 或省略时仍探测三种候选。不是自动版本识别。见[双版本实测](recording-v4-acceptance.md)。
+
 
 ## 1. 事实源与配置原则
 

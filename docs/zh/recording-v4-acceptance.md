@@ -26,6 +26,25 @@ media:
 
 按实际流 ID 配置，重启生效。档案要求音频启用，优先于全局降级；不同于全局 RTSP 回退。auto 中 AAC 可走三种外置入口，PCMA、PCMU 和 Opus 只探测 RTMP/FLV。RTSP 需显式选择；G726 和 AAL2-G726 只允许有确切 SDP 的同会话 RTSP，方向和码率不匹配时拒绝。档案不使上游自动具备透传能力。不能将模拟 RTSP 源通过当作任一外置 lalmax 版本支持 G.726 的证明。启用前记录实际设备、入口、引擎构建与配置、输出协议、音视频变体和实测证据。未设置档案的流仍动态探测。
 
+### 两版独立引擎实测范围
+
+`media.recording_engine` 是运维核实后填写的能力档，不是根据 HTTP 响应猜测的版本号。未填时保持原有动态探测；`legacy` 从 auto 移除 fMP4，启动即拒绝全局或逐流固定 fMP4；`v4` 允许探测 fMP4。两者仍需逐流核对编码和时钟。旧版不兼容的站点必须显式配置 legacy。换引擎或换上游后重新跑矩阵。
+
+| 独立引擎入口 → 录像订阅 | 每种视频编码的音频 | v4 | legacy |
+|---|---|---|---|
+| RTMP → RTMP / HTTP-FLV | AAC-LC、PCMA、PCMU、Opus | 16 成功 | 16 成功 |
+| RTMP → HTTP-fMP4 | AAC-LC | 2 成功 | 2 拒绝，未开段 |
+| RTSP → RTSP | AAC-LC、PCMA、PCMU | 6 成功 | 6 成功 |
+| RTSP → RTSP | G726、AAL2-G726 各 16/24/32/40 kbit/s | 16 成功 | 16 成功 |
+
+表内计数包含 H.264、H.265。引擎源码以仓库提交 23ac613（v4）和 4556d9a（legacy）下的 third/lal、third/lalmax 为准。脚本记录两棵目录树的 Git ID。共 78 组正例、2 组反例。反例必须在解析分片时被拒绝，不能用断网代替。未列组合不是已验收入口。
+
+RTMP 发布组核对一组 25 帧 B 帧素材的解码顺序时间、显示帧哈希和音频连续负载，Opus 单独核对并扣除 MP4 编辑列表对应的 80 ms 预热包。RTSP 普通音频组要求双轨解码和原音频连续子串；G.726 用合成 RTP 发布，要求整段原音逐字节一致、打包及比特宽度匹配、视频可解码。这里验证的是外部进程的媒体面，不是厂商设备、外置国标转码或管理 API 联调。
+
+### 历史导入与自动建档
+
+旧 YAML 整批在一个数据库事务中迁移。重复 ID、归档冲突、不同归属均回滚，不清空源 YAML。数据库提交后若 YAML 写回失败，重试只补缺失的归属，不用旧值覆盖已换绑的相机。遇冲突先核对当前相机与流索引再处理原配置。WebDAV 同一服务实例串行查名与建档，查询失败或重名时不猜归属；新相机与自身流绑定同时提交。未提供跨实例的全局名称唯一约束。
+
 ## G.726 原件与衍生件
 
 RTSP 直接设备明确宣告 G726 或 AAL2-G726、8 kHz 单声道、16/24/32/40 kbit/s，且没有优先选用的 AAC 或 G.711 时，H.264/H.265 录像器使用同一会话 RTP 时钟收包。不要猜测 GB PS、JT1078 或不明 SDP 的打包。
@@ -59,6 +78,8 @@ go run ./cmd/g726-export -playback -out preview.mp4 0.mp4 1.mp4
 
 ~~~sh
 V4_CHROME="$(command -v google-chrome)" bash scripts/unix/verify-recording-v4.sh
+# 指向已有旧版工作树，当前目录为候选版；需要 FFmpeg libopus
+bash scripts/unix/verify-engine-matrix.sh /path/to/legacy-checkout
 python3 scripts/unix/soak-recording-v4.py 65
 # 独立长跑（秒），不与短测混计
 python3 scripts/unix/soak-recording-v4.py 86400
@@ -72,7 +93,7 @@ go test ./...
 
 | v4 章节 | 本机证据 | 仍需验收 |
 | --- | --- | --- |
-| 01 控制 | 应用包依赖、条件写入与回滚 | 历史导入和自动建档的兼容边界 |
+| 01 控制 | 应用包依赖、条件写入、整批迁移回滚与重试、WebDAV 并发建档、国标归属冲突 | 生产历史库副本验证 |
 | 02 媒体 | 内嵌组与外置流分离、模拟无人点播 | 真机共享观看时换绑 |
 | 03 选路与计时 | H.264/H.265 + AAC，RTMP / HTTP-FLV / fMP4 / lalmax 转封装；每路 25 帧，逐帧 MD5、AAC 负载 SHA-256；另测 H.264 + PCMA/PCMU 经 RTMP、FLV 的四组原始负载、逐轨 DTS 严增、PTS 重排；1 秒样本视频时长偏差 ≤50 ms，双轨时长差 ≤120 ms | 独立进程三入口短测通过；异机链路、代理缓冲、24 小时结果另计 |
 | 04 Codec | G.726 八种组合逐字节及 PCM 长度、跨段导出、模拟直连及外置 RTSP 各八组、v1 缺首段拒绝、v2 第 132 段独立解码、国标 PS/JT1078 模拟源、Chrome 解码；G.711、Opus 专项测试 | 真实设备打包证据、实际管理页面、真实音轨 |
