@@ -89,21 +89,35 @@ func publicationFor(a StreamAuthorizer, name string) string {
 	}
 	return ""
 }
+func publicationGrant(a StreamAuthorizer, name string) (string, int) {
+	if v, ok := a.(interface{ PublicationGrant(string) (string, int) }); ok {
+		return v.PublicationGrant(name)
+	}
+	return publicationFor(a, name), 0
+}
 func (a authorizerList) Publication(name string) string {
-	result := ""
+	dst, _ := a.PublicationGrant(name)
+	return dst
+}
+func (a authorizerList) PublicationGrant(name string) (string, int) {
+	var result string
+	var serial int
 	for _, v := range a {
 		if v == nil {
 			continue
 		}
-		n := publicationFor(v, name)
-		if n != "" {
-			if n != name {
-				return n
-			}
-			result = n
+		n, id := publicationGrant(v, name)
+		if n == "" {
+			continue
+		}
+		if n != name {
+			return n, id
+		}
+		if result == "" || id != 0 {
+			result, serial = n, id
 		}
 	}
-	return result
+	return result, serial
 }
 
 // AnyAuthorizer permits a stream when at least one configured authorizer
@@ -129,13 +143,14 @@ type Server struct {
 	host       customizePubHost
 	hub        *streamHub
 
-	mu         sync.Mutex
-	listener   net.Listener
-	udpConn    net.PacketConn
-	conns      map[net.Conn]struct{}
-	authorizer StreamAuthorizer
-	denied     map[string]struct{}
-	udpFlows   map[udpFlowKey]*udpFlow
+	mu               sync.Mutex
+	listener         net.Listener
+	udpConn          net.PacketConn
+	conns            map[net.Conn]struct{}
+	authorizer       StreamAuthorizer
+	authorityVersion uint64
+	denied           map[string]struct{}
+	udpFlows         map[udpFlowKey]*udpFlow
 }
 
 func NewServer(addr string, host customizePubHost, opts ...ServerOption) *Server {
@@ -163,20 +178,31 @@ func NewServer(addr string, host customizePubHost, opts ...ServerOption) *Server
 // SetAuthorizer installs the live/playback allowlist. Nil allows every stream.
 func (s *Server) SetAuthorizer(a StreamAuthorizer) {
 	s.mu.Lock()
+	s.authorityVersion++
 	s.authorizer = a
 	s.mu.Unlock()
 }
 
 func (s *Server) allow(name string) bool { return s.publication(name) != "" }
 func (s *Server) publication(name string) string {
+	dst, _ := s.destination(name)
+	return dst
+}
+
+type udpGrant struct {
+	version uint64
+	serial  int
+}
+
+func (s *Server) destination(name string) (string, udpGrant) {
 	s.mu.Lock()
-	a := s.authorizer
+	a, version := s.authorizer, s.authorityVersion
 	s.mu.Unlock()
-	if dst := publicationFor(a, name); dst != "" {
+	if dst, id := publicationGrant(a, name); dst != "" {
 		s.mu.Lock()
 		delete(s.denied, name)
 		s.mu.Unlock()
-		return dst
+		return dst, udpGrant{version, id}
 	}
 	s.mu.Lock()
 	if s.denied == nil {
@@ -190,7 +216,7 @@ func (s *Server) publication(name string) string {
 	if !seen {
 		nazalog.Warnf("jt1078 reject unauthorized stream. stream=%s", name)
 	}
-	return ""
+	return "", udpGrant{}
 }
 
 // Push writes one JT1078 packet to the terminal TCP connection for that stream.
@@ -463,6 +489,7 @@ func (s *Server) handleConn(ctx context.Context, conn net.Conn) {
 type udpFlowKey struct{ peer, channel string }
 type udpFlow struct {
 	publication string
+	grant       udpGrant
 	last        time.Time
 	tracks      [2]struct {
 		seen      bool
@@ -483,9 +510,12 @@ func (s *Server) expireUDPFlows(now time.Time) {
 
 // UDP carries no purpose identifier. Pin a sender/channel to its original
 // publication until quiet. A new source port can start immediately.
-func (s *Server) acceptUDP(peer, name string, pkt Packet, now time.Time) bool {
+func (s *Server) acceptUDP(peer, name string, pkt Packet, now time.Time, grant udpGrant) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if grant.version != s.authorityVersion {
+		return false
+	}
 	key := udpFlowKey{peer, pkt.StreamName()}
 	f := s.udpFlows[key]
 	if f == nil || now.Sub(f.last) >= s.udpIdle {
@@ -498,11 +528,11 @@ func (s *Server) acceptUDP(peer, name string, pkt Packet, now time.Time) bool {
 		if f == nil && len(s.udpFlows) >= 16384 {
 			return false
 		}
-		f = &udpFlow{publication: name}
+		f = &udpFlow{publication: name, grant: grant}
 		s.udpFlows[key] = f
 	}
 	f.last = now
-	if name != f.publication {
+	if name != f.publication || grant != f.grant {
 		return false
 	}
 	// Track audio and video separately. Some devices send zero for every
@@ -544,8 +574,8 @@ func (s *Server) handleDatagramFrom(peer string, data []byte) {
 			}
 		}
 		remain = next
-		name := s.publication(pkt.StreamName())
-		if !s.acceptUDP(peer, name, pkt, time.Now()) {
+		name, grant := s.destination(pkt.StreamName())
+		if !s.acceptUDP(peer, name, pkt, time.Now(), grant) {
 			continue
 		}
 		ch, acqErr := s.hub.touchUDP(name)

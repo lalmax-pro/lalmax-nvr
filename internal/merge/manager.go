@@ -651,7 +651,9 @@ func (m *MergeManager) mergeHourLocked(ctx context.Context, cameraID string, at 
 		if format == string(model.FormatMJPEG) || format == "jpeg" {
 			rollCfg := cfg
 			rollCfg.MinSegmentsToMerge = 2
-			m.mergeMJPEGGroup(ctx, cameraID, pendingRecs, rollCfg, budget)
+			for _, run := range runs(pendingRecs) {
+				m.mergeMJPEGGroup(ctx, cameraID, run, rollCfg, budget)
+			}
 			continue
 		}
 

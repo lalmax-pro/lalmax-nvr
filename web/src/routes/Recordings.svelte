@@ -51,7 +51,14 @@
   let remotePlayLabel = $state('');
 
   let selectedCamera = $derived(cameras.find(c => c.id === selectedCameraId));
-  let selectedCameraArchived = $derived(selectedCamera?.archived === true);
+  let selectedSource = $derived(recordingSources.find(s => s.id === selectedCameraId));
+  // A camera owns history across rebindings. Only explicit stream selections
+  // should narrow it to a single stream.
+  let scope = $derived({
+    archived: selectedCamera?.archived ?? selectedSource?.archived ?? false,
+    stream_id: selectedCamera || selectedSource?.kind === 'camera' ? undefined : selectedSource?.stream_id,
+  });
+  let loadVersion = 0;
   let dayRange = $derived.by(() => {
     const start = new Date(selectedDate);
     start.setHours(0, 0, 0, 0);
@@ -146,7 +153,9 @@
   }
 
   async function loadRecordings() {
+    const version = ++loadVersion;
     if (!selectedCameraId) {
+      loading = false;
       recordings = [];
       timelineEntries = [];
       unifiedClips = [];
@@ -165,7 +174,7 @@
 
       const response = await listRecordings({
         camera_id: selectedCameraId,
-        archived: selectedCameraArchived ? true : undefined,
+        ...scope,
         start: dayStart.toISOString(),
         end: dayEnd.toISOString(),
         limit: 1000,
@@ -173,15 +182,21 @@
         order: 'asc',
       });
 
+      if (version !== loadVersion) return;
       recordings = response.recordings || [];
       try {
-        timelineEntries = await getRecordingsTimeline(selectedCameraId, dayStart.toISOString(), dayEnd.toISOString());
+        const entries = await getRecordingsTimeline(selectedCameraId, dayStart.toISOString(), dayEnd.toISOString(), undefined, scope);
+        if (version !== loadVersion) return;
+        timelineEntries = entries;
         if (selectedCamera) {
-          unifiedClips = await loadUnifiedTimeline(selectedCamera, dayStart.toISOString(), dayEnd.toISOString());
+          const clips = await loadUnifiedTimeline(selectedCamera, dayStart.toISOString(), dayEnd.toISOString(), entries);
+          if (version !== loadVersion) return;
+          unifiedClips = clips;
         } else {
           unifiedClips = [];
         }
       } catch {
+        if (version !== loadVersion) return;
         timelineEntries = recordings.map(r => ({
           id: r.id,
           camera_id: r.camera_id,
@@ -201,14 +216,16 @@
           until: dayEnd.toISOString(),
           limit: 200,
         });
+        if (version !== loadVersion) return;
         dayEvents = ev.events || [];
       } catch {
+        if (version !== loadVersion) return;
         dayEvents = [];
       }
     } catch (e) {
-      error = e instanceof Error ? e.message : t('recordings.page.loadFailed');
+      if (version === loadVersion) error = e instanceof Error ? e.message : t('recordings.page.loadFailed');
     } finally {
-      loading = false;
+      if (version === loadVersion) loading = false;
     }
   }
 
@@ -399,7 +416,7 @@
     start.setHours(0, 0, 0, 0);
     const from = new Date(start.getTime() + markInHour * 3600000);
     const to = new Date(start.getTime() + markOutHour * 3600000);
-    window.open(getVodExportUrl(selectedCameraId, from.toISOString(), to.toISOString()), '_blank');
+    window.open(getVodExportUrl(selectedCameraId, from.toISOString(), to.toISOString(), scope), '_blank');
   }
 
   let visibleTimeline = $derived(
@@ -423,7 +440,7 @@
   }
 
   $effect(() => {
-    const _ = [selectedCameraId, selectedDate, selectedCameraArchived];
+    const _ = [selectedCameraId, selectedDate, scope];
     if (selectedCameraId) {
       loadRecordings();
     }
@@ -594,6 +611,7 @@
       {:else if continuousPlay && selectedCameraId}
         <VodPlayer
           cameraId={selectedCameraId}
+          {scope}
           start={dayRange.start}
           end={dayRange.end}
           seekToMs={vodSeekMs}

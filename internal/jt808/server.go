@@ -80,6 +80,7 @@ type Server struct {
 	conns               map[net.Conn]struct{}
 	terminals           map[string]*Terminal
 	grants              map[string]int
+	grantSerial         int
 	controls            sync.Map // per-terminal command serialization
 	sender              commandSender
 	stopped             bool

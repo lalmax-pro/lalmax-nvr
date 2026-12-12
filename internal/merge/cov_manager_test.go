@@ -802,6 +802,8 @@ func TestCovMerge_MergeMJPEGGroupBranches(t *testing.T) {
 		covMJPEGRec(t, store, "cam1", "d", 1, 3, time.Now()),
 		covMJPEGRec(t, store, "cam1", "e", 1, 4, time.Now()),
 	}
+	recs[1].StartedAt = recs[0].EndedAt
+	recs[1].EndedAt = recs[1].StartedAt.Add(time.Minute)
 	repo.mergeErr = errors.New("db")
 	merged, _, _ = mgr.mergeMJPEGGroup(ctx, "cam1", recs, config.MergeConfig{MinSegmentsToMerge: 2}, nil)
 	require.Zero(t, merged)
@@ -812,6 +814,8 @@ func TestCovMerge_MergeMJPEGGroupBranches(t *testing.T) {
 		covMJPEGRec(t, store, "cam1", "f", 1, 5, time.Now()),
 		covMJPEGRec(t, store, "cam1", "g", 1, 6, time.Now()),
 	}
+	recs[1].StartedAt = recs[0].EndedAt
+	recs[1].EndedAt = recs[1].StartedAt.Add(time.Minute)
 	merged, segs, freed = mgr.mergeMJPEGGroup(ctx, "cam1", recs, config.MergeConfig{MinSegmentsToMerge: 2}, nil)
 	require.Equal(t, 1, merged)
 	require.Equal(t, 2, segs)
@@ -855,4 +859,30 @@ func TestCovMerge_LockCameraReusesLock(t *testing.T) {
 	unlock2 := mgr.lockCamera("cam1")
 	unlock2()
 	require.Len(t, mgr.cameraLocks, 1)
+}
+
+func TestIssue259RollingJPEGIsolation(t *testing.T) {
+	for _, mixed := range []bool{false, true} {
+		t.Run(fmt.Sprintf("mixed=%t", mixed), func(t *testing.T) {
+			store := covStoreOrDie(t)
+			repo := newCovMgrRepo()
+			hour := time.Now().UTC().Truncate(time.Hour)
+			a := covMJPEGRec(t, store, "C", "a", 1, 0, hour)
+			start := hour.Add(10 * time.Minute)
+			if mixed {
+				a.Source = &model.RecordingSource{SessionID: "new"}
+				start = a.EndedAt
+			}
+			b := covMJPEGRec(t, store, "C", "b", 1, 1, start)
+			c := covMJPEGRec(t, store, "C", "c", 1, 2, b.EndedAt)
+			repo.segments = []*model.Recording{a, b, c}
+			_, err := MergeMJPEGSegments(t.Context(), repo.segments, store, "C")
+			require.Error(t, err)
+			mgr := covManager(repo, store, config.MergeConfig{Enabled: true, MinSegmentsToMerge: 2}, nil, nil)
+			require.NoError(t, mgr.MergeHour(t.Context(), "C", hour))
+			require.Equal(t, 1, repo.mergeCalls)
+			require.Equal(t, []string{"b", "c"}, repo.lastOldIDs)
+			require.DirExists(t, a.FilePath)
+		})
+	}
 }

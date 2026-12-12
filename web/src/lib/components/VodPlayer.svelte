@@ -5,7 +5,10 @@
   import { t } from '$lib/i18n';
   import type Hls from 'hls.js';
 
+  import type { RecordingScope } from '$lib/api/recordings';
+
   interface Props {
+    scope?: RecordingScope;
     cameraId: string;
     start: string;
     end: string;
@@ -15,7 +18,7 @@
     onTime?: (mediaMs: number) => void;
   }
 
-  let { cameraId, start, end, seekToMs = $bindable(0), embedded = false, playbackRate = 1, onTime }: Props = $props();
+  let { cameraId, start, end, scope, seekToMs = $bindable(0), embedded = false, playbackRate = 1, onTime }: Props = $props();
 
   let videoEl: HTMLVideoElement | undefined = $state();
   let hls: Hls | null = null;
@@ -34,7 +37,7 @@
 
   async function load() {
     error = '';
-    const url = getVodPlaylistUrl(cameraId, start, end);
+    const url = getVodPlaylistUrl(cameraId, start, end, scope);
     const HlsMod = await import('hls.js');
     const HlsCtor = HlsMod.default;
     if (!HlsCtor.isSupported() || !videoEl) {

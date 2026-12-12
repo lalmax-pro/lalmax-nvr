@@ -160,23 +160,29 @@ func (s *Server) AllowStream(name string) bool { return s.Publication(name) != "
 
 // Publication checks the grant and chooses the destination under the same lock.
 func (s *Server) Publication(name string) string {
+	dst, _ := s.PublicationGrant(name)
+	return dst
+}
+
+// PublicationGrant snapshots the destination and its lifetime under one lock.
+func (s *Server) PublicationGrant(name string) (string, int) {
 	if s == nil || name == "" {
-		return ""
+		return "", 0
 	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	sim, _, ok := strings.Cut(name, "_")
 	t := s.terminals[sim]
 	if !ok || s.stopped || t == nil || !t.Online || !t.Authenticated {
-		return ""
+		return "", 0
 	}
 	if s.grants[grantPB+name] > 0 {
-		return "jt-playback-" + name
+		return "jt-playback-" + name, s.grants[grantPB+name]
 	}
 	if s.grants[grantLive+name] > 0 {
-		return name
+		return name, s.grants[grantLive+name]
 	}
-	return ""
+	return "", 0
 }
 
 func (s *Server) grant(kind, name string) int {
@@ -193,7 +199,14 @@ func (s *Server) grant(kind, name string) int {
 		return -1
 	}
 	previous := s.grants[kind+name]
-	s.grants[kind+name] = 1
+	// Refreshing a live grant must not invalidate its existing sender.
+	if previous == 0 {
+		s.grantSerial++
+		if s.grantSerial <= 0 {
+			s.grantSerial = 1
+		}
+		s.grants[kind+name] = s.grantSerial
+	}
 	s.mu.Unlock()
 	return previous
 }

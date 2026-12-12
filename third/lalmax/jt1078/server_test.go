@@ -866,18 +866,71 @@ func TestIssue259UDPReuse(t *testing.T) {
 	defer s.Shutdown()
 	now := time.Now()
 	p := Packet{Sim: "1003", LogicChannel: 1, DataType: DataTypeI, Seq: 10}
-	if !s.acceptUDP("old", "jt-playback-1003_1", p, now) {
+	if !s.acceptUDP("old", "jt-playback-1003_1", p, now, udpGrant{}) {
 		t.Fatal("first grant refused")
 	}
 	p.Seq++
-	if s.acceptUDP("old", "1003_1", p, now.Add(time.Millisecond)) {
+	if s.acceptUDP("old", "1003_1", p, now.Add(time.Millisecond), udpGrant{}) {
 		t.Fatal("changed purpose on a hot endpoint")
 	}
-	if !s.acceptUDP("new", "1003_1", p, now.Add(2*time.Millisecond)) {
+	if !s.acceptUDP("new", "1003_1", p, now.Add(2*time.Millisecond), udpGrant{}) {
 		t.Fatal("independent live endpoint blocked")
 	}
 	s.expireUDPFlows(now.Add(2 * time.Second))
-	if len(s.udpFlows) != 0 || !s.acceptUDP("old", "1003_1", p, now.Add(3*time.Second)) {
+	if len(s.udpFlows) != 0 || !s.acceptUDP("old", "1003_1", p, now.Add(3*time.Second), udpGrant{}) {
 		t.Fatal("quiet sender could not start a fresh session")
+	}
+}
+
+type rotatingGrant struct{ serial int }
+
+func (g *rotatingGrant) AllowStream(string) bool                    { return true }
+func (g *rotatingGrant) PublicationGrant(name string) (string, int) { return name, g.serial }
+
+func TestIssue259UDPGrantABA(t *testing.T) {
+	for _, dynamic := range []bool{false, true} {
+		host := newFakeHost()
+		s := NewServer(":0", host)
+		defer s.Shutdown()
+		send := func(peer string, seq uint16, value byte) {
+			s.handleDatagramFrom(peer, encodePacket(t, Packet{Flag: Flag{V: 2, CC: 1, M: 1, PT: PTG711A}, Sim: "1003", LogicChannel: 1, Seq: seq, DataType: DataTypeA, SubcontractType: SubcontractTypeAtomic, Timestamp: uint64(seq) * 20, Body: []byte{value}}))
+		}
+		live := NewAllowlistAuthorizer([]string{"1003_1"})
+		g := &rotatingGrant{1}
+		if dynamic {
+			s.SetAuthorizer(AnyAuthorizer(live, g))
+		} else {
+			s.SetAuthorizer(live)
+		}
+		send("old", 1, 1)
+		if dynamic {
+			// Control-plane transitions can occur without a single intervening packet.
+			g.serial = 3
+		} else {
+			s.SetAuthorizer(playbackGrant{})
+			send("playback", 100, 2)
+			s.SetAuthorizer(live)
+		}
+		send("new", 20, 4)
+		send("old", 3, 5)
+		send("new", 21, 6)
+		pub := host.pub("1003_1")
+		if pub == nil {
+			t.Fatal("no live publication")
+		}
+		deadline := time.Now().Add(time.Second)
+		for {
+			packets := pub.snapshot()
+			if len(packets) > 0 && packets[len(packets)-1].Payload[0] == 6 {
+				if len(packets) != 3 || packets[0].Payload[0] != 1 || packets[1].Payload[0] != 4 {
+					t.Fatalf("dynamic=%t: unexpected live sequence: %+v", dynamic, packets)
+				}
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatal("new sender blocked")
+			}
+			time.Sleep(time.Millisecond)
+		}
 	}
 }

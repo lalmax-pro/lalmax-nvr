@@ -19,6 +19,11 @@ func MergeMJPEGSegments(ctx context.Context, segments []*model.Recording, store 
 		return nil, fmt.Errorf("no segments to merge")
 	}
 
+	for i, seg := range segments {
+		if seg == nil || seg.CameraID != cameraID || (i > 0 && !adjacent(segments[i-1], seg)) {
+			return nil, fmt.Errorf("incompatible MJPEG segment at index %d", i)
+		}
+	}
 	// Step 1: Create output directory via store.CreateSegment.
 	tempPath, finalPath, err := store.CreateSegment(cameraID, string(model.FormatMJPEG))
 	if err != nil {
