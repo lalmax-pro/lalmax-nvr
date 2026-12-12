@@ -158,12 +158,22 @@ type TimelineEntry struct {
 
 // ListRecordingTimeline returns a compact projection of recordings in [start, end], capped at limit.
 func (d *DB) ListRecordingTimeline(ctx context.Context, cameraID string, start, end time.Time, limit int) ([]TimelineEntry, error) {
+	return d.ListRecordingTimelineForStream(ctx, cameraID, "", false, start, end, limit)
+}
+
+// ListRecordingTimelineForStream filters before limiting so older bindings
+// cannot displace the requested stream from the timeline.
+func (d *DB) ListRecordingTimelineForStream(ctx context.Context, cameraID, streamID string, archived bool, start, end time.Time, limit int) ([]TimelineEntry, error) {
 	if limit <= 0 || limit > 10000 {
 		limit = 10000
 	}
-	rows, err := d.queryContext(ctx,
-		`SELECT id, camera_id, started_at, ended_at, duration, format, merged, COALESCE(gap_reason,''), COALESCE(locked,0) FROM recordings WHERE camera_id = ? AND COALESCE(archived,0) = 0 AND ended_at IS NOT NULL AND started_at < ? AND ended_at > ? ORDER BY started_at ASC LIMIT ?;`,
-		cameraID, formatTime(end), formatTime(start), limit)
+	q := `SELECT id, camera_id, started_at, ended_at, duration, format, merged, COALESCE(gap_reason,''), COALESCE(locked,0) FROM recordings WHERE camera_id = ? AND COALESCE(archived,0) = ? AND ended_at IS NOT NULL AND started_at < ? AND ended_at > ?`
+	args := []any{cameraID, boolToDBInt(archived), formatTime(end), formatTime(start)}
+	if streamID != "" {
+		q += ` AND (stream_id=? OR (COALESCE(stream_id,'')='' AND camera_id=?))`
+		args = append(args, streamID, streamID)
+	}
+	rows, err := d.queryContext(ctx, q+" ORDER BY started_at ASC LIMIT ?", append(args, limit)...)
 	if err != nil {
 		return nil, err
 	}

@@ -23,6 +23,7 @@ func (h *Handler) handleListRecordings(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	filter := model.RecordingFilter{
 		CameraID: r.URL.Query().Get("camera_id"),
+		StreamID: r.URL.Query().Get("stream_id"),
 		Format:   model.Format(r.URL.Query().Get("format")),
 	}
 

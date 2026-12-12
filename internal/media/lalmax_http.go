@@ -175,17 +175,8 @@ func (e *LalmaxHTTP) StopPullSession(ctx context.Context, stream, expected strin
 		var resp lalResp[json.RawMessage]
 		return e.postJSON(ctx, "/api/ctrl/kick_session", nil, map[string]string{"session_id": expected, "stream_name": stream}, &resp)
 	}
-	// Older engines may ignore session_id. Surface this race even on success.
-	slog.WarnContext(ctx, "relay stop prechecked; legacy engine may stop by name", "stream_id", stream, "conditional_stop_guaranteed", false)
-	q := url.Values{"stream_name": {stream}, "session_id": {expected}}
-	var resp lalResp[sessionPayload]
-	if err := e.postJSON(ctx, "/api/ctrl/stop_relay_pull", q, nil, &resp); err != nil {
-		return err
-	}
-	if stopped := firstNonEmpty(resp.Data.SessionID, resp.Data.ID); stopped != expected {
-		return errors.New("relay stop response did not confirm expected session")
-	}
-	return nil
+	// A response check cannot undo a name-only stop of a replacement.
+	return errors.New("relay lacks atomic session stop; automatic cleanup refused")
 }
 
 func (e *LalmaxHTTP) StopPull(ctx context.Context, streamID string) (retErr error) {

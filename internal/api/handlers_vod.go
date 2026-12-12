@@ -48,6 +48,11 @@ func (h *Handler) vodAudioAvailable(info *merge.SegmentInfo, path string) bool {
 	return err == nil
 }
 
+func vodArchive(r *http.Request) bool {
+	v := r.URL.Query().Get("archived")
+	return v == "true" || v == "1"
+}
+
 func (h *Handler) handleRecordingsTimeline(w http.ResponseWriter, r *http.Request) {
 	cameraID := r.URL.Query().Get("camera_id")
 	if cameraID == "" {
@@ -59,7 +64,13 @@ func (h *Handler) handleRecordingsTimeline(w http.ResponseWriter, r *http.Reques
 		writeError(w, http.StatusBadRequest, "start and end must be RFC3339 timestamps")
 		return
 	}
-	entries, err := h.db.ListRecordingTimeline(r.Context(), cameraID, start, end, 10000)
+	var entries []storage.TimelineEntry
+	var err error
+	if id := r.URL.Query().Get("stream_id"); id != "" || vodArchive(r) {
+		entries, err = h.db.ListRecordingTimelineForStream(r.Context(), cameraID, id, vodArchive(r), start, end, 10000)
+	} else {
+		entries, err = h.db.ListRecordingTimeline(r.Context(), cameraID, start, end, 10000)
+	}
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to list timeline")
 		return
@@ -80,8 +91,12 @@ func (h *Handler) handleVODPlaylist(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "start and end must be RFC3339 timestamps")
 		return
 	}
+	archived := vodArchive(r)
 	recs, err := h.db.ListRecordings(r.Context(), model.RecordingFilter{
 		CameraID:  cameraID,
+		StreamID:  r.URL.Query().Get("stream_id"),
+		Archived:  &archived,
+		Overlap:   true,
 		StartTime: start,
 		EndTime:   end,
 		SortBy:    "started_at",
@@ -133,9 +148,13 @@ func (h *Handler) handleVODExport(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "export window must be <= 24h")
 		return
 	}
+	archived := vodArchive(r)
 	recs, err := h.db.ListRecordings(r.Context(), model.RecordingFilter{
 		CameraID:  cameraID,
-		StartTime: start.Add(-time.Hour),
+		StreamID:  r.URL.Query().Get("stream_id"),
+		Archived:  &archived,
+		Overlap:   true,
+		StartTime: start,
 		EndTime:   end,
 		SortBy:    "started_at",
 		SortOrder: "asc",

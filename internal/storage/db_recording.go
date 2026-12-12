@@ -216,14 +216,7 @@ func (d *DB) listRecordingsUncached(ctx context.Context, filter model.RecordingF
 		where = append(where, "merge_status=?")
 		args = append(args, mergeStatusFromBool(*filter.Merged))
 	}
-	if !filter.StartTime.IsZero() {
-		where = append(where, "started_at>=?")
-		args = append(args, formatTime(filter.StartTime))
-	}
-	if !filter.EndTime.IsZero() {
-		where = append(where, "started_at<=?")
-		args = append(args, formatTime(filter.EndTime))
-	}
+	where, args = recordingTimeBounds(where, args, filter)
 	if filter.Format != "" {
 		where = append(where, "format=?")
 		args = append(args, filter.Format)
@@ -307,14 +300,7 @@ func (d *DB) countRecordingsUncached(ctx context.Context, filter model.Recording
 		where = append(where, "merge_status=?")
 		args = append(args, mergeStatusFromBool(*filter.Merged))
 	}
-	if !filter.StartTime.IsZero() {
-		where = append(where, "started_at>=?")
-		args = append(args, formatTime(filter.StartTime))
-	}
-	if !filter.EndTime.IsZero() {
-		where = append(where, "started_at<=?")
-		args = append(args, formatTime(filter.EndTime))
-	}
+	where, args = recordingTimeBounds(where, args, filter)
 	if filter.Format != "" {
 		where = append(where, "format=?")
 		args = append(args, filter.Format)
@@ -645,4 +631,20 @@ func (d *DB) UpdateRecordingDuration(ctx context.Context, id string, duration fl
 		d.invalidateRecordingsCache()
 	}
 	return err
+}
+
+func recordingTimeBounds(where []string, args []any, filter model.RecordingFilter) ([]string, []any) {
+	lower, upper := "started_at>=?", "started_at<=?"
+	if filter.Overlap {
+		lower, upper = "ended_at>?", "started_at<?"
+	}
+	if !filter.StartTime.IsZero() {
+		where = append(where, lower)
+		args = append(args, formatTime(filter.StartTime))
+	}
+	if !filter.EndTime.IsZero() {
+		where = append(where, upper)
+		args = append(args, formatTime(filter.EndTime))
+	}
+	return where, args
 }

@@ -109,6 +109,9 @@ func cloneRecordings(in []model.Recording) []model.Recording {
 func recordingFilterKey(filter model.RecordingFilter, includePage bool) string {
 	var b strings.Builder
 	b.Grow(128)
+	if filter.Overlap {
+		b.WriteString("overlap|")
+	}
 	b.WriteString(strconv.Quote(filter.StreamID))
 	b.WriteByte('|')
 	b.WriteString(filter.CameraID)

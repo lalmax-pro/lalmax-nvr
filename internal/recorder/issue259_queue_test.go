@@ -134,3 +134,49 @@ func TestIssue259LiveLossIndependent(t *testing.T) {
 	require.Equal(t, 5, (<-sink).FrameCount)
 	require.Zero(t, s.queueDrops.Load())
 }
+
+// Keep the disk consumer stalled for 3,000 frames (120 s of media) while
+// two live consumers continue to receive every frame. Then recover at IDR.
+func TestIssue259SustainedPressure(t *testing.T) {
+	s, sink := queueFixture(t)
+	s.stop = make(chan struct{})
+	s.liveQueue = make(chan queuedMedia, 16)
+	s.liveCodec = "h264"
+	s.hub = model.NewStreamHub()
+	sub := &recSubscriber{s: s}
+	done := make(chan struct{})
+	go func() { defer close(done); s.liveLoop() }()
+	defer func() { s.halt(); <-done }()
+	var viewers []chan int64
+	for _, id := range []string{"first", "second"} {
+		received := make(chan int64, 2)
+		require.NoError(t, s.hub.Subscribe(id, func(pts int64, _ [][]byte) { received <- pts }))
+		defer s.hub.Unsubscribe(id)
+		viewers = append(viewers, received)
+	}
+	deadline := time.After(10 * time.Second)
+	for i := 0; i <= 3000; i++ {
+		sub.OnMsg(queueFrame(uint32(i*40), i%25 == 0))
+		for _, ch := range viewers {
+			select {
+			case pts := <-ch:
+				require.Equal(t, int64(i*40), pts)
+			case <-deadline:
+				t.Fatal("blocked live delivery")
+			}
+		}
+	}
+	require.EqualValues(t, 3000, s.queueDrops.Load())
+	s.drain()
+	sub.OnMsg(queueFrame(120040, false))
+	s.drain()
+	sub.OnMsg(queueFrame(121000, true))
+	s.drain()
+	s.closeSegment()
+	require.NoError(t, s.writeErr)
+	require.Len(t, sink, 2)
+	require.Equal(t, 1, (<-sink).FrameCount)
+	rec := <-sink
+	require.Equal(t, "queue_overflow", rec.GapReason)
+	require.Equal(t, 1, rec.FrameCount)
+}

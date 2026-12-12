@@ -23,9 +23,9 @@
 2. 运行 go test -count=1 ./... github.com/q191201771/lalmax/jt1078 和 go vet ./...。引擎目录提交干净后运行 bash scripts/unix/verify-engine-matrix.sh <旧版工作树>。
 3. 运行 python3 -u scripts/unix/soak-recording-v4.py 86400（沿用文件名）。三路均需从 SQLite 按摄像头和流查回每段，检查版本、配置指纹、帧数、起止、时长和连续性，再删除测试行和对应临时媒体。视频步长 40 ms，首尾音画差各不超过 120 ms，累计差不超过 80 ms，索引时长和连续性误差不超过 1 ms。该测试不涵盖主动断网；中断恢复仍需单独观测首个可用关键帧至开写不超过 2 秒。
 
-## 现场验收前不关闭 Issue
+## 本轮验收边界
 
-生产库副本、重启与迟到回调、A/B 双计划换绑、共享观看和事件叠加、断流与恢复、归档与检索、真实终端和摄像头、客户端连续播放及外置控制面需另记证据。旧版本长跑仅作对照。
+真实终端、现场摄像头、生产数据库副本、实际移动网络和物理断电不作为本轮软件验收前提，未测不计通过。旧版本长跑仅作对照。
 
 ## 按 Issue 的 11 条验收项复核
 
@@ -49,5 +49,11 @@
 
 - 摄像头加载与对账读取 binding_revision；该值不从普通 JSON/YAML 设置写回。帧订阅在第一个队列前标记接收时刻，任一缓冲满时把缺口传给后续帧。source_snapshot 中 video_clock 和 audio_clock 的 timebase_hz 是记录时间基（MP4 为 mdhd，G.726 包用采样时钟），不是声称设备时钟准确；没有有效样本的轨道 valid 为 false。
 - 用 python3 -u scripts/unix/soak-recording-v4.py --control 启动独立回环引擎。再设 V4_ENGINE_ROOT 为旧工作树路径重复一次。脚本启动 RTMP 源，等待真实拉流读到数据，依次停止、重建、模拟迟到清理并最终核对停流。只有 TestExternalRelayControl 明确 PASS 才计入。此用例不是 24 小时长跑。
-- 摄像头自动清理只对已取得会话标识的 lalmax 拉流操作。RTMPPULL 和 RTSPPULL 使用组锁内按会话匹配的 kick_session，失败不降级为按名停止。其他标识仅能先核对再请求，确认响应并记录 conditional_stop_guaranteed=false；不能消除旧引擎在查询和停止之间换会话的风险。显式管理删除不等同于自动回收。
+- 摄像头自动清理只对已取得会话标识的 lalmax 拉流操作。RTMPPULL 和 RTSPPULL 使用组锁内按会话匹配的 kick_session，失败不降级为按名停止。其他标识无法证明可原子停止，lalmax 适配器返回错误并保留拉流，需手动确认和回收。显式管理删除不等同于自动回收。
 - 每轮长跑要看三个子测试的终态和外层退出码。进程仍存活不代表三路均正常；任何一路已报错都不能判为通过。
+
+### 联合回归（包含在 v5 脚本中）
+
+- Issue259JTHTTP 使用真实内嵌引擎、计划调度、SQLite 和认证 HTTP 路由。模拟终端直接向允许列表中的 TCP 入口发送 H.264/G.711A。分别验证活动和归档检索的 camera_id、stream_id、总数，锁定后拒删，从片段开始后 200 ms 查询归档时间轴、播放列表和导出，FFmpeg 通过 HTTP 下载、HLS 与导出地址分别双轨解码。Issue259WindowOverlap 检查半开区间交集查询及与普通列表的缓存隔离。没有直接注入录像行，不包含 JT808 注册或浏览器 UI。
+- Issue259UDPBoundary、Issue259UDPReuse 覆盖分片丢失、乱序、重复、序号回绕和用途切换。UDP 按源地址端口与 SIM 通道绑定用途；复用同一端点切换用途前须静默一个 UDP 空闲周期（默认 15 秒），否则持续拒收，或换源端口。过期后协议没有会话号，不能识别任意延迟的旧包。此策略不负责重传。
+- Issue259DualPlanRebind 用 SQLite 双计划和模拟媒体组，验证 C 从 A 转到 B 时两任务换代、事件接替和观看不中断。Issue259SustainedPressure 暂停录像消费，两个观看者接收 3001 帧，核验录像丢失计数和缺口后的 IDR 恢复。120 秒是媒体时长，不是物理慢盘实测。

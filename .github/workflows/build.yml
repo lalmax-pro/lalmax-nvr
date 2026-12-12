@@ -165,6 +165,13 @@ jobs:
       - name: Test SFU Meet UI
         run: node --test tools/sfu-meet/web/app.test.cjs
 
+      - name: Install recording test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg
+          ffmpeg -version
+          ffprobe -version
+
       - name: Test
         run: go test -race -timeout 30m -coverprofile=coverage.out ./...
 

@@ -272,8 +272,7 @@ func TestIssue259RelaySessionGuard(t *testing.T) {
 	require.NoError(t, StopPullSession(ctx, e, "cam", "old"))
 	require.Error(t, StopPullSession(ctx, e, "offline", "new"))
 	require.Empty(t, stops)
-	require.NoError(t, StopPullSession(ctx, e, "cam", "new"))
-	require.Len(t, stops, 1)
-	require.Equal(t, "new", <-stops)
-	require.ErrorContains(t, StopPullSession(ctx, e, "raced", "new"), "did not confirm")
+	require.ErrorContains(t, StopPullSession(ctx, e, "cam", "new"), "atomic session stop")
+	require.ErrorContains(t, StopPullSession(ctx, e, "raced", "new"), "atomic session stop")
+	require.Empty(t, stops, "must not issue a name-only stop even when the precheck matches")
 }

@@ -57,7 +57,13 @@ func (a *App) Run(parent context.Context) (runErr error) {
 		}
 		return fmt.Errorf("listen HTTP: %w", err)
 	}
-	defer listener.Close()
+	// Serve owns the listener once launched. Closing it before Shutdown
+	// races the server's graceful drain when a signal arrives during startup.
+	defer func() {
+		if starting {
+			_ = listener.Close()
+		}
+	}()
 	if a.apiHandler != nil && a.watcher != nil {
 		a.apiHandler.SetConfigWatcher(a.watcher)
 	}

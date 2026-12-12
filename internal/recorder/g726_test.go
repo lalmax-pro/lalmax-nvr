@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/bluenviron/gortsplib/v5"
+	"github.com/bluenviron/gortsplib/v5/pkg/base"
 	"github.com/bluenviron/gortsplib/v5/pkg/description"
 	"github.com/bluenviron/gortsplib/v5/pkg/format"
 	"github.com/bluenviron/mediacommon/v2/pkg/codecs/h264"
@@ -24,6 +25,22 @@ import (
 	"github.com/pion/rtp"
 	"github.com/stretchr/testify/require"
 )
+
+// OnPlay runs before gortsplib registers the active reader. RTP-Info is
+// populated after readerSetActive; only then can the first packet be sent.
+type g726FixtureServer struct {
+	*testRTSPServer
+	ready chan struct{}
+}
+
+func (s *g726FixtureServer) OnResponse(_ *gortsplib.ServerConn, r *base.Response) {
+	if _, ok := r.Header["RTP-Info"]; ok {
+		select {
+		case s.ready <- struct{}{}:
+		default:
+		}
+	}
+}
 
 func TestG726RTSPArchive(t *testing.T) {
 	for _, external := range []bool{false, true} {
@@ -92,7 +109,7 @@ func testG726RTSPArchive(t *testing.T, external, high bool, rate int, relay, enc
 		{Type: description.MediaTypeVideo, Formats: []format.Format{video}},
 		{Type: description.MediaTypeAudio, Formats: []format.Format{&format.G726{PayloadTyp: 97, BitRate: rate, BigEndian: high}}},
 	}}
-	s := &testRTSPServer{playCh: make(chan struct{})}
+	s := &g726FixtureServer{testRTSPServer: &testRTSPServer{playCh: make(chan struct{})}, ready: make(chan struct{}, 1)}
 	addr := fmt.Sprintf("127.0.0.1:%d", findPort(t))
 	url := "rtsp://" + addr + "/test"
 	var write func(*description.Media, *rtp.Packet) error
@@ -151,7 +168,11 @@ func testG726RTSPArchive(t *testing.T, external, high bool, rate int, relay, enc
 	require.NoError(t, rec.Start(context.Background()))
 	defer rec.Stop()
 	if relay == "" {
-		s.waitPlay(t, 4*time.Second)
+		select {
+		case <-s.ready:
+		case <-time.After(4 * time.Second):
+			t.Fatal("RTSP reader not active")
+		}
 	} else {
 		require.Eventually(t, func() bool { return raw() != nil }, 4*time.Second, 10*time.Millisecond)
 		time.Sleep(150 * time.Millisecond)

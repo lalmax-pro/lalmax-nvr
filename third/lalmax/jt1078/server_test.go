@@ -824,3 +824,60 @@ func TestIssue259PlaybackPublication(t *testing.T) {
 		t.Fatal("terminal playback entered live group")
 	}
 }
+
+func TestIssue259UDPBoundary(t *testing.T) {
+	host := newFakeHost()
+	s := NewServer(":0", host)
+	defer s.Shutdown()
+	s.SetAuthorizer(playbackGrant{})
+	send := func(seq uint16, part SubcontractType, value byte) {
+		s.handleDatagram(encodePacket(t, Packet{Flag: Flag{V: 2, CC: 1, M: 1, PT: PTG711A}, Sim: "1003", LogicChannel: 1, Seq: seq, DataType: DataTypeA, SubcontractType: part, Timestamp: uint64(value) * 20, Body: []byte{value}}))
+	}
+	send(65532, SubcontractTypeFirst, 1)
+	send(65534, SubcontractTypeLast, 3)   // missing middle
+	send(65533, SubcontractTypeMiddle, 2) // late
+	send(65535, SubcontractTypeAtomic, 4)
+	send(0, SubcontractTypeAtomic, 5)
+	send(65535, SubcontractTypeAtomic, 4) // duplicate after wrap
+	send(1, SubcontractTypeAtomic, 6)
+	s.SetAuthorizer(NewAllowlistAuthorizer([]string{"1003_1"}))
+	send(2, SubcontractTypeAtomic, 7) // delayed playback must not become live
+	if host.pub("1003_1") != nil {
+		t.Fatal("late playback became live")
+	}
+	pub := host.pub("jt-playback-1003_1")
+	if pub == nil {
+		t.Fatal("playback not published")
+	}
+	for until := time.Now().Add(time.Second); time.Now().Before(until); time.Sleep(time.Millisecond) {
+		a := pub.snapshot()
+		if len(a) > 0 && a[len(a)-1].Payload[0] == 6 {
+			if len(a) != 3 || a[0].Payload[0] != 4 || a[1].Payload[0] != 5 {
+				t.Fatalf("unexpected output: %+v", a)
+			}
+			return
+		}
+	}
+	t.Fatal("no clean recovery after loss")
+}
+
+func TestIssue259UDPReuse(t *testing.T) {
+	s := NewServer(":0", newFakeHost(), WithUDP("127.0.0.1:0", time.Second))
+	defer s.Shutdown()
+	now := time.Now()
+	p := Packet{Sim: "1003", LogicChannel: 1, DataType: DataTypeI, Seq: 10}
+	if !s.acceptUDP("old", "jt-playback-1003_1", p, now) {
+		t.Fatal("first grant refused")
+	}
+	p.Seq++
+	if s.acceptUDP("old", "1003_1", p, now.Add(time.Millisecond)) {
+		t.Fatal("changed purpose on a hot endpoint")
+	}
+	if !s.acceptUDP("new", "1003_1", p, now.Add(2*time.Millisecond)) {
+		t.Fatal("independent live endpoint blocked")
+	}
+	s.expireUDPFlows(now.Add(2 * time.Second))
+	if len(s.udpFlows) != 0 || !s.acceptUDP("old", "1003_1", p, now.Add(3*time.Second)) {
+		t.Fatal("quiet sender could not start a fresh session")
+	}
+}

@@ -3,12 +3,17 @@ package recorder
 import (
 	"context"
 	"errors"
+	"path/filepath"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/lalmax-pro/lalmax-nvr/internal/config"
 	"github.com/lalmax-pro/lalmax-nvr/internal/media"
 	"github.com/lalmax-pro/lalmax-nvr/internal/model"
+	"github.com/lalmax-pro/lalmax-nvr/internal/storage"
+	"github.com/q191201771/lal/pkg/avc"
+	"github.com/q191201771/lal/pkg/base"
 	"github.com/stretchr/testify/require"
 )
 
@@ -196,4 +201,101 @@ func TestIssue259SchedulerStaleScan(t *testing.T) {
 	s.SetAliveStreams(func(context.Context) ([]string, error) { return nil, nil })
 	s.check(ctx)
 	require.Nil(t, tasks.Recorder(id), "fresh scan must still stop a departed stream")
+}
+
+func TestIssue259DualPlanRebind(t *testing.T) {
+	ctx := t.Context()
+	db, err := storage.New(filepath.Join(t.TempDir(), "dual.db"))
+	require.NoError(t, err)
+	defer db.Close()
+	require.NoError(t, db.Init(ctx))
+	require.NoError(t, db.UpsertCamera(ctx, "C", "C", "rtsp", "h264", "", "", "", true, "", "", ""))
+	require.NoError(t, db.SetCameraStream(ctx, "C", "A"))
+	engine := &schedulerLiveEngine{stubTaskEngine: &stubTaskEngine{byID: map[string]*media.StreamInfo{}}}
+	plan := func(id, mode string) {
+		require.NoError(t, db.UpsertRecordingPlan(ctx, &storage.RecordingPlan{StreamID: id, Mode: mode, Enabled: true}))
+	}
+	for _, id := range []string{"A", "B"} {
+		engine.byID[id] = &media.StreamInfo{StreamID: id, Active: true, VideoCodec: "h264"}
+		plan(id, storage.RecordingModeContinuous)
+	}
+	tasks := NewTaskManager(engine, nil, nil, nil, nil, time.Minute)
+	defer tasks.StopAll()
+	tasks.SetOwnerFunc(func(id string) StreamOwner {
+		b, e := db.GetStreamBinding(ctx, id)
+		require.NoError(t, e)
+		if b == nil {
+			return StreamOwner{CameraID: id}
+		}
+		return StreamOwner{CameraID: b.CameraID, BindingRevision: b.Revision}
+	})
+	s := NewRecordingScheduler(db)
+	s.SetTasks(tasks)
+	s.SetAliveStreams(func(context.Context) ([]string, error) { return []string{"A", "B"}, nil })
+	event := true
+	s.SetEventActive(func(id string) bool { return id == "B" && event })
+	check := func(a, b string) (*H264Recorder, *H264Recorder) {
+		t.Helper()
+		require.False(t, s.check(ctx))
+		require.ElementsMatch(t, []string{"A", "B"}, tasks.RunningIDs())
+		ra, rb := tasks.Recorder("A").(*H264Recorder), tasks.Recorder("B").(*H264Recorder)
+		require.Equal(t, a, ra.cfg.CameraID)
+		require.Equal(t, b, rb.cfg.CameraID)
+		return ra, rb
+	}
+	oldA, oldB := check("C", "B")
+	// Viewers subscribe to the group, never to a replaceable disk task.
+	store, e := storage.NewManager(t.TempDir())
+	require.NoError(t, e)
+	w := NewGroupWriter(store, nil, nil, nil, time.Hour)
+	defer w.Close()
+	g := &fakeGroup{}
+	w.groups = singleGroup{name: "B", group: g}
+	w.SetShouldWrite(func(string) bool { return false })
+	w.AttachCamera(config.CameraConfig{ID: "B", Protocol: "rtsp", Encoding: "h264", Enabled: true})
+	_, _, _, _, hub, _ := w.StreamInfo("B")
+	require.NotNil(t, hub)
+	frames := make(chan int64, 8)
+	for _, id := range []string{"v1", "v2"} {
+		require.NoError(t, hub.Subscribe(id, func(pts int64, _ [][]byte) { frames <- pts }))
+		defer hub.Unsubscribe(id)
+	}
+	view := func(ms uint32, n int) {
+		t.Helper()
+		g.push(queueFrame(ms, true))
+		for i := 0; i < n; i++ {
+			select {
+			case pts := <-frames:
+				require.Equal(t, int64(ms), pts)
+			case <-time.After(time.Second):
+				t.Fatal("live frame missing")
+			}
+		}
+	}
+	seq, e := avc.BuildSeqHeaderFromSpsPps(groupTestSPS, groupTestPPS)
+	require.NoError(t, e)
+	g.push(base.RtmpMsg{Header: base.RtmpHeader{MsgTypeId: base.RtmpTypeIdVideo}, Payload: seq})
+	view(0, 2)
+	require.NoError(t, db.SetCameraStreamIfCurrent(ctx, "C", "B", "A"))
+	a, b := check("A", "C")
+	require.NotSame(t, oldA, a)
+	require.NotSame(t, oldB, b)
+	for _, old := range []*H264Recorder{oldA, oldB} {
+		select {
+		case <-old.done:
+		default:
+			t.Fatal("old generation still running")
+		}
+	}
+	plan("B", storage.RecordingModeEvent)
+	view(40, 2)
+	hub.Unsubscribe("v1")
+	_, during := check("A", "C")
+	require.Same(t, b, during)
+	event = false
+	require.False(t, s.check(ctx))
+	require.Equal(t, []string{"A"}, tasks.RunningIDs())
+	require.Same(t, a, tasks.Recorder("A"))
+	view(80, 1)
+	require.Zero(t, engine.upstreamStops.Load())
 }

@@ -84,6 +84,7 @@ type SegmentMeta struct {
 }
 
 type RecordingFilter struct {
+	Overlap   bool   // Select segments intersecting [StartTime, EndTime), not just starts in the window.
 	StreamID  string // Exact recorded stream; fall back to camera_id only for legacy rows.
 	CameraID  string
 	StartTime time.Time

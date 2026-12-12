@@ -135,6 +135,7 @@ type Server struct {
 	conns      map[net.Conn]struct{}
 	authorizer StreamAuthorizer
 	denied     map[string]struct{}
+	udpFlows   map[udpFlowKey]*udpFlow
 }
 
 func NewServer(addr string, host customizePubHost, opts ...ServerOption) *Server {
@@ -346,6 +347,7 @@ func (s *Server) runUDP(ctx context.Context) {
 				return
 			case <-ticker.C:
 				s.hub.reapUDP(s.udpIdle)
+				s.expireUDPFlows(time.Now())
 			}
 		}
 	}()
@@ -356,9 +358,9 @@ func (s *Server) runUDP(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
-		n, _, err := pc.ReadFrom(buf)
+		n, peer, err := pc.ReadFrom(buf)
 		if n > 0 {
-			s.handleDatagram(append([]byte(nil), buf[:n]...))
+			s.handleDatagramFrom(peer.String(), append([]byte(nil), buf[:n]...))
 		}
 		if err != nil {
 			if ctx.Err() != nil || errors.Is(err, net.ErrClosed) {
@@ -458,7 +460,66 @@ func (s *Server) handleConn(ctx context.Context, conn net.Conn) {
 	}
 }
 
-func (s *Server) handleDatagram(data []byte) {
+type udpFlowKey struct{ peer, channel string }
+type udpFlow struct {
+	publication string
+	last        time.Time
+	tracks      [2]struct {
+		seen      bool
+		seq       uint16
+		timestamp uint64
+	}
+}
+
+func (s *Server) expireUDPFlows(now time.Time) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for key, f := range s.udpFlows {
+		if now.Sub(f.last) >= s.udpIdle {
+			delete(s.udpFlows, key)
+		}
+	}
+}
+
+// UDP carries no purpose identifier. Pin a sender/channel to its original
+// publication until quiet. A new source port can start immediately.
+func (s *Server) acceptUDP(peer, name string, pkt Packet, now time.Time) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	key := udpFlowKey{peer, pkt.StreamName()}
+	f := s.udpFlows[key]
+	if f == nil || now.Sub(f.last) >= s.udpIdle {
+		if name == "" {
+			return false
+		}
+		if s.udpFlows == nil {
+			s.udpFlows = make(map[udpFlowKey]*udpFlow)
+		}
+		if f == nil && len(s.udpFlows) >= 16384 {
+			return false
+		}
+		f = &udpFlow{publication: name}
+		s.udpFlows[key] = f
+	}
+	f.last = now
+	if name != f.publication {
+		return false
+	}
+	// Track audio and video separately. Some devices send zero for every
+	// atomic packet; accept advancing timestamps from those senders.
+	track := &f.tracks[0]
+	if pkt.DataType == DataTypeA {
+		track = &f.tracks[1]
+	}
+	if track.seen && int16(pkt.Seq-track.seq) <= 0 && !(pkt.Seq == 0 && track.seq == 0 && pkt.Timestamp > track.timestamp && pkt.SubcontractType == SubcontractTypeAtomic) {
+		return false
+	}
+	track.seen, track.seq, track.timestamp = true, pkt.Seq, pkt.Timestamp
+	return true
+}
+
+func (s *Server) handleDatagram(data []byte) { s.handleDatagramFrom("", data) }
+func (s *Server) handleDatagramFrom(peer string, data []byte) {
 	remain := data
 	for len(remain) > 0 {
 		pkt, next, err := s.readPacket(remain, 0)
@@ -484,7 +545,7 @@ func (s *Server) handleDatagram(data []byte) {
 		}
 		remain = next
 		name := s.publication(pkt.StreamName())
-		if name == "" {
+		if !s.acceptUDP(peer, name, pkt, time.Now()) {
 			continue
 		}
 		ch, acqErr := s.hub.touchUDP(name)
