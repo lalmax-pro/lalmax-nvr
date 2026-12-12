@@ -10,7 +10,74 @@ import (
 
 	"github.com/emiago/sipgo/sip"
 	"github.com/lalmax-pro/lalmax-nvr/internal/storage"
+	"github.com/stretchr/testify/require"
 )
+
+func TestDeleteOfflineDeviceWhilePeerIgnoresBYE(t *testing.T) {
+	for _, receiverFails := range []bool{false, true} {
+		name := "receiver_stopped"
+		if receiverFails {
+			name = "receiver_stop_failed"
+		}
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			db, err := storage.New(filepath.Join(t.TempDir(), "offline-cleanup.db"))
+			require.NoError(t, err)
+			defer db.Close()
+			require.NoError(t, db.Init(ctx))
+
+			f := newCleanupFixture(t)
+			stream := f.stream
+			deviceID, channelID := stream.DeviceID, stream.ChannelID
+			key := playStreamKey(deviceID, channelID)
+			f.api.store.db = db
+			dev, ok := f.api.store.Load(deviceID)
+			require.True(t, ok)
+			require.NoError(t, f.api.store.SaveDevice(deviceID, dev))
+			f.api.streams = globalStreams
+			globalStreams.storeStream(key, stream)
+			defer globalStreams.deleteStream(key)
+			if receiverFails {
+				f.media.stopRTPErr = errors.New("local receiver could not be closed")
+			}
+
+			f.api.logout(deviceID)
+			bye := cleanupReceive(t, f.requests) // Deliberately send no response.
+			require.Equal(t, sip.BYE, bye.request.Method)
+			require.Equal(t, []string{"receiver-A"}, f.media.stopped)
+			observer := &Server{store: f.api.store, gb: f.api, db: db}
+			device := observer.ListDevices()[0]
+			channel := device["channels"].([]map[string]interface{})[0]
+			require.Equal(t, false, device["is_online"])
+			require.Equal(t, false, channel["dialog_closed"])
+			require.Equal(t, !receiverFails, channel["media_stopped"])
+
+			if receiverFails {
+				require.ErrorIs(t, f.api.store.DeleteOfflineDevice(deviceID), ErrDeviceHasActiveStream)
+				require.True(t, globalStreams.hasTrackedSession(deviceID, channelID))
+				_, err = db.GetGB28181Device(ctx, deviceID)
+				require.NoError(t, err)
+				return
+			}
+
+			done := stream.stopDone
+			require.NoError(t, f.api.store.DeleteOfflineDevice(deviceID))
+			cleanupReceive(t, done) // The transaction should be canceled, not timed out.
+			require.False(t, stream.dialogClosed.Load(), "deletion did not receive a remote confirmation")
+			require.False(t, globalStreams.hasTrackedSession(deviceID, channelID))
+			_, err = db.GetGB28181Device(ctx, deviceID)
+			require.ErrorIs(t, err, sql.ErrNoRows)
+
+			replacement := &Streams{DeviceID: deviceID, ChannelID: channelID, CallID: "replacement"}
+			globalStreams.storeStream(key, replacement)
+			late := sip.NewResponseFromRequest(bye.request, 200, "OK", nil)
+			require.False(t, f.api.handleLatePlayByeResponse(late))
+			current, ok := globalStreams.loadStream(key)
+			require.True(t, ok)
+			require.Same(t, replacement, current)
+		})
+	}
+}
 
 func TestDeleteOfflineGB28181DevicePreservesOnlineRegistration(t *testing.T) {
 	db, err := storage.New(filepath.Join(t.TempDir(), "devices.db"))

@@ -31,6 +31,8 @@ import (
 	"github.com/lalmax-pro/lalmax-nvr/internal/media"
 	"github.com/lalmax-pro/lalmax-nvr/internal/model"
 	"github.com/lalmax-pro/lalmax-nvr/internal/storage"
+
+	"github.com/stretchr/testify/require"
 )
 
 // ==================== request helpers ====================
@@ -2934,9 +2936,9 @@ func TestApi2SysCameraStartStopErrors(t *testing.T) {
 	rr = doRequest(t, h.Routes(), "POST", "/api/cameras/missing/pause-recording", nil, "", "")
 	api2sysStatus(t, rr, http.StatusNotFound)
 
-	// Resume reports an untyped "not paused" error when no recorder is paused.
+	// An unknown camera cannot have a durable pause to clear.
 	rr = doRequest(t, h.Routes(), "POST", "/api/cameras/missing/resume-recording", nil, "", "")
-	api2sysStatus(t, rr, http.StatusInternalServerError)
+	api2sysStatus(t, rr, http.StatusNotFound)
 
 	// A disabled camera reports a disabled error on start.
 	disabled := api2sysCreateCamera(t, h, `{"name":"Disabled","protocol":"http","url":"http://127.0.0.1:1/snap.jpg","enabled":false}`)
@@ -2947,12 +2949,17 @@ func TestApi2SysCameraStartStopErrors(t *testing.T) {
 		t.Fatalf("unexpected disabled error: %v", body)
 	}
 
-	// Pause/resume on a camera without a recorder surfaces a not-found error
-	// and exercise the recording-plan toggle path.
+	// A known camera can remember manual intent without a running recorder.
 	rr = doRequest(t, h.Routes(), "POST", "/api/cameras/"+disabled.ID+"/pause-recording", nil, "", "")
-	api2sysStatus(t, rr, http.StatusNotFound)
+	api2sysStatus(t, rr, http.StatusOK)
+	rr = doRequest(t, h.Routes(), "GET", "/api/cameras/"+disabled.ID, nil, "", "")
+	api2sysStatus(t, rr, http.StatusOK)
+	require.Equal(t, true, api2sysJSON(t, rr)["recording_paused"])
 	rr = doRequest(t, h.Routes(), "POST", "/api/cameras/"+disabled.ID+"/resume-recording", nil, "", "")
-	api2sysStatus(t, rr, http.StatusInternalServerError)
+	api2sysStatus(t, rr, http.StatusOK)
+	rr = doRequest(t, h.Routes(), "GET", "/api/cameras/"+disabled.ID, nil, "", "")
+	api2sysStatus(t, rr, http.StatusOK)
+	require.Equal(t, false, api2sysJSON(t, rr)["recording_paused"])
 
 	// Pause/resume flip an existing recording plan.
 	planRow := api2sysCreateCamera(t, h, `{"name":"Plan Cam","protocol":"http","url":"http://127.0.0.1:1/snap.jpg","enabled":false}`)
@@ -2962,7 +2969,7 @@ func TestApi2SysCameraStartStopErrors(t *testing.T) {
 		t.Fatalf("failed to seed plan: %v", err)
 	}
 	rr = doRequest(t, h.Routes(), "POST", "/api/cameras/"+planRow.ID+"/pause-recording", nil, "", "")
-	api2sysStatus(t, rr, http.StatusNotFound)
+	api2sysStatus(t, rr, http.StatusOK)
 	plan, err := h.db.GetRecordingPlanByStream(context.Background(), planRow.ID)
 	if err != nil || plan == nil {
 		t.Fatalf("plan lookup failed: %+v %v", plan, err)
@@ -3518,12 +3525,18 @@ func TestApi2SysCreateCameraEncodingAndLegacyErrors(t *testing.T) {
 		strings.NewReader(`{"name":"Bad URL","protocol":"http","url":"not-a-url"}`), "", "")
 	api2sysStatus(t, rr, http.StatusBadRequest)
 
-	// Metadata persistence failure is tolerated and still returns the camera.
+	// Creation returns the metadata committed with the camera.
 	rr = doRequest(t, h.Routes(), "POST", "/api/cameras", strings.NewReader(`{
-		"name":"Meta Fail","protocol":"http","url":"http://127.0.0.1:1/s.jpg","enabled":false,
+		"name":"With Metadata","protocol":"http","url":"http://127.0.0.1:1/s.jpg","enabled":false,
 		"description":"d","location":"l","brand":"b","model":"m","serial_number":"s","profile_name":"p"
 	}`), "", "")
 	api2sysStatus(t, rr, http.StatusCreated)
+	var created storage.CameraRow
+	parseJSON(t, rr, &created)
+	if created.Description != "d" || created.Location != "l" || created.Brand != "b" ||
+		created.Model != "m" || created.SerialNumber != "s" || created.ProfileName != "p" {
+		t.Fatalf("camera metadata not returned: %+v", created)
+	}
 }
 
 func TestApi2SysCameraConfigExtrasInjection(t *testing.T) {
@@ -3623,7 +3636,7 @@ func TestApi2SysDirectDeleteAndPlanHelpers(t *testing.T) {
 
 	// Direct helper calls with a fully nil handler.
 	var nilHandler Handler
-	if err := nilHandler.archiveCameraRecord(ctx, "x"); err != nil {
+	if err := nilHandler.cameraCommands().Port.Archive(ctx, "x"); err != nil {
 		t.Fatalf("nil handler archive should be a no-op: %v", err)
 	}
 	if err := nilHandler.setStreamRecordingEnabled(nil, "x", false); err != nil {
@@ -3639,7 +3652,7 @@ func TestApi2SysDirectDeleteAndPlanHelpers(t *testing.T) {
 	if err := failing.permanentlyDeleteCamera(ctx, "closed"); err == nil {
 		t.Fatal("expected permanent delete error on closed db")
 	}
-	if err := failing.archiveCameraRecord(ctx, "closed"); err == nil {
+	if err := failing.cameraCommands().Port.Archive(ctx, "closed"); err == nil {
 		t.Fatal("expected archive error on closed db")
 	}
 

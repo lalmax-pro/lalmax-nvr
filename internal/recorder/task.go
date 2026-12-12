@@ -9,6 +9,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/lalmax-pro/lalmax-nvr/internal/application/recording"
+	"github.com/lalmax-pro/lalmax-nvr/internal/config"
 	"github.com/lalmax-pro/lalmax-nvr/internal/event"
 	"github.com/lalmax-pro/lalmax-nvr/internal/media"
 	"github.com/lalmax-pro/lalmax-nvr/internal/metrics"
@@ -29,16 +31,18 @@ const (
 	ReasonDeviceStopped = "device_stopped"
 	ReasonStreamDown    = "stream_down"
 	ReasonUnbind        = "unbind"
+	ReasonGroupHandoff  = "group_handoff"
 	ReasonShutdown      = "shutdown"
 )
 
 // StreamOwner describes who a record task writes as.
 type StreamOwner struct {
-	CameraID     string
-	Name         string
-	Encoding     string
-	AudioEnabled bool
-	RTSPURL      string
+	BindingRevision string
+	CameraID        string
+	Name            string
+	Encoding        string
+	AudioEnabled    bool
+	RTSPURL         string
 }
 
 // StreamOwnerFunc resolves a stream to a recording owner. CameraID may equal StreamID for plan-only streams.
@@ -47,25 +51,54 @@ type StreamOwnerFunc func(streamID string) StreamOwner
 // TaskManager owns in-process record tasks keyed by stream_id.
 // A task exists only while a plan (or event window) wants the stream written to disk.
 type TaskManager struct {
-	engine     media.Engine
-	store      SegmentStore
-	db         RecordingDB
-	metrics    *metrics.Metrics
-	eventBus   *event.EventBus
-	segmentDur time.Duration
-	ownerOf    StreamOwnerFunc
-	sourceTime func(context.Context, string) (bool, error)
-	shouldRec  func(streamID string) bool
-	playURL    func(ctx context.Context, streamID string) string
-	planMode   func(streamID string) (string, bool)
-	adaptEvery func(streamID string) time.Duration
-	skip       func(streamID string) bool
-	onStart    func(streamID string, rec model.Recorder)
-	onStop     func(streamID string, rec model.Recorder)
+	recordingEngine config.RecordingEngine
+	recordingRoute  string
+	allowVideoOnly  bool
+	profiles        map[string]config.RecordingProfile
+	engine          media.Engine
+	store           SegmentStore
+	db              RecordingDB
+	metrics         *metrics.Metrics
+	eventBus        *event.EventBus
+	segmentDur      time.Duration
+	ownerOf         StreamOwnerFunc
+	sourceTime      func(context.Context, string) (bool, error)
+	shouldRec       func(streamID string) bool
+	playURL         func(ctx context.Context, streamID string) string
+	planMode        func(streamID string) (string, bool)
+	adaptEvery      func(streamID string) time.Duration
+	skip            func(streamID string) bool
+	onStart         func(streamID string, rec model.Recorder)
+	onStop          func(streamID string, rec model.Recorder)
 
 	mu              sync.Mutex
 	tasks           map[string]model.Recorder
 	explicitDerived map[string]bool // operator-owned derived recording tasks
+	transitions     map[string]*taskTransition
+	notifications   map[string][]taskNotification
+}
+
+// A transition reserves one stream through construction/start or through the
+// end of Stop. The result is immutable once done is closed.
+type taskTransition struct {
+	done     chan struct{}
+	stopping bool
+	rec      model.Recorder
+	err      error
+}
+
+func (t *taskTransition) wait(ctx context.Context) error {
+	select {
+	case <-t.done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+type taskNotification struct {
+	hook func(string, model.Recorder)
+	rec  model.Recorder
 }
 
 func NewTaskManager(engine media.Engine, store SegmentStore, db RecordingDB, m *metrics.Metrics, bus *event.EventBus, segmentDur time.Duration) *TaskManager {
@@ -73,14 +106,16 @@ func NewTaskManager(engine media.Engine, store SegmentStore, db RecordingDB, m *
 		segmentDur = DefaultSegmentDur
 	}
 	return &TaskManager{
-		engine:     engine,
-		store:      store,
-		db:         db,
-		metrics:    m,
-		eventBus:   bus,
-		segmentDur: segmentDur,
-		tasks:      make(map[string]model.Recorder),
+		engine:          engine,
+		store:           store,
+		db:              db,
+		metrics:         m,
+		eventBus:        bus,
+		segmentDur:      segmentDur,
+		tasks:           make(map[string]model.Recorder),
 		explicitDerived: make(map[string]bool),
+		transitions:     make(map[string]*taskTransition),
+		notifications:   make(map[string][]taskNotification),
 	}
 }
 
@@ -131,7 +166,11 @@ func (m *TaskManager) SetSkip(fn func(streamID string) bool) {
 	m.mu.Unlock()
 }
 
-// SetLifecycleHooks observes task start and stop. onStop runs before the recorder is stopped.
+// SetLifecycleHooks observes completed task starts and stops. Notifications
+// run in transition order per stream, outside the lifecycle reservation and
+// manager mutex. A hook can call back into the manager; any notifications it
+// causes for the same stream are delivered after the current hook returns.
+// A notification describes its recorder, not necessarily the current task.
 func (m *TaskManager) SetLifecycleHooks(onStart, onStop func(streamID string, rec model.Recorder)) {
 	m.mu.Lock()
 	m.onStart = onStart
@@ -156,6 +195,9 @@ func (m *TaskManager) ensure(ctx context.Context, streamID string, explicitDeriv
 		return fmt.Errorf("record task manager not configured")
 	}
 	streamID = strings.TrimSpace(streamID)
+	if strings.HasPrefix(streamID, "jt-playback-") {
+		return nil
+	}
 	ctx, span := observability.StartBusinessSpan(ctx, "recording.task.ensure",
 		attribute.String("nvr.stream.id", streamID),
 	)
@@ -167,24 +209,72 @@ func (m *TaskManager) ensure(ctx context.Context, streamID string, explicitDeriv
 		return nil
 	}
 
-	m.mu.Lock()
-	if !explicitDerived && m.skip != nil && m.skip(streamID) {
+	var transition *taskTransition
+	var skip func(string) bool
+	for {
+		m.mu.Lock()
+		if busy := m.transitions[streamID]; busy != nil {
+			m.mu.Unlock()
+			if err := busy.wait(ctx); err != nil {
+				return err
+			}
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			continue
+		}
+		if m.tasks[streamID] != nil {
+			if explicitDerived {
+				m.explicitDerived[streamID] = true
+			}
+			m.mu.Unlock()
+			return nil
+		}
+		transition = &taskTransition{done: make(chan struct{})}
+		m.transitions[streamID] = transition
+		skip = m.skip
+		m.mu.Unlock()
+		break
+	}
+
+	// Publish the transition before checking ownership. A simultaneous group
+	// handoff either sees this transition or has already made Ensure ineligible.
+	// Do not call skip with m.mu held: it consults the camera manager.
+	if !explicitDerived && skip != nil && skip(streamID) {
+		m.mu.Lock()
+		m.finishTransitionLocked(streamID, transition, nil, nil)
 		m.mu.Unlock()
 		return nil
 	}
-	if _, ok := m.tasks[streamID]; ok {
+
+	rec, err := m.startRecorder(ctx, streamID)
+	m.mu.Lock()
+	drain := false
+	if err == nil {
+		m.tasks[streamID] = rec
 		if explicitDerived {
-			if m.explicitDerived == nil { m.explicitDerived = make(map[string]bool) }
 			m.explicitDerived[streamID] = true
 		}
-		m.mu.Unlock()
-		return nil
+		if m.metrics != nil {
+			m.metrics.ActiveCameras.Inc()
+		}
+		drain = m.enqueueNotificationLocked(streamID, m.onStart, rec)
 	}
+	m.finishTransitionLocked(streamID, transition, rec, err)
 	m.mu.Unlock()
+	if drain {
+		m.drainNotifications(streamID)
+	}
+	if err == nil {
+		taskLogger.InfoContext(ctx, "record task started", "stream_id", streamID)
+	}
+	return err
+}
 
+func (m *TaskManager) startRecorder(ctx context.Context, streamID string) (model.Recorder, error) {
 	rec, err := m.newRecorder(ctx, streamID)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	recorderCtx, recorderSpan := observability.StartBusinessSpan(ctx, "recorder.start",
 		attribute.String("nvr.stream.id", streamID),
@@ -192,38 +282,17 @@ func (m *TaskManager) ensure(ctx context.Context, streamID string, explicitDeriv
 	err = rec.Start(recorderCtx)
 	observability.EndBusinessSpan(recorderSpan, err)
 	if err != nil {
-		return fmt.Errorf("start record task %q: %w", streamID, err)
+		return nil, fmt.Errorf("start record task %q: %w", streamID, err)
 	}
-
-	m.mu.Lock()
-	if _, ok := m.tasks[streamID]; ok {
-		if explicitDerived {
-			if m.explicitDerived == nil { m.explicitDerived = make(map[string]bool) }
-			m.explicitDerived[streamID] = true
-		}
-		m.mu.Unlock()
-		_ = rec.Stop()
-		return nil
-	}
-	m.tasks[streamID] = rec
-	if explicitDerived {
-		if m.explicitDerived == nil { m.explicitDerived = make(map[string]bool) }
-		m.explicitDerived[streamID] = true
-	}
-	onStart := m.onStart
-	if m.metrics != nil {
-		m.metrics.ActiveCameras.Inc()
-	}
-	m.mu.Unlock()
-	if onStart != nil {
-		onStart(streamID, rec)
-	}
-	taskLogger.InfoContext(ctx, "record task started", "stream_id", streamID)
-	return nil
+	return rec, nil
 }
 
 // Stop tears down the record task and closes the in-process frame subscription.
-func (m *TaskManager) Stop(ctx context.Context, streamID, reason string) (retErr error) {
+func (m *TaskManager) Stop(ctx context.Context, streamID, reason string) error {
+	return m.stop(ctx, streamID, reason, nil)
+}
+
+func (m *TaskManager) stop(ctx context.Context, streamID, reason string, expected model.Recorder) (retErr error) {
 	if m == nil {
 		return nil
 	}
@@ -236,27 +305,101 @@ func (m *TaskManager) Stop(ctx context.Context, streamID, reason string) (retErr
 	if streamID == "" {
 		return nil
 	}
+
+	var rec model.Recorder
+	var transition *taskTransition
+	for {
+		m.mu.Lock()
+		rec = m.tasks[streamID]
+		if expected != nil && rec != expected {
+			m.mu.Unlock()
+			return nil // the generation we waited for is already gone
+		}
+		if busy := m.transitions[streamID]; busy != nil {
+			m.mu.Unlock()
+			if err := busy.wait(ctx); err != nil {
+				return err
+			}
+			if busy.stopping {
+				return busy.err // join this stop, not a subsequent generation
+			}
+			expected = busy.rec
+			if expected == nil {
+				return nil // start failed
+			}
+			continue
+		}
+		if rec == nil {
+			m.mu.Unlock()
+			return nil
+		}
+		transition = &taskTransition{done: make(chan struct{}), stopping: true}
+		m.transitions[streamID] = transition
+		m.mu.Unlock()
+		break
+	}
+
+	err := rec.Stop()
 	m.mu.Lock()
-	rec := m.tasks[streamID]
 	delete(m.tasks, streamID)
 	delete(m.explicitDerived, streamID)
-	onStop := m.onStop
-	if rec != nil && m.metrics != nil {
+	if m.metrics != nil {
 		m.metrics.ActiveCameras.Dec()
 	}
+	drain := m.enqueueNotificationLocked(streamID, m.onStop, rec)
+	m.finishTransitionLocked(streamID, transition, rec, err)
 	m.mu.Unlock()
-	if rec == nil {
-		return nil
+	if drain {
+		m.drainNotifications(streamID)
 	}
-	if onStop != nil {
-		onStop(streamID, rec)
-	}
-	if err := rec.Stop(); err != nil {
+	if err != nil {
 		taskLogger.Warn("record task stop failed", "stream_id", streamID, "reason", reason, "error", err)
 		return err
 	}
 	taskLogger.InfoContext(ctx, "record task stopped", "stream_id", streamID, "reason", reason)
 	return nil
+}
+
+func (m *TaskManager) finishTransitionLocked(streamID string, t *taskTransition, rec model.Recorder, err error) {
+	t.rec, t.err = rec, err
+	delete(m.transitions, streamID)
+	close(t.done)
+}
+
+// Map presence means a caller owns the drain, even while it is invoking the
+// last callback. Publish each notification before releasing its transition so
+// HasWriter includes an asynchronous start or stop still in progress.
+func (m *TaskManager) HasWriter(streamID string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.tasks[streamID] != nil || m.transitions[streamID] != nil
+}
+
+// an older hook can never be delivered after the new generation's hook.
+func (m *TaskManager) enqueueNotificationLocked(streamID string, hook func(string, model.Recorder), rec model.Recorder) bool {
+	if hook == nil {
+		return false
+	}
+	queue, draining := m.notifications[streamID]
+	m.notifications[streamID] = append(queue, taskNotification{hook: hook, rec: rec})
+	return !draining
+}
+
+func (m *TaskManager) drainNotifications(streamID string) {
+	for {
+		m.mu.Lock()
+		queue := m.notifications[streamID]
+		if len(queue) == 0 {
+			delete(m.notifications, streamID)
+			m.mu.Unlock()
+			return
+		}
+		next := queue[0]
+		queue[0] = taskNotification{}
+		m.notifications[streamID] = queue[1:]
+		m.mu.Unlock()
+		next.hook(streamID, next.rec)
+	}
 }
 
 func (m *TaskManager) Running(streamID string) bool {
@@ -284,8 +427,12 @@ func (m *TaskManager) Status() map[string]model.RecorderStatus {
 		return out
 	}
 	m.mu.Lock()
-	defer m.mu.Unlock()
+	tasks := make(map[string]model.Recorder, len(m.tasks))
 	for id, rec := range m.tasks {
+		tasks[id] = rec
+	}
+	m.mu.Unlock()
+	for id, rec := range tasks {
 		out[id] = rec.Status()
 	}
 	return out
@@ -295,7 +442,9 @@ func (m *TaskManager) Status() map[string]model.RecorderStatus {
 // operator owner, independent of a recording plan. Stream loss and an
 // explicit stop still tear down the task and clear ownership.
 func (m *TaskManager) IsExplicitDerived(streamID string) bool {
-	if m == nil { return false }
+	if m == nil {
+		return false
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.explicitDerived[streamID] && m.tasks[streamID] != nil
@@ -339,9 +488,14 @@ func (m *TaskManager) StopAll() {
 		return
 	}
 	m.mu.Lock()
-	ids := make([]string, 0, len(m.tasks))
+	ids := make([]string, 0, len(m.tasks)+len(m.transitions))
 	for id := range m.tasks {
 		ids = append(ids, id)
+	}
+	for id, t := range m.transitions {
+		if !t.stopping {
+			ids = append(ids, id)
+		}
 	}
 	m.mu.Unlock()
 	for _, id := range ids {
@@ -359,17 +513,36 @@ func (m *TaskManager) OnDeviceStopped(ctx context.Context, _, streamID string) {
 	_ = m.Stop(ctx, streamID, ReasonDeviceStopped)
 }
 
-// OnStreamDown stops the task; the scheduler will Ensure again if the plan is still active when the stream returns.
-func (m *TaskManager) OnStreamDown(ctx context.Context, streamID string) {
-	_ = m.Stop(ctx, streamID, ReasonStreamDown)
+// StopObservedPublisher retires only the task sampled before confirming
+// that its publisher disappeared. A missing task is not a wildcard.
+func (m *TaskManager) StopObservedPublisher(ctx context.Context, streamID string, expected model.Recorder) {
+	if expected != nil {
+		_ = m.stop(ctx, streamID, ReasonStreamDown, expected)
+	}
 }
 
-// OnStreamUp starts the task immediately when a plan wants this stream.
+// OnStreamDown stops recording for a departed publisher.
+func (m *TaskManager) OnStreamDown(ctx context.Context, streamID string) {
+	m.ObservePublisher(ctx, streamID, recording.StreamDown)
+}
+
+// OnStreamUp starts an eligible task immediately instead of waiting for a tick.
 func (m *TaskManager) OnStreamUp(ctx context.Context, streamID string) {
+	m.ObservePublisher(ctx, streamID, recording.StreamLive)
+}
+
+// ObservePublisher is the fast path for task-backed streams. A stop also
+// fences a writer still starting; do not rely on a RunningIDs snapshot here.
+// Group disk switches are reconciled separately by the scheduler.
+func (m *TaskManager) ObservePublisher(ctx context.Context, streamID string, state recording.StreamState) {
+	if state == recording.StreamDown {
+		_ = m.Stop(ctx, streamID, ReasonStreamDown)
+		return
+	}
 	m.mu.Lock()
 	fn := m.shouldRec
 	m.mu.Unlock()
-	if fn == nil || !fn(streamID) {
+	if !recording.Decide(recording.Input{Stream: state, PlanActive: fn != nil && fn(streamID)}).EnsureTask {
 		return
 	}
 	if err := m.Ensure(ctx, streamID); err != nil {
@@ -377,7 +550,34 @@ func (m *TaskManager) OnStreamUp(ctx context.Context, streamID string) {
 	}
 }
 
-func (m *TaskManager) newRecorder(ctx context.Context, streamID string) (model.Recorder, error) {
+// retireStaleOwner returns true when a running automatic task was selected
+// for replacement. A stream can retain its own plan after it leaves a camera,
+// but new segments must no longer be indexed under the former camera.
+func (m *TaskManager) retireStaleOwner(ctx context.Context, streamID string) (bool, error) {
+	m.mu.Lock()
+	rec, explicit := m.tasks[streamID], m.explicitDerived[streamID]
+	m.mu.Unlock()
+	if rec == nil || explicit {
+		return false, nil
+	}
+	var ownerID, revision string
+	switch r := rec.(type) {
+	case *pullRecorder:
+		ownerID, revision = r.owner.CameraID, r.owner.BindingRevision
+	case *H264Recorder:
+		ownerID, revision = r.cfg.CameraID, r.cfg.BindingRevision
+	case *H265Recorder:
+		ownerID, revision = r.cfg.CameraID, r.cfg.BindingRevision
+	default:
+		return false, nil
+	}
+	if current := m.streamOwner(streamID); ownerID == current.CameraID && revision == current.BindingRevision {
+		return false, nil
+	}
+	return true, m.stop(ctx, streamID, ReasonUnbind, rec)
+}
+
+func (m *TaskManager) streamOwner(streamID string) StreamOwner {
 	owner := StreamOwner{CameraID: streamID, Name: streamID, AudioEnabled: true}
 	m.mu.Lock()
 	ownerFn := m.ownerOf
@@ -388,7 +588,31 @@ func (m *TaskManager) newRecorder(ctx context.Context, streamID string) (model.R
 	if owner.CameraID == "" {
 		owner.CameraID = streamID
 	}
+	return owner
+}
+
+func (m *TaskManager) SetRecordingProfiles(profiles map[string]config.RecordingProfile) {
 	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.profiles = profiles
+}
+
+// SetRecordingRoute selects external recording transports before tasks start.
+func (m *TaskManager) SetRecordingRoute(engine config.RecordingEngine, route string, allowVideoOnly bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.recordingEngine = engine
+	m.recordingRoute = route
+	m.allowVideoOnly = allowVideoOnly
+}
+
+func (m *TaskManager) newRecorder(ctx context.Context, streamID string) (model.Recorder, error) {
+	owner := m.streamOwner(streamID)
+	m.mu.Lock()
+	engine := m.recordingEngine
+	route := m.recordingRoute
+	profile, pinned := m.profiles[streamID]
+	allowVideoOnly := m.allowVideoOnly
 	playURL := m.playURL
 	modeFn := m.planMode
 	adaptFn := m.adaptEvery
@@ -437,16 +661,38 @@ func (m *TaskManager) newRecorder(ctx context.Context, streamID string) (model.R
 		sid := streamID
 		frameSource = func(ctx context.Context) (media.FrameSubscription, error) {
 			return m.engine.SubscribeFrames(ctx, media.SubscribeFramesRequest{
-				StreamID:        sid,
-				AppName:         "live",
-				H264AccessUnits: encoding == string(model.FormatH264),
+				StreamID:         sid,
+				AppName:          "live",
+				VideoAccessUnits: true,
 			})
 		}
 	}
 
+	// External transport selection is explicit. Never fall through to RTSP on a failed probe.
+	_, external := m.engine.(*media.LalmaxHTTP)
+	if pinned {
+		if !external || !profile.ValidFor(engine) || !owner.AudioEnabled || profile.Video != encoding {
+			return nil, errors.New("stream does not match recording profile")
+		}
+		route = profile.Route
+		allowVideoOnly = false
+	}
+	if external {
+		frameSource = nil
+	}
+	if external && route != "rtsp" {
+		if gate != nil || preserveSourceTime {
+			return nil, errors.New("adaptive or source-clock recording needs an explicitly validated RTSP route")
+		}
+		routes := engine.Routes(route, profile.Audio)
+		if len(routes) == 0 {
+			return nil, errors.New("no compatible recording route for engine and tracks")
+		}
+		return &pullRecorder{expectedAudio: profile.Audio, manager: m, allowVideoOnly: allowVideoOnly, owner: owner, stream: streamID, codec: encoding, routes: routes}, nil
+	}
 	switch encoding {
 	case string(model.FormatH264):
-		return NewH264Recorder(H264Config{
+		return NewH264Recorder(H264Config{BindingRevision: owner.BindingRevision, RequireAudio: !allowVideoOnly, ExpectedAudio: profile.Audio,
 			CameraID:                 owner.CameraID,
 			StreamID:                 streamID,
 			RTSPURL:                  owner.RTSPURL,
@@ -456,19 +702,21 @@ func (m *TaskManager) newRecorder(ctx context.Context, streamID string) (model.R
 			EventBus:                 m.eventBus,
 			FrameSource:              frameSource,
 			PreserveSourceTimestamps: preserveSourceTime,
+			rtspSourceClock:          external,
 			Adaptive:                 gate,
 		}, m.store, m.metrics), nil
 	case string(model.FormatH265):
-		return NewH265Recorder(H265Config{
-			CameraID:     owner.CameraID,
-			StreamID:     streamID,
-			RTSPURL:      owner.RTSPURL,
-			SegmentDur:   m.segmentDur,
-			DB:           m.db,
-			AudioEnabled: owner.AudioEnabled,
-			EventBus:     m.eventBus,
-			FrameSource:  frameSource,
-			Adaptive:     gate,
+		return NewH265Recorder(H265Config{BindingRevision: owner.BindingRevision, RequireAudio: !allowVideoOnly, ExpectedAudio: profile.Audio,
+			CameraID:        owner.CameraID,
+			StreamID:        streamID,
+			RTSPURL:         owner.RTSPURL,
+			SegmentDur:      m.segmentDur,
+			DB:              m.db,
+			AudioEnabled:    owner.AudioEnabled,
+			EventBus:        m.eventBus,
+			FrameSource:     frameSource,
+			rtspSourceClock: external,
+			Adaptive:        gate,
 		}, m.store, m.metrics), nil
 	default:
 		return nil, fmt.Errorf("unsupported encoding %q", encoding)

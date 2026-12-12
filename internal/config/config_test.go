@@ -1518,3 +1518,23 @@ func TestConfigExampleDocumentsOptionalConfigFields(t *testing.T) {
 	require.False(t, cfg.RemoteLog.Enabled)
 	require.False(t, cfg.AI.Enabled)
 }
+
+func TestRecordingEngineContracts(t *testing.T) {
+	cfg := &Config{}
+	cfg.ApplyDefaults()
+	cfg.Media.Mode = "http"
+	cfg.Media.RecordingEngine = RecordingLegacy
+	cfg.Media.RecordingRoute = "auto"
+	require.NoError(t, Validate(cfg))
+	require.Equal(t, []string{"rtmp", "flv"}, cfg.Media.RecordingEngine.Routes("auto", ""))
+	cfg.Media.RecordingRoute = "fmp4"
+	require.ErrorContains(t, Validate(cfg), "recording_route")
+	cfg.Media.RecordingRoute = "auto"
+	cfg.Media.RecordingProfiles = map[string]RecordingProfile{"live": {Route: "fmp4", Video: "h265", Audio: "aac"}}
+	require.ErrorContains(t, Validate(cfg), "profile")
+	cfg.Media.RecordingEngine = RecordingV4
+	require.NoError(t, Validate(cfg))
+	require.Equal(t, []string{"rtmp", "flv", "fmp4"}, cfg.Media.RecordingEngine.Routes("auto", "aac"))
+	cfg.Media.RecordingEngine = "unknown"
+	require.Error(t, Validate(cfg))
+}

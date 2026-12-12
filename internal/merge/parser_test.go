@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/abema/go-mp4"
 	"github.com/lalmax-pro/lalmax-nvr/internal/muxer"
 	"github.com/stretchr/testify/require"
 )
@@ -159,4 +160,15 @@ func TestParseSegment_InvalidFile(t *testing.T) {
 
 	_, err := ParseSegment(path)
 	require.Error(t, err)
+}
+
+func TestTrackTimelineOffsetClockAndEdit(t *testing.T) {
+	edit := &mp4.Elst{Entries: []mp4.ElstEntry{
+		{SegmentDurationV0: 75, MediaTimeV0: -1, MediaRateInteger: 1},
+		{SegmentDurationV0: 1000, MediaTimeV0: 1024, MediaRateInteger: 1},
+	}}
+	track := &trackAccum{timescale: 48000, edit: edit}
+	require.Equal(t, 53666667*time.Nanosecond, timelineOffset(track, 1000))
+	edit.Entries[1].MediaRateInteger = 0
+	require.Zero(t, timelineOffset(track, 1000))
 }

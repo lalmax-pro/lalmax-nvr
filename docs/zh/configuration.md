@@ -1,5 +1,10 @@
 # NVR-04 配置规范
 
+> 外置录像升级：默认不再自动拉 RTSP。切换前请核对 `media.recording_route`、`media.recording_audio`、adaptive 计划和音频能力，详见[录像 v4 验收表](recording-v4-acceptance.md)。
+
+> 外置引擎能力档：已验证旧版请设 `media.recording_engine: legacy`（禁用 fMP4）；`v4` 或省略时仍探测三种候选。不是自动版本识别。见[双版本实测](recording-v4-acceptance.md)。
+
+
 ## 1. 事实源与配置原则
 
 配置字段定义、默认值和启动校验分别位于：
@@ -115,6 +120,10 @@ webdav:
 | `rtsp_auth_method` | 0 | `0=Basic`、`1=Digest` |
 | `rtsp_username/password` | 空 | 启用原生认证时必须配置 |
 | `rtsp_publish_auth_enabled` | true | 是否把共享发布令牌策略用于 RTSP 发布；false 仍保留封禁检查 |
+
+在 `embedded` 模式下，`media.lalmax_http_addr` 是 NVR 内部访问地址，必须能连到内置 lalmax 的实际监听（通常是媒体 JSON 中的 `lalmax.http_config.http_listen_addr`）。例如，监听仅绑定 `127.0.0.1:12090` 时，内部地址应使用 `http://127.0.0.1:12090`，不要填局域网 IP。对外播放地址另设 `media.lalmax_public_url`。
+
+媒体自检失败时，启动日志会列出监听地址、探测地址及失败原因。`/api/readyz` 返回 HTTP 503；管理页面和存活检查 `/api/health` 仍可访问。
 
 ### 5.3 `auth` 与 `metrics_auth`
 

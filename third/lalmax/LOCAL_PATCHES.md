@@ -7,6 +7,20 @@ This file records local changes made to `third/lalmax` for lalmax-nvr.
 
 ## Current patches
 
+### gb28181-h26x-whep-frame-marker
+
+- GB28181 PS demux still delivers one NAL at a time. It now carries the
+  already-buffered access unit's boundary through the in-process remux so
+  WHEP sets the RTP marker only on its last transmitted NAL's last packet.
+- No video payload, RTP timestamp, PS/RTSP packetization, or buffering change.
+  H.264/H.265 publishers without the in-process hint keep their existing behavior.
+- The hint uses the PS demuxer's existing PTS grouping; it does not detect
+  picture boundaries independently when a source omits or reuses PTS.
+- Live smoke on `0650d05`: H.264/H.265 had one trailing marker per complete
+  timestamp group (722/723 respectively), LAN RTSP decoded both, and the
+  operator confirmed both browser streams played normally.
+- Test: `go test ./rtc -run TestGB28181VideoMarkerFollowsAccessUnit`.
+
 ### sfu-room-foundation
 
 - Reason: Start the standalone SFU room model for issue #93.
@@ -79,3 +93,14 @@ Detach global/server configuration snapshots and synchronize dynamic hook config
 - Files: `rtc/talksession.go`, `server/server.go`, `voip/pub_session.go`, `voip/media/`, `voip/sdp/talk.go`.
 - Supported codecs: Opus, PCMA, PCMU; terminal media supports RTP, SDES-SRTP and active/passive DTLS-SRTP.
 - Test: `go test -race -count=1 ./rtc ./server ./voip/...`; NVR `TestOutboundSecureMediaAndCodecs` covers both audio directions for all codec/security combinations.
+
+### recording-private-audio-and-ps-discontinuities
+
+- Embedded recorders can subscribe to explicitly configured PS audio type
+  0x96 or reassembled JT1078 audio PT 8. No private FLV codec mapping.
+- GB RTP sequence gaps discard buffered PS/PES and video fragments. Resume
+  at a new pack and require parameter sets plus AVC IDR or HEVC IRAP before
+  releasing video. Sources never repeating parameter sets may need a new
+  session after loss. This does not detect intact but invalid coded pictures.
+- Run the parent repository's scripts/unix/verify-recording-v4.sh, including
+  the nested module tests, after updating the vendored server.

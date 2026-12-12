@@ -2,7 +2,9 @@ package recorder
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
+	"strings"
 	"sync"
 	"time"
 
@@ -15,6 +17,7 @@ import (
 	"github.com/lalmax-pro/lalmax-nvr/internal/storage"
 	"github.com/q191201771/lal/pkg/base"
 	maxlogic "github.com/q191201771/lalmax/logic"
+	"github.com/q191201771/lalmax/recordaudio"
 	"go.opentelemetry.io/otel/attribute"
 )
 
@@ -46,7 +49,7 @@ type groupFinder interface {
 type lalmaxGroups struct{}
 
 func (lalmaxGroups) Find(streamName string) (subscribeGroup, bool) {
-	ok, group := maxlogic.GetGroupManagerInstance().GetGroupByStreamName(streamName)
+	ok, group := maxlogic.GetGroupManagerInstance().GetGroup(maxlogic.NewStreamKey("live", streamName))
 	if !ok || group == nil {
 		return nil, false
 	}
@@ -55,7 +58,7 @@ func (lalmaxGroups) Find(streamName string) (subscribeGroup, bool) {
 
 func (lalmaxGroups) Each(fn func(streamName string)) {
 	maxlogic.GetGroupManagerInstance().Iterate(func(key maxlogic.StreamKey, _ *maxlogic.Group) bool {
-		if key.StreamName != "" {
+		if key.StreamName != "" && (key.AppName == "" || key.AppName == "live") {
 			fn(key.StreamName)
 		}
 		return true
@@ -66,23 +69,36 @@ func (lalmaxGroups) Each(fn func(streamName string)) {
 // The subscription stays up while the group exists. Recording plans only flip
 // the per-camera write switch.
 type GroupWriter struct {
-	store   segmentStore
-	db      recordingDB
-	bus     *event.EventBus
-	engine  media.Engine
-	metrics *metrics.Metrics
-	segDur  time.Duration
-	groups  groupFinder
-	lookup  func(string) (config.CameraConfig, bool)
-	should  func(string) bool
-	accept  func(config.CameraConfig) bool
+	g726Sources  map[string]string
+	requireAudio bool
+	store        segmentStore
+	db           recordingDB
+	bus          *event.EventBus
+	engine       media.Engine
+	metrics      *metrics.Metrics
+	segDur       time.Duration
+	groups       groupFinder
+	lookup       func(string) (config.CameraConfig, bool)
+	should       func(string) bool
+	canWrite     func(cameraID, streamID string) bool
+	accept       func(config.CameraConfig) bool
 
-	mu         sync.Mutex
-	sessions   map[string]*recSession
-	desired    map[string]bool
-	desiredSet map[string]bool
-	closeOnce  sync.Once
-	cancel     context.CancelFunc
+	// Lifecycle operations serialize replacement through Add/Remove and segment finalization.
+	// Subscriber callbacks never acquire lifecycleMu.
+	lifecycleMu sync.Mutex
+	closed      bool
+	nextSubID   uint64
+
+	mu        sync.Mutex
+	sessions  map[string]*recSession
+	desired   map[string]groupWriteIntent
+	closeOnce sync.Once
+	cancel    context.CancelFunc
+}
+
+type groupWriteIntent struct {
+	streamID string
+	on       bool
 }
 
 // NewGroupWriter records from the in-process lalmax group manager.
@@ -100,17 +116,26 @@ func NewGroupWriter(store *storage.Manager, db RecordingDB, bus *event.EventBus,
 		m = metricsOpt[0]
 	}
 	return &GroupWriter{
-		store:      store,
-		db:         recDB,
-		bus:        bus,
-		engine:     engine,
-		metrics:    m,
-		segDur:     segDur,
-		groups:     lalmaxGroups{},
-		sessions:   make(map[string]*recSession),
-		desired:    make(map[string]bool),
-		desiredSet: make(map[string]bool),
+		store:    store,
+		db:       recDB,
+		bus:      bus,
+		engine:   engine,
+		metrics:  m,
+		segDur:   segDur,
+		groups:   lalmaxGroups{},
+		sessions: make(map[string]*recSession),
+		desired:  make(map[string]groupWriteIntent),
 	}
+}
+
+// SetG726Sources is configured before any subscriber is attached.
+func (w *GroupWriter) SetG726Sources(profiles map[string]string) { w.g726Sources = profiles }
+
+// RequireAudio sets the embedded publication policy before attaching groups.
+func (w *GroupWriter) RequireAudio(required bool) {
+	w.lifecycleMu.Lock()
+	defer w.lifecycleMu.Unlock()
+	w.requireAudio = required
 }
 
 // SetLookup resolves a stream name to a camera. Called from the writer goroutine.
@@ -130,6 +155,13 @@ func (w *GroupWriter) SetShouldWrite(fn func(string) bool) {
 	}
 	w.mu.Lock()
 	w.should = fn
+	w.mu.Unlock()
+}
+
+// SetWriteGuard checks runtime ownership, independently of plan intent.
+func (w *GroupWriter) SetWriteGuard(fn func(cameraID, streamID string) bool) {
+	w.mu.Lock()
+	w.canWrite = fn
 	w.mu.Unlock()
 }
 
@@ -162,18 +194,35 @@ func (w *GroupWriter) Accepts(cam config.CameraConfig) bool {
 	return w.Covers(cam) && cam.Enabled
 }
 
-// SetWriting turns disk writing on or off. The subscriber stays attached.
+// SetWriting turns disk writing on or off for a same-ID stream.
 func (w *GroupWriter) SetWriting(cameraID string, on bool) {
+	w.SetStreamWriting(cameraID, cameraID, on)
+}
+
+// SetStreamWriting scopes the switch to the binding it was computed for.
+func (w *GroupWriter) SetStreamWriting(cameraID, streamID string, on bool) {
 	if w == nil {
 		return
 	}
 	w.mu.Lock()
-	w.desiredSet[cameraID] = true
-	w.desired[cameraID] = on
-	s := w.sessions[cameraID]
-	w.mu.Unlock()
-	if s != nil {
-		s.writing.Store(on)
+	defer w.mu.Unlock()
+	w.desired[cameraID] = groupWriteIntent{streamID: streamID, on: on}
+	if s := w.sessions[cameraID]; s != nil && s.streamID == streamID {
+		s.ingress.Lock()
+		defer s.ingress.Unlock()
+		if s.writing.Swap(on) != on {
+			if on {
+				s.obs.Mark("probing", "")
+			} else {
+				// The last slot is reserved for a pause. A completely full
+				// queue therefore already ends in a pause, with no intervening media.
+				select {
+				case s.queue <- queuedMedia{pause: true}:
+				default:
+				}
+				s.obs.Mark("paused", "")
+			}
+		}
 	}
 }
 
@@ -198,7 +247,7 @@ func (w *GroupWriter) State(cameraID string) (attached, writing bool) {
 	w.mu.Lock()
 	s := w.sessions[cameraID]
 	w.mu.Unlock()
-	if s == nil {
+	if s == nil || s.stopped() {
 		return false, false
 	}
 	return true, s.writing.Load()
@@ -213,7 +262,7 @@ func (w *GroupWriter) StreamInfo(cameraID string) (model.Format, []byte, []byte,
 	w.mu.Lock()
 	s := w.sessions[cameraID]
 	w.mu.Unlock()
-	if s == nil || s.hub == nil {
+	if s == nil || s.stopped() || s.hub == nil {
 		return "", nil, nil, nil, nil, false
 	}
 	s.streamMu.RLock()
@@ -250,79 +299,103 @@ func (w *GroupWriter) AttachCamera(cam config.CameraConfig) {
 // AttachCameraContext subscribes cam and carries the caller trace into the
 // asynchronous group writer session.
 func (w *GroupWriter) AttachCameraContext(ctx context.Context, cam config.CameraConfig) {
-	if w == nil || cam.ID == "" || media.IsSubStreamID(cam.ID) || (cam.Protocol != "voip" && !w.Accepts(cam)) {
+	if w == nil || cam.ID == "" {
+		return
+	}
+	w.lifecycleMu.Lock()
+	defer w.lifecycleMu.Unlock()
+	if w.closed {
+		return
+	}
+	streamID := config.IngestStreamID(cam)
+	if cam.Protocol != "voip" {
+		// A stream event or scheduler pass may have captured the old binding.
+		// Recheck after entering the lifecycle section; never replace the new
+		// subscriber with a snapshot for a stream this camera no longer owns.
+		w.mu.Lock()
+		hasLookup := w.lookup != nil
+		w.mu.Unlock()
+		if hasLookup {
+			current, ok := w.camera(streamID)
+			if !ok || current.ID != cam.ID || config.IngestStreamID(current) != streamID {
+				return
+			}
+			cam = current
+		}
+	}
+	if media.IsSubStreamID(streamID) {
 		return
 	}
 	ctx, span := observability.StartBusinessSpan(ctx, "recording.group.attach",
 		attribute.String("nvr.camera.id", cam.ID),
-		attribute.String("nvr.stream.id", cam.StreamID),
+		attribute.String("nvr.stream.id", streamID),
 		attribute.String("nvr.media.protocol", string(cam.Protocol)),
 		attribute.String("nvr.media.encoding", cam.Encoding),
 	)
 	defer span.End()
-	w.mu.Lock()
-	if _, exists := w.sessions[cam.ID]; exists {
-		w.mu.Unlock()
-		return
+
+	var group subscribeGroup
+	if !strings.HasPrefix(streamID, "jt-playback-") && w.groups != nil && (cam.Protocol == "voip" || w.Accepts(cam)) {
+		group, _ = w.groups.Find(streamID)
 	}
-	finder := w.groups
+	w.mu.Lock()
+	old := w.sessions[cam.ID]
 	w.mu.Unlock()
-	if finder == nil {
-		return
-	}
-	group, ok := finder.Find(cam.ID)
-	if !ok || group == nil {
-		return
-	}
-	s := &recSession{
-		cameraID:  cam.ID,
-		subID:     "nvr-record-" + cam.ID,
-		audio:     cam.AudioEnabled,
-		audioOnly: cam.Encoding == "audio",
-		traceCtx:  observability.DetachedContext(ctx),
-		segDur:    w.segDur,
-		store:     w.store,
-		db:        w.db,
-		bus:       w.bus,
-		metrics:   w.metrics,
-		group:     group,
-		owner:     w,
-		hub:       model.NewStreamHub(),
-		queue:     make(chan base.RtmpMsg, groupQueueSize),
-		stop:      make(chan struct{}),
-		done:      make(chan struct{}),
-	}
-	s.hub.SetCameraID(cam.ID)
-	w.mu.Lock()
-	if _, exists := w.sessions[cam.ID]; exists {
-		w.mu.Unlock()
-		return
-	}
-	on := true
-	if w.desiredSet[cam.ID] {
-		on = w.desired[cam.ID]
-	} else if w.should != nil {
-		fn := w.should
-		w.mu.Unlock()
-		on = fn(cam.ID)
-		w.mu.Lock()
-		if _, exists := w.sessions[cam.ID]; exists {
-			w.mu.Unlock()
+	if old != nil {
+		if old.streamID == streamID && old.bindingRevision == cam.BindingRevision && old.group == group && !old.stopped() && old.audio == cam.AudioEnabled {
 			return
 		}
-		if w.desiredSet[cam.ID] {
-			on = w.desired[cam.ID]
-		}
+		w.detachHeld(cam.ID)
 	}
-	s.writing.Store(on)
+	if group == nil {
+		return
+	}
+	w.nextSubID++
+	s := &recSession{bindingRevision: cam.BindingRevision, obs: beginWriter(w.store, cam.ID, streamID, "embedded").ExpectRevision(cam.BindingRevision),
+		requireAudio: w.requireAudio && cam.AudioEnabled,
+		routeLog:     slog.With("camera_id", cam.ID, "stream_id", streamID, "route", "embedded", "generation", w.nextSubID),
+		cameraID:     cam.ID,
+		streamID:     streamID,
+		subID:        fmt.Sprintf("nvr-record-%s-%d", cam.ID, w.nextSubID),
+		audio:        cam.AudioEnabled,
+		audioOnly:    cam.Encoding == "audio",
+		traceCtx:     observability.DetachedContext(ctx),
+		segDur:       w.segDur,
+		store:        w.store,
+		db:           w.db,
+		bus:          w.bus,
+		metrics:      w.metrics,
+		group:        group,
+		voip:         cam.Protocol == "voip",
+		hub:          model.NewStreamHub(),
+		queue:        recordQueue(groupQueueSize),
+		liveQueue:    make(chan queuedMedia, 128),
+		stop:         make(chan struct{}),
+		done:         make(chan struct{}),
+	}
+	s.hub.SetCameraID(cam.ID)
+	on := w.wantStreamWrite(cam.ID, streamID)
+	w.mu.Lock()
+	guard := w.canWrite
+	w.mu.Unlock()
+	allowed := cam.Protocol == "voip" || guard == nil || guard(cam.ID, streamID)
+	w.mu.Lock()
+	if intent, ok := w.desired[cam.ID]; ok && intent.streamID == streamID {
+		on = intent.on
+	}
+	s.writing.Store(on && allowed)
+	if p, ok := recordaudio.Parse(w.g726Sources[streamID]); ok && s.audio && !s.audioOnly {
+		s.attachRaw(p)
+	}
 	w.sessions[cam.ID] = s
 	w.mu.Unlock()
+	go s.liveLoop()
 	go s.loop()
 	group.AddSubscriber(maxlogic.SubscriberInfo{
 		SubscriberID: s.subID,
 		Protocol:     "nvr-record",
 	}, &recSubscriber{s: s})
-	slog.Info("recording subscriber attached", "camera_id", cam.ID, "writing", s.writing.Load())
+	slog.Info("recording subscriber attached", "camera_id", cam.ID, "stream_id", streamID, "writing", s.writing.Load())
 }
 
 // Detach removes the subscriber. Stream stop and camera deletion use this.
@@ -330,22 +403,25 @@ func (w *GroupWriter) Detach(cameraID string) {
 	if w == nil {
 		return
 	}
-	w.forget(cameraID, true)
+	w.lifecycleMu.Lock()
+	defer w.lifecycleMu.Unlock()
+	w.detachHeld(cameraID)
 }
 
-func (w *GroupWriter) forget(cameraID string, removeSub bool) {
+// detachHeld retires exactly one generation before the next can subscribe.
+func (w *GroupWriter) detachHeld(cameraID string) {
 	w.mu.Lock()
 	s := w.sessions[cameraID]
-	if s == nil {
-		w.mu.Unlock()
-		return
-	}
 	delete(w.sessions, cameraID)
 	w.mu.Unlock()
-	if removeSub && s.group != nil {
+	if s == nil {
+		return
+	}
+	if s.group != nil {
 		s.group.RemoveSubscriber(s.subID)
 	}
 	s.halt()
+	<-s.done
 }
 
 // Sync attaches groups that already exist and drops subscribers whose group is gone.
@@ -359,24 +435,32 @@ func (w *GroupWriter) SyncContext(ctx context.Context) {
 	if w == nil || w.groups == nil {
 		return
 	}
-	seen := make(map[string]struct{})
 	w.groups.Each(func(streamName string) {
 		if media.IsSubStreamID(streamName) {
 			return
 		}
-		seen[streamName] = struct{}{}
 		w.AttachContext(ctx, streamName)
 	})
+	w.lifecycleMu.Lock()
+	defer w.lifecycleMu.Unlock()
 	w.mu.Lock()
-	var stale []string
-	for id := range w.sessions {
-		if _, ok := seen[id]; !ok {
-			stale = append(stale, id)
-		}
+	sessions := make([]*recSession, 0, len(w.sessions))
+	for _, s := range w.sessions {
+		sessions = append(sessions, s)
 	}
+	hasLookup := w.lookup != nil
 	w.mu.Unlock()
-	for _, id := range stale {
-		w.Detach(id)
+	for _, s := range sessions {
+		group, ok := w.groups.Find(s.streamID)
+		present := ok && group == s.group
+		current := true
+		if !s.voip && hasLookup {
+			cam, ok := w.camera(s.streamID)
+			current = ok && cam.ID == s.cameraID && w.Accepts(cam)
+		}
+		if !present || !current || s.stopped() {
+			w.detachHeld(s.cameraID)
+		}
 	}
 }
 
@@ -451,7 +535,7 @@ func (w *GroupWriter) onEvent(ctx context.Context, ev media.Event) {
 	}
 	switch ev.Type {
 	case media.EventPublisherStopped, media.EventRelayPullStopped, media.EventStreamStopped:
-		w.Detach(ev.StreamID)
+		return
 	default:
 		w.AttachContext(ctx, ev.StreamID)
 	}
@@ -463,11 +547,14 @@ func (w *GroupWriter) Close() {
 		return
 	}
 	w.closeOnce.Do(func() {
+		w.lifecycleMu.Lock()
+		w.closed = true
 		w.mu.Lock()
 		cancel := w.cancel
 		sessions := w.sessions
 		w.sessions = make(map[string]*recSession)
 		w.mu.Unlock()
+		w.lifecycleMu.Unlock()
 		if cancel != nil {
 			cancel()
 		}
@@ -500,14 +587,15 @@ func (w *GroupWriter) camera(id string) (config.CameraConfig, bool) {
 	return fn(id)
 }
 
-func (w *GroupWriter) wantWrite(id string) bool {
+func (w *GroupWriter) wantWrite(id string) bool { return w.wantStreamWrite(id, id) }
+
+func (w *GroupWriter) wantStreamWrite(id, streamID string) bool {
 	w.mu.Lock()
-	set := w.desiredSet[id]
-	on := w.desired[id]
+	intent, set := w.desired[id]
 	fn := w.should
 	w.mu.Unlock()
-	if set {
-		return on
+	if set && intent.streamID == streamID {
+		return intent.on
 	}
 	if fn != nil {
 		return fn(id)
@@ -520,26 +608,50 @@ type recSubscriber struct {
 }
 
 func (r *recSubscriber) OnMsg(msg base.RtmpMsg) {
-	if r == nil || r.s == nil {
+	if r == nil || r.s == nil || r.s.stopped() {
 		return
 	}
-	cloned := msg.Clone()
-	select {
-	case <-r.s.stop:
+	// Serialize only the nonblocking sends. A drop belongs AFTER every
+	// packet already queued, independently for live and recording.
+	packet := queuedMedia{received: time.Now(), msg: msg.Clone()}
+	r.s.ingress.Lock()
+	if r.s.stopped() {
+		r.s.ingress.Unlock()
 		return
-	case r.s.queue <- cloned:
-	default:
-		count := r.s.queueDrops.Add(1)
-		r.s.mediaGap.Store(true)
-		if r.s.metrics != nil && r.s.metrics.RecorderGroupQueueDropsTotal != nil {
-			r.s.metrics.RecorderGroupQueueDropsTotal.WithLabelValues(r.s.cameraID).Inc()
+	}
+	if r.s.liveQueue != nil {
+		packet.gapBefore = r.s.liveLoss
+		select {
+		case r.s.liveQueue <- packet:
+			r.s.liveLoss = false
+		default:
+			r.s.liveLoss = true
 		}
-		// Log the first overflow and periodic milestones, not every frame on the hot path.
-		if count == 1 || count%1024 == 0 {
-			slog.Warn("recording subscriber queue overflow: media messages dropped",
-				"camera_id", r.s.cameraID, "dropped_total", count,
-				"queue_capacity", cap(r.s.queue))
-		}
+	}
+	packet.gapBefore = r.s.mediaGap
+	packet.writing = r.s.writing.Load()
+	// Only producers take ingress. The consumer can only free more space.
+	if len(r.s.queue) < cap(r.s.queue)-1 {
+		r.s.queue <- packet
+		r.s.mediaGap = false
+		r.s.ingress.Unlock()
+		return
+	}
+	r.s.mediaGap = true
+	r.s.ingress.Unlock()
+	count := r.s.queueDrops.Add(1)
+
+	if !packet.gapBefore {
+		r.s.obs.Mark("gap", "queue_overflow")
+	}
+	if r.s.metrics != nil && r.s.metrics.RecorderGroupQueueDropsTotal != nil {
+		r.s.metrics.RecorderGroupQueueDropsTotal.WithLabelValues(r.s.cameraID).Inc()
+	}
+	// Log the first overflow and periodic milestones, not every frame on the hot path.
+	if count == 1 || count%1024 == 0 {
+		slog.Warn("recording subscriber queue overflow: media messages dropped",
+			"camera_id", r.s.cameraID, "dropped_total", count,
+			"queue_capacity", cap(r.s.queue)-1)
 	}
 }
 
@@ -547,11 +659,8 @@ func (r *recSubscriber) OnStop() {
 	if r == nil || r.s == nil {
 		return
 	}
-	// The group is already dropping this subscriber. Do not call RemoveSubscriber here.
-	if r.s.owner != nil {
-		r.s.owner.forget(r.s.cameraID, false)
-		return
-	}
+	// Group shutdown can hold group locks; signal only this generation.
+	// Never take the writer lifecycle lock or detach by camera ID here.
 	r.s.halt()
 }
 
@@ -581,6 +690,18 @@ func (w *GroupWriter) DetachVoIP(id string) {
 	}
 	w.mu.Lock()
 	delete(w.desired, id)
-	delete(w.desiredSet, id)
 	w.mu.Unlock()
+}
+
+// LiveAudioInfo pairs the description with the exact hub selected by the player.
+func (w *GroupWriter) LiveAudioInfo(id string, hub *model.StreamHub) (string, []byte) {
+	w.mu.Lock()
+	s := w.sessions[id]
+	w.mu.Unlock()
+	if s == nil || s.hub != hub || s.stopped() {
+		return "", nil
+	}
+	s.streamMu.RLock()
+	defer s.streamMu.RUnlock()
+	return s.liveAudio, append([]byte(nil), s.liveAudioConfig...)
 }

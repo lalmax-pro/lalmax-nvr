@@ -19,6 +19,11 @@ import (
 func TestCameraFlowReportsIndependentMediaAndSourceStates(t *testing.T) {
 	h, engine := newCreatedStreamHarness(t, &config.Config{})
 	seedBoundCamera(t, h.db, "cam-flow", "Flow camera", "rtsp", "h264")
+	store, err := storage.NewManager(t.TempDir())
+	require.NoError(t, err)
+	h.store = store
+	obs := store.BeginWriter("cam-flow", "cam-flow", "flv")
+	obs.Mark("waiting_keyframe", "")
 	subID := media.SubStreamID("cam-flow")
 	engine.streamsByID = map[string]*media.StreamInfo{
 		"cam-flow": {
@@ -38,6 +43,10 @@ func TestCameraFlowReportsIndependentMediaAndSourceStates(t *testing.T) {
 	parseJSON(t, response, &flow)
 	require.Equal(t, "media", flow.Path)
 	require.Equal(t, "cam-flow", flow.StreamID)
+	require.Equal(t, "cam-flow", flow.Recording.CommittedStream)
+	require.NotNil(t, flow.Recording.Progress)
+	require.Equal(t, "waiting_keyframe", flow.Recording.Progress.Phase)
+	require.Empty(t, flow.Recording.Progress.FirstIndexed)
 	require.Equal(t, "active", flow.Media)
 	require.Equal(t, "unknown", flow.Source.Status)
 	require.Equal(t, map[string]int{"webrtc": 1}, flow.Viewers)

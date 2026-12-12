@@ -46,7 +46,8 @@ type Camera struct {
 }
 
 type Recording struct {
-	ID string `json:"id"`
+	Source *RecordingSource `json:"source,omitempty"`
+	ID     string           `json:"id"`
 	// CameraID is the recording owner: the camera that produced it, or the
 	// stream ID when a recording plan records a stream with no device.
 	CameraID string `json:"camera_id"`
@@ -83,6 +84,7 @@ type SegmentMeta struct {
 }
 
 type RecordingFilter struct {
+	Overlap   bool   // Select segments intersecting [StartTime, EndTime), not just starts in the window.
 	StreamID  string // Exact recorded stream; fall back to camera_id only for legacy rows.
 	CameraID  string
 	StartTime time.Time
@@ -378,4 +380,25 @@ type StreamMetricSample struct {
 	OutKbps      *int64  `json:"out_kbps"`
 	Subscribers  int     `json:"subscribers"` // reported playback sessions
 	UnknownOut   int     `json:"unknown_out"` // playback sessions without a measured rate
+}
+
+// TrackClock describes recorded media, not the upstream device clock.
+type TrackClock struct {
+	TimebaseHz uint32 `json:"timebase_hz"`
+	Source     string `json:"source"`
+	Valid      bool   `json:"valid"`
+}
+
+// RecordingSource is immutable evidence from the writer, not current camera state.
+type RecordingSource struct {
+	VideoClock       TrackClock `json:"video_clock"`
+	AudioClock       TrackClock `json:"audio_clock"`
+	SessionID        string     `json:"session_id"`
+	WriterGeneration uint64     `json:"writer_generation"`
+	BindingRevision  string     `json:"binding_revision,omitempty"`
+	Purpose          string     `json:"purpose"`
+	Route            string     `json:"route"`
+	Clock            string     `json:"clock"`
+	TrackHash        string     `json:"track_hash"`
+	TailEstimated    bool       `json:"tail_estimated"`
 }

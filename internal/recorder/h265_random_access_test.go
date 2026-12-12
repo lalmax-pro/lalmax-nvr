@@ -15,9 +15,9 @@ func TestH265RecorderStartsAndRotatesAtCRA(t *testing.T) {
 	// delivery or RTSP buffering. Slice bodies are only needed for MP4 sample tables.
 	write := func(nals ...[]byte) {
 		t.Helper()
-		rec.frameCh = make(chan []byte, len(nals))
+		rec.frameCh = make(chan videoQueuedFrame, len(nals))
 		for _, nal := range nals {
-			rec.frameCh <- annexB(nal)
+			rec.frameCh <- videoQueuedFrame{nalus: [][]byte{nal}}
 		}
 		close(rec.frameCh)
 		rec.writeFrames(make(chan struct{}))
@@ -39,5 +39,40 @@ func TestH265RecorderStartsAndRotatesAtCRA(t *testing.T) {
 		info, err := merge.ParseSegment(path)
 		require.NoError(t, err)
 		require.EqualValues(t, 2, info.SampleCount)
+	}
+}
+
+func TestH265RTSPWriterKeepsWholeTimedPicture(t *testing.T) {
+	store := newTestManager(t)
+	rec := NewH265Recorder(H265Config{CameraID: "hevc-timed", SegmentDur: time.Minute, rtspSourceClock: true}, store)
+	rec.frameCh = make(chan videoQueuedFrame, 4)
+	rec.frameCh <- videoQueuedFrame{nalus: [][]byte{testVPS265, testSPS265, testPPS265}}
+	idr := []byte{19 << 1, 1, 0x80, 0x11}
+	trail := []byte{1 << 1, 1, 0x80, 0x22}
+	secondSlice := []byte{1 << 1, 1, 0x00, 0x33}
+	for i, f := range []struct {
+		nalus [][]byte
+		pts   time.Duration
+	}{
+		{[][]byte{idr}, 0},
+		{[][]byte{trail, secondSlice}, 80 * time.Millisecond},
+		{[][]byte{trail, secondSlice}, 40 * time.Millisecond},
+	} {
+		rec.frameCh <- videoQueuedFrame{nalus: f.nalus, dts: time.Duration(i) * 40 * time.Millisecond,
+			pts: f.pts, sourceTime: true, hasDTS: true}
+	}
+	close(rec.frameCh)
+	rec.writeFrames(make(chan struct{}))
+	rec.closeCurrentSegment()
+	files, err := store.ListFiles("hevc-timed")
+	require.NoError(t, err)
+	require.Len(t, files, 1)
+	seg, err := merge.ParseSegment(files[0])
+	require.NoError(t, err)
+	require.Len(t, seg.Samples, 3, "one sample per picture, not per slice")
+	require.EqualValues(t, 8+len(trail)+len(secondSlice), seg.Samples[1].Size)
+	for i, want := range []int64{0, 40, -40} {
+		require.Equal(t, want, seg.Samples[i].CompositionOffset)
+		require.EqualValues(t, 40, seg.Samples[i].Duration)
 	}
 }

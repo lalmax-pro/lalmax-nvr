@@ -287,7 +287,7 @@
     <Setup />
   {:else}
     <Header showBack={currentRoute === 'recording-detail' || currentRoute === 'live' || currentRoute === 'stream-detail'} />
-    <main class="main-content" class:fill-viewport={currentRoute === 'map'}>
+    <main class="main-content" class:fill-viewport={currentRoute === 'map'} class:dashboard-viewport={currentRoute === 'dashboard'}>
       {#if currentRoute === 'recordings'}
         <Recordings initialCameraId={params.cameraId} />
       {:else if currentRoute === 'recording-plans'}
@@ -346,6 +346,12 @@
   .main-content.fill-viewport {
     height: calc(100vh - 56px);
     overflow: hidden;
+  }
+
+  .main-content.dashboard-viewport {
+    min-height: 0;
+    height: calc(100vh - 56px);
+    height: calc(100dvh - 56px);
   }
 
   @media (max-width: 767px) {

@@ -17,6 +17,7 @@ import (
 
 // GB28181API is the core API for GB28181 signaling.
 type GB28181API struct {
+	recoveryGuard    RecoveryGuard
 	cfg              *Config
 	store            *DeviceStore
 	streams          *streamsManager
@@ -102,8 +103,11 @@ func (g *GB28181API) handlerRegister(req *sip.Request, tx sip.ServerTransaction)
 		return
 	}
 
+	registeredAt := time.Now()
 	g.login(req, deviceID)
-	tx.Respond(sip.NewResponseFromRequest(req, 200, "OK", nil))
+	if err := tx.Respond(sip.NewResponseFromRequest(req, 200, "OK", nil)); err == nil {
+		g.recoverLiveAfterRegister(deviceID, registeredAt)
+	}
 
 	slog.Info("[SIP] REGISTER success - device online", "device_id", deviceID, "source", source)
 
@@ -144,10 +148,16 @@ func (g *GB28181API) logout(deviceID string) {
 	if dev, ok := g.store.Load(deviceID); ok {
 		dev.playMutex.Lock()
 		defer dev.playMutex.Unlock()
-		wasOnline = dev.IsOnline
+		wasOnline = dev.messagingSnapshot().online
+		if dev.liveRecoveryCancel != nil {
+			dev.liveRecoveryCancel()
+		}
 		g.streams.streams.Range(func(key, value any) bool {
 			stream := value.(*Streams)
 			if stream.DeviceID == deviceID {
+				if wasOnline && stream.isPlaying() {
+					g.rememberLiveViewersAtLogout(dev, stream)
+				}
 				// Close the receiver and mark the dialog before releasing the device
 				// lock, but do not wait for the outgoing SIP transaction.
 				if err := g.stopPlayWithWait(key.(string), stream, false); err != nil {

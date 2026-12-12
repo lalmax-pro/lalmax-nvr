@@ -188,11 +188,7 @@ func appendSamples(dst io.Writer, segs []*SegmentInfo, audio bool, base int64, p
 				src.Close()
 				return nil, payload, fmt.Errorf("copy sample from %s: %w", seg.FilePath, err)
 			}
-			added = append(added, mergedSample{
-				offset:   base + payload,
-				size:     s.Size,
-				duration: s.Duration,
-			})
+			added = append(added, s.atOffset(base+payload))
 			payload += int64(s.Size)
 		}
 		src.Close()
@@ -203,7 +199,7 @@ func appendSamples(dst io.Writer, segs []*SegmentInfo, audio bool, base int64, p
 func samplesToMerged(samples []SampleEntry) []mergedSample {
 	out := make([]mergedSample, len(samples))
 	for i, s := range samples {
-		out[i] = mergedSample{offset: s.Offset, size: s.Size, duration: s.Duration, isKeyFrame: s.IsKeyFrame}
+		out[i] = s.atOffset(s.Offset)
 	}
 	return out
 }
@@ -262,6 +258,9 @@ func validateMergeSegments(segments []*SegmentInfo) error {
 	}
 	first := segments[0]
 	for i, seg := range segments {
+		if seg.UnsupportedAudio {
+			return fmt.Errorf("segment %d: unsupported audio; original must be retained", i)
+		}
 		if seg.Codec != first.Codec {
 			return fmt.Errorf("segment %d: codec mismatch (%s vs %s)", i, seg.Codec, first.Codec)
 		}
@@ -274,11 +273,17 @@ func validateMergeSegments(segments []*SegmentInfo) error {
 		if first.Codec == "h265" && !bytesEqual(seg.VPS, first.VPS) {
 			return fmt.Errorf("segment %d: VPS mismatch", i)
 		}
+		if seg.Timescale != first.Timescale {
+			return fmt.Errorf("segment %d: video timescale mismatch", i)
+		}
 		if seg.HasAudio != first.HasAudio {
 			return fmt.Errorf("segment %d: audio presence mismatch", i)
 		}
 		if seg.HasAudio && !bytesEqual(seg.AudioConfig, first.AudioConfig) {
 			return fmt.Errorf("segment %d: audio config mismatch", i)
+		}
+		if seg.HasAudio && seg.AudioTimescale != first.AudioTimescale {
+			return fmt.Errorf("segment %d: audio timescale mismatch", i)
 		}
 	}
 	return nil

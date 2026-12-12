@@ -380,7 +380,7 @@ func (s *RtcServer) ServeWHEPPlayPage(c *gin.Context) {
 // tracks with no MediaStream association (RTCTrackEvent.streams may be empty).
 func buildWHEPPlayHTML() string {
 	return `<!doctype html>
-<html lang="en">
+<html lang="zh-CN">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -390,36 +390,55 @@ html,body{width:100%;height:100%;margin:0;overflow:hidden}
 body{background:#000;color:#e2e8f0;font:14px/1.4 system-ui}
 main{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;overflow:hidden}
 video{display:block;width:100%;height:100%;object-fit:contain;background:#000}
+#playback-error{position:absolute;top:16px;left:16px;right:16px;z-index:1;margin:0 auto;width:fit-content;max-width:calc(100% - 32px);box-sizing:border-box;text-align:center;background:#111827;padding:10px 16px;border-radius:8px}
 pre{display:none;position:absolute;bottom:16px;left:16px;right:16px;z-index:1;max-height:35vh;overflow:auto;white-space:pre-wrap;background:#111827;padding:12px;border-radius:12px;min-height:72px}
 </style>
 </head>
 <body>
 <main>
 <video id="video" autoplay playsinline controls muted></video>
-<pre id="status">Preparing WebRTC playback...</pre>
+<p id="playback-error" role="alert" hidden></p>
+<pre id="status" lang="en">Preparing WebRTC playback...</pre>
 </main>
 <script>
-(async () => {
+(() => {
   const video = document.getElementById('video');
   const status = document.getElementById('status');
   // Default: video-only player. Append &debug=1 to reveal live diagnostics.
-  if (new URLSearchParams(location.search).get('debug') === '1') status.style.display = 'block';
-  const pc = new RTCPeerConnection();
-  const media = new MediaStream();
+  const debug = new URLSearchParams(location.search).get('debug') === '1';
+  if (debug) status.style.display = 'block';
+  const playbackError = document.getElementById('playback-error');
+  let pc;
+  let media;
+  let failureDetail = '';
+  let attempt;
+  let retryTimer;
+  let statsTimer;
+  const initialRetryDelay = 2000;
+  const maxRetryDelay = 15000;
+  let retryDelay = initialRetryDelay;
+
+  function showFailure(message, detail) {
+    playbackError.textContent = message;
+    playbackError.hidden = false;
+    failureDetail = detail;
+    updateStatus();
+  }
 
   function updateStatus(detail = '') {
+    if (!debug) return;
     const parts = [
-      'Peer: ' + pc.connectionState,
-      'ICE: ' + pc.iceConnectionState,
-      'Video track: ' + (media.getVideoTracks().length ? 'attached' : 'waiting'),
+      'Peer: ' + (pc?.connectionState ?? 'unavailable'),
+      'ICE: ' + (pc?.iceConnectionState ?? 'unavailable'),
+      'Video track: ' + (media?.getVideoTracks().length ? 'attached' : 'waiting'),
       'Video size: ' + video.videoWidth + 'x' + video.videoHeight
     ];
-    if (detail) parts.push(detail);
+    if (failureDetail || detail) parts.push(failureDetail || detail);
     status.textContent = parts.join('\n');
   }
 
   function playVideo() {
-    if (!media.getVideoTracks().length) return;
+    if (!media?.getVideoTracks().length) return;
     video.play().catch(err => updateStatus('video.play(): ' + err.message));
   }
 
@@ -434,12 +453,12 @@ pre{display:none;position:absolute;bottom:16px;left:16px;right:16px;z-index:1;ma
     updateStatus('Received ' + track.kind + ' track');
   }
 
-  pc.ontrack = event => {
+  function onTrack(event) {
     if (event.streams && event.streams[0]) {
       for (const track of event.streams[0].getTracks()) attachTrack(track);
     }
     attachTrack(event.track);
-  };
+  }
 
   // Also handle browsers which expose the receiver track before firing
   // the corresponding ontrack callback.
@@ -451,68 +470,132 @@ pre{display:none;position:absolute;bottom:16px;left:16px;right:16px;z-index:1;ma
     }
   }
 
-  pc.onconnectionstatechange = () => updateStatus();
-  pc.oniceconnectionstatechange = () => updateStatus();
+  async function waitForICEGathering(peer, signal) {
+    if (peer.iceGatheringState === 'complete' || signal.aborted) return;
+    await new Promise(resolve => {
+      const finish = () => {
+        clearTimeout(timeout);
+        peer.removeEventListener('icegatheringstatechange', complete);
+        signal.removeEventListener('abort', finish);
+        resolve();
+      };
+      const complete = () => {
+        if (peer.iceGatheringState === 'complete') finish();
+      };
+      const timeout = setTimeout(finish, 5000);
+      peer.addEventListener('icegatheringstatechange', complete);
+      signal.addEventListener('abort', finish, {once: true});
+    });
+  }
+
+  function closeAttempt() {
+    clearInterval(statsTimer);
+    attempt?.abort();
+    attempt = undefined;
+    if (pc) {
+      pc.ontrack = null;
+      pc.onconnectionstatechange = null;
+      pc.oniceconnectionstatechange = null;
+      pc.close();
+      pc = undefined;
+    }
+    for (const track of media?.getTracks() ?? []) {
+      track.removeEventListener('unmute', playVideo);
+    }
+    media = undefined;
+    video.srcObject = null;
+  }
+
   video.onloadedmetadata = playVideo;
   video.onplaying = () => updateStatus('Video is playing');
   video.onerror = () => updateStatus('Video element error');
-  pc.addTransceiver('video', {direction: 'recvonly'});
-  pc.addTransceiver('audio', {direction: 'recvonly'});
 
-  async function waitForICEGathering() {
-    if (pc.iceGatheringState === 'complete') return;
-    await new Promise(resolve => {
-      const complete = () => {
-        if (pc.iceGatheringState !== 'complete') return;
-        clearTimeout(timeout);
-        pc.removeEventListener('icegatheringstatechange', complete);
-        resolve();
-      };
-      const timeout = setTimeout(() => {
-        pc.removeEventListener('icegatheringstatechange', complete);
-        resolve();
-      }, 5000);
-      pc.addEventListener('icegatheringstatechange', complete);
-    });
-  }
+  async function connect() {
+    attempt = new AbortController();
+    const {signal} = attempt;
+    try {
+      pc = new RTCPeerConnection();
+      const peer = pc;
+      media = new MediaStream();
+      pc.ontrack = onTrack;
+      pc.onconnectionstatechange = () => updateStatus();
+      pc.oniceconnectionstatechange = () => updateStatus();
+      peer.addTransceiver('video', {direction: 'recvonly'});
+      peer.addTransceiver('audio', {direction: 'recvonly'});
 
-  try {
-    const offer = await pc.createOffer();
-    await pc.setLocalDescription(offer);
-    await waitForICEGathering();
-    const response = await fetch(location.href, {
-      method: 'POST',
-      headers: {'Content-Type': 'application/sdp'},
-      body: pc.localDescription.sdp
-    });
-    if (!response.ok) throw new Error('WHEP HTTP ' + response.status + ': ' + await response.text());
-    const answer = await response.text();
-    await pc.setRemoteDescription({type: 'answer', sdp: answer});
-    attachReceiverTracks();
-    updateStatus('SDP negotiated; waiting for media');
-    setInterval(async () => {
-      attachReceiverTracks();
-      try {
-        const stats = await pc.getStats();
-        let bytes = 0;
-        let frames = 0;
-        stats.forEach(item => {
-          if (item.type === 'inbound-rtp' && (item.kind === 'video' || item.mediaType === 'video')) {
-            bytes += item.bytesReceived || 0;
-            frames += item.framesDecoded || 0;
-          }
-        });
-        updateStatus('Video bytes: ' + bytes + ' | decoded frames: ' + frames);
-      } catch (err) {
-        updateStatus('Stats unavailable: ' + err.message);
+      const offer = await peer.createOffer();
+      if (signal.aborted) return;
+      await peer.setLocalDescription(offer);
+      await waitForICEGathering(peer, signal);
+      if (signal.aborted) return;
+      const response = await fetch(location.href, {
+        method: 'POST',
+        headers: {'Content-Type': 'application/sdp'},
+        body: peer.localDescription.sdp,
+        signal
+      });
+      if (!response.ok) {
+        const detail = debug ? 'WHEP HTTP ' + response.status + ': ' + await response.text() : '';
+        if (signal.aborted) return;
+        if (response.status === 404) {
+          showFailure('流未就绪，正在自动重试。请确认设备正在推流。', detail);
+          closeAttempt();
+          retryTimer = setTimeout(connect, retryDelay);
+          retryDelay = Math.min(retryDelay * 2, maxRetryDelay);
+          return;
+        }
+        const message = response.status === 401 || response.status === 403
+          ? '没有播放权限，请检查播放链接。'
+          : '暂时无法播放，请稍后重试。';
+        showFailure(message, detail);
+        closeAttempt();
+        return;
       }
-    }, 2000);
-  } catch (err) {
-    status.style.display = 'block';
-    updateStatus('WHEP failed: ' + err.message);
-    pc.close();
+      const answer = await response.text();
+      if (signal.aborted) return;
+      await peer.setRemoteDescription({type: 'answer', sdp: answer});
+      if (signal.aborted) return;
+      playbackError.hidden = true;
+      failureDetail = '';
+      retryDelay = initialRetryDelay;
+      attachReceiverTracks();
+      updateStatus('SDP negotiated; waiting for media');
+      statsTimer = setInterval(async () => {
+        attachReceiverTracks();
+        if (!debug) return;
+        try {
+          const stats = await pc.getStats();
+          if (signal.aborted) return;
+          let bytes = 0;
+          let frames = 0;
+          stats.forEach(item => {
+            if (item.type === 'inbound-rtp' && (item.kind === 'video' || item.mediaType === 'video')) {
+              bytes += item.bytesReceived || 0;
+              frames += item.framesDecoded || 0;
+            }
+          });
+          updateStatus('Video bytes: ' + bytes + ' | decoded frames: ' + frames);
+        } catch (err) {
+          if (!signal.aborted) updateStatus('Stats unavailable: ' + err.message);
+        }
+      }, 2000);
+    } catch (err) {
+      if (signal.aborted) return;
+      showFailure('暂时无法播放，请稍后重试。', 'WHEP failed: ' + err.message);
+      closeAttempt();
+    }
   }
-  window.addEventListener('pagehide', () => pc.close(), {once: true});
+
+  window.addEventListener('pagehide', () => {
+    clearTimeout(retryTimer);
+    closeAttempt();
+  });
+  window.addEventListener('pageshow', event => {
+    if (!event.persisted) return;
+    retryDelay = initialRetryDelay;
+    connect();
+  });
+  connect();
 })();
 </script>
 </body>

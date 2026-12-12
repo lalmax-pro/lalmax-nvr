@@ -1052,6 +1052,8 @@
   "ptz.stop": "Stop",
   "ptz.failed": "PTZ operation failed",
   "ptz.notSupported": "This camera does not support PTZ",
+  "dashboard.fillPicture": "Fill frame",
+  "dashboard.fillPictureHint": "Fill the tile to reduce black bars; some of the picture may be cropped. Click again to fit the whole picture.",
   "dashboard.configure": "Configure",
   "dashboard.gridLayout": "Grid layout",
   "dashboard.layout1": "1-cell grid",

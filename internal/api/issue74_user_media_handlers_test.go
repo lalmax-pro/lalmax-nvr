@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/lalmax-pro/lalmax-nvr/internal/config"
 	"github.com/lalmax-pro/lalmax-nvr/internal/jt808"
 	"github.com/lalmax-pro/lalmax-nvr/internal/media"
 	"github.com/lalmax-pro/lalmax-nvr/internal/middleware"
@@ -194,6 +195,9 @@ func um74WriteSegment(t *testing.T, path string, samples int) {
 	require.NoError(t, err)
 	for i := 0; i < samples; i++ {
 		nalu := []byte{0x41, 0x10, 0x00, 0x0c}
+		if i == 0 {
+			nalu = []byte{0x65, 0x88, 0x80, 0x40}
+		}
 		require.NoError(t, m.WriteSample(trackID, nalu, time.Duration(i)*time.Second, time.Second))
 	}
 	require.NoError(t, m.Close())
@@ -680,12 +684,14 @@ func TestIssue74VODPlaylistAndExport(t *testing.T) {
 	require.Contains(t, rr.Header().Get("Content-Disposition"), `filename="cam-vod-export.m3u8"`)
 	require.Contains(t, rr.Body.String(), "#EXTM3U")
 
-	// Partial window: the clip starts inside the recording.
+	// A non-keyframe cut prerolls to the preceding sync sample and reports its actual start.
 	partialStart := start.Add(2 * time.Second)
 	partial := um74VODQuery(partialStart, start.Add(6*time.Second))
 	rr = doRequest(t, h.Routes(), "GET", "/api/cameras/cam-vod/playback/export.m3u8"+partial, nil, "", "")
 	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
-	require.Contains(t, rr.Body.String(), partialStart.UTC().Format(time.RFC3339Nano))
+	require.Contains(t, rr.Body.String(), "#EXT-X-PROGRAM-DATE-TIME:"+start.UTC().Format(time.RFC3339Nano))
+	require.Contains(t, rr.Body.String(), "#EXT-X-INDEPENDENT-SEGMENTS")
+	require.Contains(t, rr.Body.String(), "f0-7.m4s")
 
 	// A window that begins exactly at the recording end has no samples to clip.
 	edge := um74VODQuery(start.Add(8*time.Second), start.Add(9*time.Second))
@@ -732,10 +738,21 @@ func TestIssue74VODSegmentServing(t *testing.T) {
 	require.Equal(t, "video/iso.segment", rr.Header().Get("Content-Type"))
 	require.NotZero(t, rr.Body.Len())
 
-	// Out-of-range fragment: the handler stays 200 but writes no payload.
-	rr = doRequest(t, h.Routes(), "GET", "/api/cameras/cam-serve/playback/rec-serve/f0-99.m4s", nil, "", "")
-	require.Equal(t, http.StatusOK, rr.Code)
-	require.Zero(t, rr.Body.Len())
+	shifted := doRequest(t, h.Routes(), "GET", "/api/cameras/cam-serve/playback/rec-serve/f0-7.m4s?shift_ns=2000000000", nil, "", "")
+	require.Equal(t, http.StatusOK, shifted.Code)
+	require.Equal(t, rr.Body.Len(), shifted.Body.Len())
+	require.NotEqual(t, rr.Body.Bytes(), shifted.Body.Bytes())
+	for _, shift := range []string{"oops", "9223372036854775808", "-1000000000"} {
+		invalid := doRequest(t, h.Routes(), "GET", "/api/cameras/cam-serve/playback/rec-serve/f0-7.m4s?shift_ns="+shift, nil, "", "")
+		require.Equal(t, http.StatusBadRequest, invalid.Code)
+		require.Empty(t, invalid.Header().Get("Cache-Control"))
+	}
+
+	// Missing/out-of-range fragments fail explicitly, not as empty media.
+	for _, name := range []string{"f0-99.m4s", "f7-0.m4s", "f0-999999999999999999999.m4s"} {
+		rr = doRequest(t, h.Routes(), "GET", "/api/cameras/cam-serve/playback/rec-serve/"+name, nil, "", "")
+		require.Equal(t, http.StatusNotFound, rr.Code)
+	}
 
 	// Non-matching fragment names.
 	rr = doRequest(t, h.Routes(), "GET", "/api/cameras/cam-serve/playback/rec-serve/nope.m4s", nil, "", "")
@@ -1569,4 +1586,32 @@ func TestIssue74JT808Downlink(t *testing.T) {
 	rr = doRequest(t, routes, "POST", "/api/jt808/downlink",
 		strings.NewReader(`{"key":"1003","payload":"`+base64.StdEncoding.EncodeToString(payload)+`"}`), "", "")
 	require.Equal(t, http.StatusBadGateway, rr.Code)
+}
+
+func TestIssue74VODUnsupportedAudioOffersOriginalDownload(t *testing.T) {
+	h, db := um74NewHandler(t)
+	h.config = &config.Config{}
+	h.config.Transcoding.FFmpegPath = filepath.Join(t.TempDir(), "missing-ffmpeg")
+	path := filepath.Join(h.store.RootDir(), "g711.mp4")
+	m := muxer.NewMP4Muxer(path)
+	video, err := m.AddH264Track(um74SPS, um74PPS)
+	require.NoError(t, err)
+	audio, err := m.AddAudioTrack("g711", []byte{0, 0, 0, 0x1f, 0x40})
+	require.NoError(t, err)
+	require.NoError(t, m.WriteSample(video, []byte{0x65, 0x88, 0x80, 0x40}, 0, time.Second))
+	require.NoError(t, m.WriteAudioSample(audio, make([]byte, 160), 0, 20*time.Millisecond))
+	require.NoError(t, m.Close())
+	start := time.Date(2026, 1, 2, 3, 0, 0, 0, time.UTC)
+	um74SeedRecording(t, db, "rec-g711", "cam-g711", path, model.FormatH264, start, time.Second)
+	base := "/api/cameras/cam-g711/playback/"
+	query := um74VODQuery(start, start.Add(time.Second))
+	for _, endpoint := range []string{"playlist.m3u8" + query, "export.m3u8" + query, "rec-g711/init.mp4", "rec-g711/f0-0.m4s"} {
+		rr := doRequest(t, h.Routes(), "GET", base+endpoint, nil, "", "")
+		require.Equal(t, http.StatusUnprocessableEntity, rr.Code, rr.Body.String())
+		require.Contains(t, rr.Body.String(), "vod_unsupported_audio")
+		require.Contains(t, rr.Body.String(), "/api/recordings/rec-g711/download")
+	}
+	rr := doRequest(t, h.Routes(), "GET", "/api/recordings/rec-g711/download", nil, "", "")
+	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+	require.NotEmpty(t, rr.Body.Bytes())
 }

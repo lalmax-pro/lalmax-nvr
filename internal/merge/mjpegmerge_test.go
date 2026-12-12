@@ -55,9 +55,13 @@ func TestMergeMJPEGSegments_MultipleSources(t *testing.T) {
 		},
 	}
 
+	segments[0].GapReason = "input_ended"
+	segments[0].ReconnectedAt = segments[0].StartedAt
 	merged, err := MergeMJPEGSegments(context.Background(), segments, store, cameraID)
 	require.NoError(t, err)
 	require.NotNil(t, merged)
+	require.Equal(t, segments[0].GapReason, merged.GapReason)
+	require.Equal(t, segments[0].ReconnectedAt, merged.ReconnectedAt)
 	require.Equal(t, model.FormatMJPEG, merged.Format)
 	require.Equal(t, cameraID, merged.CameraID)
 	require.Equal(t, 7200.0, merged.Duration)
@@ -69,11 +73,11 @@ func TestMergeMJPEGSegments_MultipleSources(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, entries, 3)
 
-	// Verify source directories are removed
+	// Staging must not delete originals before the index transaction.
 	_, err = os.Stat(srcDir1)
-	require.True(t, os.IsNotExist(err))
+	require.NoError(t, err)
 	_, err = os.Stat(srcDir2)
-	require.True(t, os.IsNotExist(err))
+	require.NoError(t, err)
 }
 
 func TestMergeMJPEGSegments_EmptyList(t *testing.T) {

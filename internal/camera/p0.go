@@ -63,7 +63,7 @@ func (cm *CameraManager) pauseRecordingLockedIfNeeded(cameraID string) {
 		return
 	}
 	rec, ok := cm.recorders[cameraID]
-	if !ok || cm.pausedRecorders[cameraID] {
+	if !ok || cm.recordingPausedLocked(cameraID) {
 		return
 	}
 	if pausable, ok := rec.(model.PausableRecorder); ok {
@@ -73,6 +73,8 @@ func (cm *CameraManager) pauseRecordingLockedIfNeeded(cameraID string) {
 }
 
 func (cm *CameraManager) IsEventRecordingCamera(cameraID string) bool {
+	cm.mu.RLock()
+	defer cm.mu.RUnlock()
 	return cm.recordingModeOf(cameraID) == storage.RecordingModeEvent
 }
 
@@ -88,7 +90,14 @@ func (cm *CameraManager) IsPendingActivation(cam config.CameraConfig) bool {
 }
 
 func (cm *CameraManager) maybePauseOnStart(ctx context.Context, cameraID string) {
-	if cm.shouldRecordCamera(cameraID) {
+	cam := cm.GetCameraConfig(cameraID)
+	if cam == nil || cm.UsesScheduledRecording(*cam) {
+		return // plan inactivity is not a manual pause
+	}
+	cm.mu.RLock()
+	wanted := cm.shouldRecordCamera(cameraID)
+	cm.mu.RUnlock()
+	if wanted {
 		return
 	}
 	if err := cm.PauseRecording(ctx, cameraID); err != nil {
@@ -111,12 +120,16 @@ func (cm *CameraManager) attachAdaptiveGate(cam config.CameraConfig, h264 *recor
 }
 
 func (cm *CameraManager) newH264Recorder(cam config.CameraConfig, cfg recorder.H264Config) model.Recorder {
+	cfg.BindingRevision = cam.BindingRevision
+	cfg.RequireAudio = cm.cfg != nil && cm.cfg.Media.RecordingAudio != "allow_video_only"
 	cm.attachAdaptiveGate(cam, &cfg, nil)
 	cm.attachFrameSource(cam, &cfg, nil)
 	return recorder.NewH264Recorder(cfg, cm.store, cm.metrics)
 }
 
 func (cm *CameraManager) newH265Recorder(cam config.CameraConfig, cfg recorder.H265Config) model.Recorder {
+	cfg.BindingRevision = cam.BindingRevision
+	cfg.RequireAudio = cm.cfg != nil && cm.cfg.Media.RecordingAudio != "allow_video_only"
 	cm.attachAdaptiveGate(cam, nil, &cfg)
 	cm.attachFrameSource(cam, nil, &cfg)
 	return recorder.NewH265Recorder(cfg, cm.store, cm.metrics)
@@ -128,7 +141,7 @@ func (cm *CameraManager) attachFrameSource(cam config.CameraConfig, h264 *record
 	}
 	streamID := cm.ingestStreamID(cam)
 	src := func(ctx context.Context) (media.FrameSubscription, error) {
-		return cm.mediaEngine.SubscribeFrames(ctx, media.SubscribeFramesRequest{
+		return cm.mediaEngine.SubscribeFrames(ctx, media.SubscribeFramesRequest{VideoAccessUnits: true,
 			StreamID: streamID,
 			AppName:  "live",
 		})
@@ -144,7 +157,9 @@ func (cm *CameraManager) attachFrameSource(cam config.CameraConfig, h264 *record
 // afterRecorderStart pauses event/off cameras and schedules ONVIF follow-up.
 // Safe to call while holding the per-camera lifecycle lock; does not take lockCamera.
 func (cm *CameraManager) afterRecorderStart(cam config.CameraConfig) {
-	if cm.RecordsViaTask(cam) && !cm.shouldRecordCamera(cam.ID) {
+	if cm.UsesScheduledRecording(cam) {
+		cm.kickRecording()
+	} else if cm.RecordsViaTask(cam) && !cm.shouldRecordCamera(cam.ID) {
 		cm.stopRecordTask(context.Background(), cam, recorder.ReasonPlanInactive)
 		cm.mu.Lock()
 		cm.pausedRecorders[cam.ID] = true
@@ -391,16 +406,18 @@ func (cm *CameraManager) subscribeMotionIfNeeded(ctx context.Context, cameraID s
 
 // HandleActivity is invoked by MQTT / ONVIF motion to start event or adaptive recording.
 func (cm *CameraManager) HandleActivity(cameraID, source string) {
-	switch cm.recordingModeOf(cameraID) {
+	cm.mu.RLock()
+	mode := cm.recordingModeOf(cameraID)
+	events := cm.eventMgr
+	hold := 30 * time.Second
+	if cm.cfg != nil && mode == storage.RecordingModeAdaptive {
+		hold = cm.cfg.Event.PostRollDuration()
+	}
+	cm.mu.RUnlock()
+	switch mode {
 	case storage.RecordingModeEvent:
-		if cm.eventMgr != nil {
-			cm.eventMgr.Trigger(cameraID, source)
-		}
+		events.Trigger(cameraID, source)
 	case storage.RecordingModeAdaptive:
-		hold := 30 * time.Second
-		if cm.cfg != nil {
-			hold = cm.cfg.Event.PostRollDuration()
-		}
 		cm.TriggerAdaptive(cameraID, hold)
 	}
 }

@@ -1,28 +1,25 @@
-import { getRecordingsTimeline, queryDeviceRecords, searchONVIFRecordings, normalizeProtocol } from '$lib/api';
+import type { TimelineEntry } from '$lib/api/recordings';
+import { queryDeviceRecords, searchONVIFRecordings, normalizeProtocol } from '$lib/api';
 import type { Camera, UnifiedTimelineClip } from '$lib/api';
 
-export async function loadUnifiedTimeline(camera: Camera, start: string, end: string): Promise<UnifiedTimelineClip[]> {
+export async function loadUnifiedTimeline(camera: Camera, start: string, end: string, nvr: TimelineEntry[]): Promise<UnifiedTimelineClip[]> {
   const clips: UnifiedTimelineClip[] = [];
   const proto = normalizeProtocol(camera.protocol);
 
-  try {
-    const nvr = await getRecordingsTimeline(camera.id, start, end);
-    for (const e of nvr) {
-      clips.push({
-        id: e.id,
-        camera_id: e.camera_id,
-        started_at: e.started_at,
-        ended_at: e.ended_at,
-        duration: e.duration,
-        format: e.format,
-        source: 'nvr',
-        merged: e.merged,
-        gap_reason: e.gap_reason,
-        locked: e.locked,
-      });
-    }
-  } catch {
-    // NVR disk query is the baseline; ignore empty cameras.
+  // Reuse the scoped disk query rather than fetching an unfiltered timeline.
+  for (const e of nvr) {
+    clips.push({
+      id: e.id,
+      camera_id: e.camera_id,
+      started_at: e.started_at,
+      ended_at: e.ended_at,
+      duration: e.duration,
+      format: e.format,
+      source: 'nvr',
+      merged: e.merged,
+      gap_reason: e.gap_reason,
+      locked: e.locked,
+    });
   }
 
   if (proto === 'gb28181') {

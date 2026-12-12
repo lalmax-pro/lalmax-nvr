@@ -1,6 +1,7 @@
 package rtc
 
 import (
+	"os/exec"
 	"strings"
 	"testing"
 )
@@ -12,7 +13,7 @@ func TestBuiltInWHEPPlayerHandlesStreamlessRemoteTracks(t *testing.T) {
 	html := buildWHEPPlayHTML()
 	for _, required := range []string{
 		"new MediaStream()",
-		"pc.ontrack = event =>",
+		"pc.ontrack = onTrack",
 		"attachTrack(event.track)",
 		"media.addTrack(track)",
 		"video.srcObject = media",
@@ -41,8 +42,22 @@ func TestBuiltInWHEPPlayerHidesDiagnosticsByDefault(t *testing.T) {
 	if !strings.Contains(html, "new URLSearchParams(location.search).get('debug') === '1'") {
 		t.Fatal("debug=1 query parameter must reveal WHEP diagnostics")
 	}
-	if !strings.Contains(html, "status.style.display = 'block';") {
-		t.Fatal("WHEP failures should expose diagnostic errors")
+	if strings.Count(html, "status.style.display = 'block';") != 1 ||
+		!strings.Contains(html, "if (debug) status.style.display = 'block';") {
+		t.Fatal("even on failure the diagnostic panel must only be shown in debug mode")
+	}
+	for _, required := range []string{
+		`<p id="playback-error" role="alert" hidden></p>`,
+		"playbackError.hidden = false",
+		"response.status === 404",
+		"流未就绪，正在自动重试。请确认设备正在推流。",
+		"response.status === 401 || response.status === 403",
+		"没有播放权限，请检查播放链接。",
+		"暂时无法播放，请稍后重试。",
+	} {
+		if !strings.Contains(html, required) {
+			t.Errorf("missing user-facing failure handling: %q", required)
+		}
 	}
 }
 
@@ -89,5 +104,26 @@ func TestBuiltInWHEPPlayerFillsViewportWithoutStretchingVideo(t *testing.T) {
 		if strings.Contains(html, restricted) {
 			t.Errorf("built-in WHEP player still has constrained layout %q", restricted)
 		}
+	}
+}
+
+// Run the real inline script with stubbed browser APIs when Node is available.
+func TestBuiltInWHEPPlayerRetriesUntilStreamIsReady(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("Node is needed to execute the WHEP player script")
+	}
+	_, after, ok := strings.Cut(buildWHEPPlayHTML(), "<script>")
+	if !ok {
+		t.Fatal("WHEP player has no inline script")
+	}
+	script, _, ok := strings.Cut(after, "</script>")
+	if !ok {
+		t.Fatal("WHEP player script is not closed")
+	}
+	cmd := exec.CommandContext(t.Context(), node, "testdata/whep_player_retry.cjs")
+	cmd.Stdin = strings.NewReader(script)
+	if output, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("WHEP player test failed: %v\n%s", err, output)
 	}
 }

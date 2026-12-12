@@ -21,9 +21,10 @@ import (
 	"syscall"
 	"time"
 
-	_ "net/http/pprof"
 	"github.com/prometheus/client_golang/prometheus"
+	_ "net/http/pprof"
 
+	"github.com/lalmax-pro/lalmax-nvr/internal/adapter/streamhook"
 	"github.com/lalmax-pro/lalmax-nvr/internal/api"
 	coreauth "github.com/lalmax-pro/lalmax-nvr/internal/auth"
 	"github.com/lalmax-pro/lalmax-nvr/internal/autodiscover"
@@ -392,6 +393,7 @@ type App struct {
 	sfuRuntime       *nvrSFURuntime
 	transcodeManager *transcode.Manager
 	transcodeService *transcode.Service
+	transcodeProbe   *transcode.ProbeService
 	transcodeAdapter *media.TranscodeAdapter
 	cfg              *config.Config
 	configPath       string
@@ -422,6 +424,11 @@ type App struct {
 	startCtx     context.Context
 	apiHandler   *api.Handler
 
+	cameraStartDone      chan struct{}
+	gbRecordingDone      chan struct{}
+	bindingReconcileDone chan struct{}
+	streamMonitorDone    chan struct{}
+
 	// Optional network services (nil when disabled)
 	mqttClient  *mqtt.Client
 	ftpServer   *ftp.Server
@@ -431,7 +438,7 @@ type App struct {
 	gb28181Svr  *gb28181.Server
 	gb28181Mu   sync.RWMutex
 	gbApplied   config.GB28181Config
-	gbWHEPHook  *gbWHEPOnDemandHook
+	gbWHEPHook  *streamhook.GBOnDemand
 	jt808Svr    *jt808.Server
 	voipSvr     *voip.Server
 	voipMu      sync.Mutex
@@ -456,13 +463,13 @@ type App struct {
 	otelProvider     *observability.Provider
 
 	// Lifecycle
-	cancel context.CancelFunc
-	lifecycleMu sync.Mutex
-	stopping bool
-	stopOnce sync.Once
-	stopErr error
+	cancel                          context.CancelFunc
+	lifecycleMu                     sync.Mutex
+	stopping                        bool
+	stopOnce                        sync.Once
+	stopErr                         error
 	previousLogger, installedLogger *slog.Logger
-	restartRequest chan struct{}
+	restartRequest                  chan struct{}
 }
 
 // NewApp constructs the application with all dependencies initialized in
@@ -473,8 +480,8 @@ func NewApp(cfg *config.Config, configPath string) (_ *App, errResult error) {
 		return nil, fmt.Errorf("invalid media config: %w", err)
 	}
 	a := &App{
-		cfg:        cfg,
-		configPath: configPath,
+		cfg:            cfg,
+		configPath:     configPath,
 		restartRequest: make(chan struct{}, 1),
 	}
 	defer func() {
@@ -556,13 +563,16 @@ func NewApp(cfg *config.Config, configPath string) (_ *App, errResult error) {
 
 		return nil, fmt.Errorf("storage: %w", err)
 	}
+	store.VerifyRecordingStart = cfg.Media.VerifyRecordingStart
 	a.store = store
 
 	// Recover a closed recording before crash cleanup can remove its temp file.
 	if count, err := store.RecoverPendingRecordings(ctx, db); err != nil {
 		slog.Warn("pending recordings not fully recovered; retaining temp files", "error", err)
 	} else {
-		if count > 0 { slog.Info("recovered pending recording indexes", "count", count) }
+		if count > 0 {
+			slog.Info("recovered pending recording indexes", "count", count)
+		}
 		if err := store.CleanupTempFiles(); err != nil {
 			slog.Warn("temp cleanup", "error", err)
 		}
@@ -766,6 +776,8 @@ func NewApp(cfg *config.Config, configPath string) (_ *App, errResult error) {
 		}
 		if emb, ok := a.mediaEngine.(*media.EmbeddedLalmax); ok && emb.Server() != nil {
 			emb.SetJT1078Authorizer(a.jt808Svr)
+		} else {
+			a.jt808Svr.DisablePlayback()
 		}
 	}
 
@@ -790,7 +802,7 @@ func NewApp(cfg *config.Config, configPath string) (_ *App, errResult error) {
 				return nil, fmt.Errorf("gb28181 config: %w", err)
 			}
 			gbCfg.ApplyDefaults()
-			gbSvr, err := gb28181.NewServerChecked(gbCfg, engine, db)
+			gbSvr, err := gb28181.NewServerWithRecoveryGuard(gbCfg, engine, db, recoveryGuard(db))
 			if err != nil {
 
 				return nil, fmt.Errorf("start GB28181 SIP listeners: %w", err)
@@ -809,7 +821,7 @@ func NewApp(cfg *config.Config, configPath string) (_ *App, errResult error) {
 	// toggle this capability. HTTP requests are authorized by lalmax before
 	// producing the hook; the hook itself only admits known online channels.
 	if emb, ok := engine.(*media.EmbeddedLalmax); ok {
-		hook := newGBWHEPOnDemandHook(a.gbWHEPEligible, a.startGBWHEP)
+		hook := streamhook.NewGBOnDemand(a.resolveGBOnDemand, a.startGBOnDemand)
 		hook.SetEnabled(cfg.GB28181.WHEPOnDemandEnabled)
 		_, hookErr := emb.RegisterHookPlugin(hook, lalmaxserver.HookPluginOptions{
 			Filter: lalmaxserver.NewHookEventFilter("", "", "", []string{lalmaxserver.HookEventStreamNotFound}),
@@ -832,7 +844,9 @@ func NewApp(cfg *config.Config, configPath string) (_ *App, errResult error) {
 	}
 	a.cleanupMgr.SetRecordingRecovery(func(ctx context.Context) error {
 		count, err := store.RecoverPendingRecordings(ctx, db)
-		if count > 0 { slog.Info("recovered pending recording indexes", "count", count) }
+		if count > 0 {
+			slog.Info("recovered pending recording indexes", "count", count)
+		}
 		return err
 	})
 	if cfg.Health.Enabled {
@@ -920,6 +934,11 @@ func NewApp(cfg *config.Config, configPath string) (_ *App, errResult error) {
 		}
 	}
 
+	if err := a.wireTranscode(ctx); err != nil {
+		return nil, err
+	}
+	a.wireLibrarySources(ctx)
+
 	// Step 12: Build HTTP router
 	a.httpServer = &http.Server{
 		Addr:    cfg.Server.Listen,
@@ -935,179 +954,6 @@ func (a *App) CurrentGB28181Server() *gb28181.Server {
 	return a.gb28181Svr
 }
 
-// aliveRecordingStreams lists lalmax inputs that can be recorded.
-func (a *App) aliveRecordingStreams(ctx context.Context) ([]string, error) {
-	if a.mediaEngine == nil {
-		return nil, nil
-	}
-	infos, err := a.mediaEngine.ListStreams(ctx)
-	if err != nil {
-		return nil, err
-	}
-	ids := make([]string, 0, len(infos))
-	for _, info := range infos {
-		if info.StreamID == "" || media.IsSubStreamID(info.StreamID) {
-			continue
-		}
-		if info.Active || info.VideoCodec != "" {
-			ids = append(ids, info.StreamID)
-		}
-	}
-	return ids, nil
-}
-
-// eventActive reports whether a stream has an open event-recording window.
-func (a *App) eventActive(streamID string) bool {
-	if a.eventMgr == nil {
-		return false
-	}
-	if a.eventMgr.IsActive(streamID) {
-		return true
-	}
-	cam := a.camMgr.CameraByStream(streamID)
-	return cam != nil && a.eventMgr.IsActive(cam.ID)
-}
-
-// wireRecordTasks makes record tasks the writer for lalmax H264/H265 streams.
-func (a *App) wireRecordTasks() {
-	if a.mediaEngine == nil || a.camMgr == nil {
-		return
-	}
-	segDur, err := time.ParseDuration(a.cfg.Storage.SegmentDuration)
-	if err != nil || segDur <= 0 {
-		segDur = recorder.DefaultSegmentDur
-	}
-	if _, ok := a.mediaEngine.(*media.EmbeddedLalmax); ok {
-		a.groupWriter = recorder.NewGroupWriter(a.store, a.db, a.eventBus, a.mediaEngine, segDur, a.metrics)
-		a.camMgr.SetGroupWriter(a.groupWriter)
-	}
-	tasks := recorder.NewTaskManager(a.mediaEngine, a.store, a.db, a.metrics, a.eventBus, segDur)
-	tasks.SetOwnerFunc(func(streamID string) recorder.StreamOwner {
-		if a.transcodeAdapter != nil {
-			if source, ok := a.transcodeAdapter.RecordingSource(streamID); ok {
-				return recorder.StreamOwner{
-					CameraID: source.StreamID, Name: source.StreamID,
-					Encoding: "h264", AudioEnabled: true,
-				}
-			}
-		}
-		cam := a.camMgr.CameraByStream(streamID)
-		if cam == nil {
-			return recorder.StreamOwner{CameraID: streamID, Name: streamID, AudioEnabled: true}
-		}
-		return recorder.StreamOwner{
-			CameraID:     cam.ID,
-			Name:         cam.Name,
-			Encoding:     cam.Encoding,
-			AudioEnabled: cam.AudioEnabled,
-		}
-	})
-	tasks.SetSourceTimePolicy(a.sfuRecordingSourceTime)
-	tasks.SetPlayURL(func(ctx context.Context, streamID string) string {
-		playURL, err := a.mediaEngine.BuildPlayURL(ctx, media.PlayURLRequest{
-			StreamID: streamID,
-			AppName:  "live",
-			Protocol: "rtsp",
-		})
-		if err != nil || playURL == nil {
-			return ""
-		}
-		return playURL.URL
-	})
-	tasks.SetPlanMode(a.recPlanner.Mode)
-	tasks.SetAdaptiveInterval(func(streamID string) time.Duration {
-		cam := a.camMgr.CameraByStream(streamID)
-		if cam == nil {
-			return 0
-		}
-		return cam.Adaptive.TimelapseIntervalDuration()
-	})
-	tasks.SetSkip(func(streamID string) bool {
-		// Internal derived streams must never start default/event/plan recording.
-		if a.mediaAuth != nil && a.mediaAuth.InternalPlaybackRequired(streamID) {
-			return true
-		}
-		if media.IsSubStreamID(streamID) {
-			return true
-		}
-		cam := a.camMgr.CameraByStream(streamID)
-		if cam == nil {
-			return false
-		}
-		switch cam.Protocol {
-		case "xiaomi", "timelapse", string(model.ProtoHTTP):
-			return true
-		}
-		switch strings.ToLower(strings.TrimSpace(cam.Encoding)) {
-		case string(model.FormatMJPEG), string(model.EncJPEG):
-			return true
-		}
-		if a.groupWriter != nil && a.groupWriter.Covers(*cam) {
-			return true
-		}
-		return false
-	})
-	tasks.SetShouldRecord(func(streamID string) bool {
-		if a.recPlanner != nil {
-			if rec, known := a.recPlanner.ShouldRecord(streamID); known && rec {
-				return true
-			}
-		}
-		return a.eventActive(streamID)
-	})
-	tasks.SetLifecycleHooks(a.onRecordTaskStart, a.onRecordTaskStop)
-	a.recTasks = tasks
-	a.camMgr.SetRecordTasks(tasks)
-	if a.eventMgr != nil {
-		a.eventMgr.SetControls(a.resumeEventRecording, a.pauseEventRecording)
-	}
-}
-
-func (a *App) onRecordTaskStart(streamID string, rec model.Recorder) {
-	if a.healthMgr == nil {
-		return
-	}
-	cam := a.camMgr.CameraByStream(streamID)
-	if cam == nil {
-		return
-	}
-	var overrides *config.ResolvedHealthOverrides
-	if a.cfg.Health.Enabled {
-		resolved := config.ResolveHealthOverrides(a.cfg.Health, cam.HealthOverrides)
-		overrides = &resolved
-	}
-	a.healthMgr.OnCameraAdded(cam.ID, rec, overrides)
-}
-
-func (a *App) onRecordTaskStop(streamID string, rec model.Recorder) {
-	if a.healthMgr == nil {
-		return
-	}
-	cam := a.camMgr.CameraByStream(streamID)
-	if cam == nil {
-		return
-	}
-	a.healthMgr.OnCameraRemoved(cam.ID, rec)
-}
-
-func (a *App) resumeEventRecording(ctx context.Context, cameraID string) error {
-	cam := a.camMgr.GetCameraConfig(cameraID)
-	if cam != nil && a.recTasks != nil && a.camMgr.RecordsViaTask(*cam) {
-		return a.recTasks.Ensure(ctx, config.IngestStreamID(*cam))
-	}
-	return a.camMgr.ResumeRecording(ctx, cameraID)
-}
-
-func (a *App) pauseEventRecording(ctx context.Context, cameraID string) error {
-	cam := a.camMgr.GetCameraConfig(cameraID)
-	if cam != nil && a.recTasks != nil && a.camMgr.RecordsViaTask(*cam) {
-		return a.recTasks.Stop(ctx, config.IngestStreamID(*cam), recorder.ReasonPlanInactive)
-	}
-	return a.camMgr.PauseRecording(ctx, cameraID)
-}
-
-// Start launches all service goroutines and blocks until a shutdown signal
-// is received or the context is cancelled.
 // mediaHTTPPlaybackAuth retains account authentication unless the operator
 // explicitly disables it for embedded lalmax's direct HTTP playback routes.
 // NVR API authentication, internal media controls, and publishing credentials
@@ -1157,8 +1003,10 @@ func newInternalMediaControlAuth(
 func main() {
 	// A strictly one-shot authenticated worker reads a private pipe and never
 	// loads the NVR configuration or starts HTTP/media management services.
-	if len(os.Args)==2 && os.Args[1]==transcode.IsolatedWorkerArg {
-		if err:=transcode.RunIsolatedWorker(os.Stdin);err!=nil {os.Exit(78)}
+	if len(os.Args) == 2 && os.Args[1] == transcode.IsolatedWorkerArg {
+		if err := transcode.RunIsolatedWorker(os.Stdin); err != nil {
+			os.Exit(78)
+		}
 		return
 	}
 	// Dispatch CLI subcommands before flag parsing

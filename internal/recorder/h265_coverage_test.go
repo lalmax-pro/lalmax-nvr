@@ -107,7 +107,7 @@ func TestCovH265_PauseResumeAndAdaptive(t *testing.T) {
 
 	// Resume drains the preroll ring into a fresh frame channel.
 	hxFeedH265(rec, testIDR265)
-	rec.frameCh = make(chan []byte, 16)
+	rec.frameCh = make(chan videoQueuedFrame, 16)
 	rec.Resume()
 	require.False(t, rec.IsPaused())
 	require.Equal(t, model.StatusRecording, rec.Status())
@@ -352,7 +352,7 @@ func TestCovH265_ConsumeVideoFrames(t *testing.T) {
 
 	t.Run("video audio and filtering", func(t *testing.T) {
 		rec := NewH265Recorder(H265Config{CameraID: "cam-h265-consume", AudioEnabled: true}, newHXStore(t), metrics.NewMetrics())
-		rec.frameCh = make(chan []byte, 8)
+		rec.frameCh = make(chan videoQueuedFrame, 8)
 		rec.Hub = model.NewStreamHub()
 		sub := newSub()
 		alive := make(chan struct{}, 1)
@@ -383,7 +383,7 @@ func TestCovH265_ConsumeVideoFrames(t *testing.T) {
 
 	t.Run("g711 audio frames are configured from the stream", func(t *testing.T) {
 		rec := NewH265Recorder(H265Config{CameraID: "cam-h265-consume-g711", AudioEnabled: true}, newHXStore(t))
-		rec.frameCh = make(chan []byte, 4)
+		rec.frameCh = make(chan videoQueuedFrame, 4)
 		sub := newSub()
 		sub.ch <- hxAudioFrame("g711u", []byte{0x01, 0x02})
 		close(sub.ch)
@@ -398,7 +398,7 @@ func TestCovH265_ConsumeVideoFrames(t *testing.T) {
 
 	t.Run("g711a audio frames default to a-law", func(t *testing.T) {
 		rec := NewH265Recorder(H265Config{CameraID: "cam-h265-consume-g711a", AudioEnabled: true}, newHXStore(t))
-		rec.frameCh = make(chan []byte, 4)
+		rec.frameCh = make(chan videoQueuedFrame, 4)
 		sub := newSub()
 		sub.ch <- hxAudioFrame("g711a", []byte{0x03, 0x04})
 		close(sub.ch)
@@ -411,7 +411,7 @@ func TestCovH265_ConsumeVideoFrames(t *testing.T) {
 
 	t.Run("audio disabled drops audio frames", func(t *testing.T) {
 		rec := NewH265Recorder(H265Config{CameraID: "cam-h265-consume-noaudio"}, newHXStore(t))
-		rec.frameCh = make(chan []byte, 4)
+		rec.frameCh = make(chan videoQueuedFrame, 4)
 		sub := newSub()
 		sub.ch <- hxAudioFrame("aac", []byte{0x01})
 		close(sub.ch)
@@ -424,7 +424,7 @@ func TestCovH265_ConsumeVideoFrames(t *testing.T) {
 
 	t.Run("ring buffer overflow drops frames", func(t *testing.T) {
 		rec := NewH265Recorder(H265Config{CameraID: "cam-h265-overflow"}, newHXStore(t), metrics.NewMetrics())
-		rec.frameCh = make(chan []byte) // unbuffered, nobody reading
+		rec.frameCh = make(chan videoQueuedFrame) // unbuffered, nobody reading
 		sub := newSub()
 		for i := 0; i < 3; i++ {
 			sub.ch <- media.MediaFrame{Kind: media.FrameVideo, Codec: "h265", Data: annexB(testIDR265)}
@@ -438,7 +438,7 @@ func TestCovH265_ConsumeVideoFrames(t *testing.T) {
 
 	t.Run("subscription error is returned", func(t *testing.T) {
 		rec := NewH265Recorder(H265Config{CameraID: "cam-h265-consume-err"}, newHXStore(t))
-		rec.frameCh = make(chan []byte, 1)
+		rec.frameCh = make(chan videoQueuedFrame, 1)
 		sub := newSub()
 		sub.errc <- errors.New("subscription broken")
 		connected := false
@@ -448,7 +448,7 @@ func TestCovH265_ConsumeVideoFrames(t *testing.T) {
 
 	t.Run("context cancellation stops the loop", func(t *testing.T) {
 		rec := NewH265Recorder(H265Config{CameraID: "cam-h265-consume-ctx"}, newHXStore(t))
-		rec.frameCh = make(chan []byte, 1)
+		rec.frameCh = make(chan videoQueuedFrame, 1)
 		sub := newSub()
 		ctx, cancel := context.WithCancel(context.Background())
 		cancel()
@@ -779,4 +779,21 @@ func TestCovH265_G711AudioTrack(t *testing.T) {
 	require.Equal(t, 8000, rec.g711SampleRate)
 	require.Len(t, rec.AudioMuxerConfig(), 5)
 	require.NoError(t, rec.Stop())
+}
+
+func TestIssue259HEVCFrameClock(t *testing.T) {
+	r := NewH265Recorder(H265Config{CameraID: "hevc"}, newHXStore(t))
+	r.frameCh = make(chan videoQueuedFrame, 2)
+	sub := newHXSub()
+	nals := [][]byte{testIDR265, testIDR265}
+	sub.ch <- media.MediaFrame{Kind: media.FrameVideo, Codec: "h265", HasDTS: true, DTS: 40 * time.Millisecond, PTS: 0, NALUs: nals}
+	close(sub.ch)
+	var connected bool
+	require.ErrorContains(t, r.consumeVideoFrames(context.Background(), sub, make(chan struct{}, 1), &connected), "ended")
+	require.True(t, connected)
+	require.Len(t, r.frameCh, 1)
+	f := <-r.frameCh
+	require.Equal(t, nals, f.nalus)
+	require.True(t, f.sourceTime)
+	require.Equal(t, -40*time.Millisecond, f.pts-f.dts)
 }

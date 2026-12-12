@@ -1,0 +1,210 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>lalmax-nvr 架构三视图 · 草案</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: #f8fafc;
+    --fg: #172033;
+    --muted: #5b6475;
+    --line: #64748b;
+    --neutral: #e2e8f0;
+    --input: #bfdbfe;
+    --process: #c7d2fe;
+    --storage: #99f6e4;
+    --external: #fde68a;
+    --risk: #fecaca;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #0f172a;
+      --fg: #e5e7eb;
+      --muted: #a3adbd;
+      --line: #94a3b8;
+      --neutral: #334155;
+      --input: #1d4ed8;
+      --process: #4338ca;
+      --storage: #0f766e;
+      --external: #92400e;
+      --risk: #991b1b;
+    }
+  }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--fg);
+    font:
+      14px/1.4 ui-sans-serif,
+      system-ui,
+      -apple-system,
+      BlinkMacSystemFont,
+      "Segoe UI",
+      sans-serif;
+  }
+  main {
+    max-width: 980px;
+    margin: 32px auto;
+    padding: 0 20px;
+  }
+  svg {
+    width: 100%;
+    height: auto;
+    display: block;
+  }
+  .title {
+    font-size: 20px;
+    font-weight: 650;
+    fill: var(--fg);
+  }
+  .label {
+    font-size: 14px;
+    font-weight: 600;
+    fill: var(--fg);
+  }
+  .small {
+    font-size: 12px;
+    fill: var(--muted);
+  }
+  .node {
+    stroke: var(--line);
+    stroke-width: 1;
+  }
+  .neutral {
+    fill: var(--neutral);
+  }
+  .input {
+    fill: var(--input);
+  }
+  .process {
+    fill: var(--process);
+  }
+  .storage {
+    fill: var(--storage);
+  }
+  .external {
+    fill: var(--external);
+  }
+  .risk {
+    fill: var(--risk);
+  }
+  .edge {
+    stroke: var(--line);
+    stroke-width: 1.5;
+    fill: none;
+  }
+  .zone {
+    fill: none;
+    stroke: var(--line);
+    stroke-width: 1;
+    stroke-dasharray: 6 5;
+    opacity: 0.8;
+  }
+  h1 { font-size: clamp(25px, 4vw, 36px); margin: 8px 0; }
+  h2 { margin: 0 0 8px; font-size: 22px; }
+  p { color: var(--muted); margin: 6px 0 14px; }
+  a { color: inherit; text-underline-offset: 3px; }
+  nav { display: flex; flex-wrap: wrap; gap: 18px; margin: 22px 0; }
+  section { margin: 0 0 18px; border: 1px solid var(--line); border-radius: 12px; padding: 16px; }
+  details > summary { cursor: pointer; font-weight: 650; }
+  details[open] > summary { margin-bottom: 16px; }
+  .figure { overflow-x: auto; }
+  svg { min-width: 760px; }
+  .edge-control { stroke-dasharray: 6 5; }
+  .edge-media { stroke-width: 2.2; }
+  .node { stroke: none; }
+  .small { font-size: 13px; fill: var(--fg); }
+  .label { font-size: 16px; }
+  caption { text-align: left; font-weight: 600; margin-bottom: 6px; }
+  table { border-collapse: collapse; text-align: left; width: 100%; }
+  th, td { padding: 8px 10px; border-bottom: 1px solid var(--line); }
+  .note { margin-top: 12px; margin-bottom: 0; }
+</style>
+<main>
+<header>
+  <p>lalmax-nvr / 架构草案</p>
+  <h1>把媒体流向、控制职责和部署形态分开看</h1>
+  <p>默认展示直播与录像主链路。虚线表示控制、查询或写索引；实线表示媒体与媒体文件。</p>
+  <nav aria-label="架构视图"><a href="#overview">01 数据主链路</a><a href="#controls">02 控制与状态</a><a href="#deployment">03 部署与扩展</a><a href="./architecture.html">现有完整图</a></nav>
+</header>
+<section id="overview" aria-labelledby="overview-heading">
+  <h2 id="overview-heading">01 / 数据主链路</h2>
+  <p>业务不搬运视频帧；可进入 lalmax 的媒体复用同一个实时媒体组。录像回放另行读取文件和索引，不依赖实时流在线。</p>
+  <div class="figure">
+<svg viewBox="0 0 930 260" role="img" aria-labelledby="live-title" xmlns="http://www.w3.org/2000/svg">
+  <title id="live-title">媒体源进入 lalmax，分别送往直播和录像；录像写入文件并登记数据库索引，回放读取两者。</title>
+  <defs><marker id="live-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 Z" fill="var(--line)"/></marker></defs>
+  <g aria-hidden="true">
+    <path class="edge edge-media" d="M204 124 H251" marker-end="url(#live-arrow)"/>
+    <path class="edge edge-media" d="M451 113 H475 V54 H499" marker-end="url(#live-arrow)"/>
+    <path class="edge edge-media" d="M451 136 H475 V147 H499" marker-end="url(#live-arrow)"/>
+    <path class="edge edge-media" d="M689 143 H734" marker-end="url(#live-arrow)"/>
+    <path class="edge edge-control" d="M689 158 H713 V219 H734" marker-end="url(#live-arrow)"/>
+    <g><rect class="node input" x="12" y="86" width="192" height="76" rx="8"/><text class="label" x="36" y="114">设备 / 推流端</text><text class="small" x="36" y="136">RTSP 拉流、主动推流</text><text class="small" x="36" y="153">国标 PS/RTP</text></g>
+    <g><rect class="node process" x="251" y="86" width="200" height="76" rx="8"/><text class="label" x="275" y="114">lalmax 媒体组</text><text class="small" x="275" y="136">按 stream_id 分发</text></g>
+    <g><rect class="node neutral" x="499" y="16" width="190" height="76" rx="8"/><text class="label" x="523" y="44">直播客户端</text><text class="small" x="523" y="66">WHEP / HLS / RTSP</text></g>
+    <g><rect class="node process" x="499" y="109" width="190" height="76" rx="8"/><text class="label" x="523" y="137">录像写入器</text><text class="small" x="523" y="159">封装片段，登记索引</text></g>
+    <g><rect class="node storage" x="734" y="106" width="184" height="64" rx="8"/><text class="label" x="758" y="134">媒体文件</text><text class="small" x="758" y="156">MP4、JPEG 等</text></g>
+    <g><rect class="node storage" x="734" y="187" width="184" height="64" rx="8"/><text class="label" x="758" y="215">数据库</text><text class="small" x="758" y="237">录像索引、元数据</text></g>
+  </g>
+</svg>
+</div>
+  <p class="note">旁路：HTTP JPEG / MJPEG 可由专用采集器直接录制；仅代理播放的 IPTV 不进入统一媒体组。</p>
+</section>
+<section id="controls">
+  <details><summary>02 / 控制与状态</summary>
+    <p>设备页管理操作可以登记和同步设备；播放缺流只检查现有绑定和在线通道，不创建、改绑或恢复归档设备。普通推流仍由发布设备主动上线。</p>
+    <div class="figure">
+<svg viewBox="0 0 930 264" role="img" aria-labelledby="control-title" xmlns="http://www.w3.org/2000/svg">
+  <title id="control-title">设备页与播放缺流事件进入国标点播用例，解析流绑定并协调 SIP 会话。录像计划独立控制录像写入。</title>
+  <defs><marker id="control-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 Z" fill="var(--line)"/></marker></defs>
+  <g aria-hidden="true">
+    <path class="edge edge-control" d="M209 51 H239 V82 H274" marker-end="url(#control-arrow)"/>
+    <path class="edge edge-control" d="M209 142 H239 V116 H274" marker-end="url(#control-arrow)"/>
+    <path class="edge edge-control" d="M490 82 H522 V51 H554" marker-end="url(#control-arrow)"/>
+    <path class="edge edge-control" d="M490 116 H522 V142 H554" marker-end="url(#control-arrow)"/>
+    <path class="edge edge-control" d="M490 225 H554" marker-end="url(#control-arrow)"/>
+    <g><rect class="node input" x="12" y="16" width="197" height="71" rx="8"/><text class="label" x="36" y="44">设备页 / REST</text><text class="small" x="36" y="66">开始、重启、确保点播</text></g>
+    <g><rect class="node input" x="12" y="107" width="197" height="71" rx="8"/><text class="label" x="36" y="135">播放缺流钩子</text><text class="small" x="36" y="157">WHEP / RTSP / RTMP</text></g>
+    <g><rect class="node process" x="274" y="59" width="216" height="79" rx="8"/><text class="label" x="298" y="87">国标点播用例</text><text class="small" x="298" y="109">解析流绑定、复用会话</text><text class="small" x="298" y="126">冲突时回收本次新会话</text></g>
+    <g><rect class="node process" x="554" y="16" width="200" height="71" rx="8"/><text class="label" x="578" y="44">GB28181 SIP</text><text class="small" x="578" y="66">INVITE / BYE</text></g>
+    <g><rect class="node storage" x="554" y="107" width="200" height="71" rx="8"/><text class="label" x="578" y="135">设备与流绑定</text><text class="small" x="578" y="157">camera_id ↔ stream_id</text></g>
+    <g><rect class="node neutral" x="274" y="193" width="216" height="65" rx="8"/><text class="label" x="298" y="221">录像计划 / 事件</text><text class="small" x="298" y="243">决定是否写盘</text></g>
+    <g><rect class="node process" x="554" y="193" width="200" height="65" rx="8"/><text class="label" x="578" y="221">录像写入器</text><text class="small" x="578" y="243">开启 / 停止落盘</text></g>
+  </g>
+</svg>
+</div>
+    <table>
+      <caption>三个独立状态</caption>
+      <thead><tr><th scope="col">状态</th><th scope="col">判断依据</th><th scope="col">不能推导</th></tr></thead>
+      <tbody>
+        <tr><td>设备在线</td><td>设备注册、心跳或探测</td><td>已送来可播放的帧</td></tr>
+        <tr><td>流可播</td><td>媒体组已收到有效媒体</td><td>录像已开启</td></tr>
+        <tr><td>录像写盘</td><td>计划 / 事件允许且写入器有可录数据</td><td>关录像就停直播</td></tr>
+      </tbody>
+    </table>
+  </details>
+</section>
+<section id="deployment">
+  <details><summary>03 / 部署与扩展</summary>
+    <p>默认同进程并不等于同一职责层。外置引擎只改变部署和接入方式；实际可用协议和能力以运行配置为准。</p>
+    <div class="figure">
+<svg viewBox="0 0 930 231" role="img" aria-labelledby="deploy-title" xmlns="http://www.w3.org/2000/svg">
+  <title id="deploy-title">默认将 NVR 与 lalmax 放在同一进程；外置模式通过 HTTP 控制媒体进程。AI 和 Home Assistant 均为可选。</title>
+  <defs><marker id="deploy-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 Z" fill="var(--line)"/></marker></defs>
+  <g aria-hidden="true">
+    <path class="edge edge-control" d="M260 175 H314" marker-end="url(#deploy-arrow)"/>
+    <g><rect class="node process" x="12" y="16" width="248" height="80" rx="8"/><text class="label" x="36" y="44">默认 · NVR 进程</text><text class="small" x="36" y="66">Web / 业务 / lalmax</text><text class="small" x="36" y="83">同进程使用媒体组</text></g>
+    <g><rect class="node process" x="12" y="135" width="248" height="80" rx="8"/><text class="label" x="36" y="163">可选 · NVR 进程</text><text class="small" x="36" y="185">Web / 业务</text><text class="small" x="36" y="202">通过 HTTP 控制外置引擎</text></g>
+    <g><rect class="node external" x="314" y="135" width="235" height="80" rx="8"/><text class="label" x="338" y="163">外置 lalmax 进程</text><text class="small" x="338" y="185">独立发布和分发媒体</text><text class="small" x="338" y="202">录像使用独立媒体拉取</text></g>
+    <g><rect class="node external" x="683" y="16" width="235" height="80" rx="8"/><text class="label" x="707" y="44">可选 · AI 检测器</text><text class="small" x="707" y="66">取流，发回检测 Webhook</text></g>
+    <g><rect class="node external" x="683" y="135" width="235" height="80" rx="8"/><text class="label" x="707" y="163">可选 · Home Assistant</text><text class="small" x="707" y="185">调用 API，按播放地址取流</text></g>
+  </g>
+</svg>
+</div>
+    <p class="note">转码与中继按需启用，可以消费源流并生成派生流；不必经过它才能直播或录像。</p>
+  </details>
+</section>
+</main>
+</html>

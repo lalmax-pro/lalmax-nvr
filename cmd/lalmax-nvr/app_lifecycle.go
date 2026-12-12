@@ -15,7 +15,6 @@ import (
 	"github.com/lalmax-pro/lalmax-nvr/internal/media"
 	"github.com/lalmax-pro/lalmax-nvr/internal/merge"
 	authmw "github.com/lalmax-pro/lalmax-nvr/internal/middleware"
-	"github.com/lalmax-pro/lalmax-nvr/internal/recorder"
 )
 
 var errRestartRequested = errors.New("in-place restart requested")
@@ -58,13 +57,20 @@ func (a *App) Run(parent context.Context) (runErr error) {
 		}
 		return fmt.Errorf("listen HTTP: %w", err)
 	}
-	defer listener.Close()
+	// Serve owns the listener once launched. Closing it before Shutdown
+	// races the server's graceful drain when a signal arrives during startup.
+	defer func() {
+		if starting {
+			_ = listener.Close()
+		}
+	}()
 	if a.apiHandler != nil && a.watcher != nil {
 		a.apiHandler.SetConfigWatcher(a.watcher)
 	}
 	ctx, cancel := context.WithCancel(parent)
 	a.cancel = cancel
 	a.startCtx = ctx
+	a.httpServer.BaseContext = func(net.Listener) context.Context { return ctx }
 	if a.sfuRuntime != nil {
 		a.sfuRuntime.Start(ctx)
 	}
@@ -80,48 +86,7 @@ func (a *App) Run(parent context.Context) (runErr error) {
 		}
 	}
 
-	// Recording plans are the only thing that starts recording. Load them before
-	// the camera manager starts so its first decision already sees them.
-	if err := a.recPlanner.Refresh(ctx); err != nil {
-		slog.Error("failed to load recording plans", "error", err)
-	}
-	a.camMgr.SetRecordingDecision(a.recPlanner.ShouldRecord)
-	a.camMgr.SetRecordingModeSource(a.recPlanner.Mode)
-
-	// Start camera manager
-	go func() {
-		if err := a.camMgr.Start(ctx); err != nil {
-			slog.Error("camera manager", "error", err)
-		}
-	}()
-
-	// Start recording scheduler: any lalmax stream with an active plan gets a record task.
-	a.recSched = recorder.NewRecordingScheduler(a.db)
-	a.recSched.SetPlanner(a.recPlanner)
-	a.recSched.SetTasks(a.recTasks)
-	a.recSched.SetEventActive(a.eventActive)
-	a.recSched.SetAliveStreams(a.aliveRecordingStreams)
-	a.camMgr.SetStreamEventsRestored(a.recSched.ReconcileNow)
-	if a.groupWriter != nil {
-		a.recSched.SetWriteSwitch(func(streamID string, want bool) bool {
-			cam := a.camMgr.CameraByStream(streamID)
-			if cam == nil || !a.groupWriter.Covers(*cam) {
-				return false
-			}
-			a.groupWriter.SetWriting(cam.ID, want)
-			a.groupWriter.AttachCamera(*cam)
-			return true
-		})
-		go a.groupWriter.Run(ctx)
-	}
-	if a.iptvSvc != nil {
-		a.recSched.SetSourceReconciler(a.iptvSvc.ReconcileSources)
-		a.iptvSvc.StartRefreshLoop(ctx)
-	}
-	a.recSched.Start(ctx)
-	if a.apiHandler != nil {
-		a.apiHandler.SetRecordingReconciler(func(context.Context) { a.recSched.ReconcileNow() })
-	}
+	a.startRecording(ctx)
 
 	if a.autoDiscover != nil {
 		go func() {
@@ -267,7 +232,11 @@ func (a *App) Run(parent context.Context) (runErr error) {
 		}
 
 		// Start stream event monitoring (stops/starts recorders based on lalmax stream status)
-		go a.camMgr.MonitorStreamEvents(ctx)
+		a.streamMonitorDone = make(chan struct{})
+		go func(done chan struct{}) {
+			defer close(done)
+			a.camMgr.MonitorStreamEvents(ctx)
+		}(a.streamMonitorDone)
 	}
 
 	if a.dlna != nil && a.dlna.Enabled() {
@@ -329,11 +298,27 @@ func (a *App) stopServices() error {
 		log := authmw.ComponentLogger("server")
 		log.Info("shutting down...")
 		if a.httpServer != nil {
-			if err := a.httpServer.Shutdown(shutdownCtx); err != nil {
+			drain, cancel := context.WithTimeout(shutdownCtx, 3*time.Second)
+			if err := a.httpServer.Shutdown(drain); err != nil {
 				_ = a.httpServer.Close()
 				shutdownErrors = append(shutdownErrors, fmt.Errorf("shutdown HTTP: %w", err))
 			}
+			cancel()
 		}
+		if a.gbRecordingDone != nil {
+			<-a.gbRecordingDone
+		}
+		if a.cameraStartDone != nil {
+			<-a.cameraStartDone
+		}
+
+		if a.streamMonitorDone != nil {
+			<-a.streamMonitorDone
+		}
+		if a.bindingReconcileDone != nil {
+			<-a.bindingReconcileDone
+		}
+
 		if a.transcodeManager != nil {
 			if err := a.transcodeManager.Close(shutdownCtx); err != nil {
 				log.Warn("transcoding shutdown incomplete", "error", err)

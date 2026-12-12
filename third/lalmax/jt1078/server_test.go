@@ -783,7 +783,7 @@ func TestPublishBareNALGetsStartCode(t *testing.T) {
 	}
 	got := session.(*fakePub).snapshot()
 	if len(got) != 1 || !bytes.Equal(got[0].Payload, []byte{0x00, 0x00, 0x00, 0x01, 0x67, 0x42}) {
-		t.Fatalf("payload=%x", got)
+		t.Fatalf("payload=%v", got)
 	}
 }
 
@@ -806,5 +806,131 @@ func TestRawG711HiSiliconEnvelope(t *testing.T) {
 				t.Fatalf("got % x; want % x", got, tc.want)
 			}
 		})
+	}
+}
+
+type playbackGrant struct{}
+
+func (playbackGrant) AllowStream(string) bool        { return true }
+func (playbackGrant) Publication(name string) string { return "jt-playback-" + name }
+
+func TestIssue259PlaybackPublication(t *testing.T) {
+	host := newFakeHost()
+	s := NewServer(":0", host)
+	defer s.Shutdown()
+	s.SetAuthorizer(AnyAuthorizer(NewAllowlistAuthorizer([]string{"1003_1"}), playbackGrant{}))
+	s.handleDatagram(encodePacket(t, Packet{Flag: Flag{V: 2, CC: 1, M: 1, PT: PTH264}, Sim: "1003", LogicChannel: 1, DataType: DataTypeI, SubcontractType: SubcontractTypeAtomic, Timestamp: 50, Body: []byte{0, 0, 0, 1, 0x65}}))
+	if host.pub("1003_1") != nil || host.pub("jt-playback-1003_1") == nil {
+		t.Fatal("terminal playback entered live group")
+	}
+}
+
+func TestIssue259UDPBoundary(t *testing.T) {
+	host := newFakeHost()
+	s := NewServer(":0", host)
+	defer s.Shutdown()
+	s.SetAuthorizer(playbackGrant{})
+	send := func(seq uint16, part SubcontractType, value byte) {
+		s.handleDatagram(encodePacket(t, Packet{Flag: Flag{V: 2, CC: 1, M: 1, PT: PTG711A}, Sim: "1003", LogicChannel: 1, Seq: seq, DataType: DataTypeA, SubcontractType: part, Timestamp: uint64(value) * 20, Body: []byte{value}}))
+	}
+	send(65532, SubcontractTypeFirst, 1)
+	send(65534, SubcontractTypeLast, 3)   // missing middle
+	send(65533, SubcontractTypeMiddle, 2) // late
+	send(65535, SubcontractTypeAtomic, 4)
+	send(0, SubcontractTypeAtomic, 5)
+	send(65535, SubcontractTypeAtomic, 4) // duplicate after wrap
+	send(1, SubcontractTypeAtomic, 6)
+	s.SetAuthorizer(NewAllowlistAuthorizer([]string{"1003_1"}))
+	send(2, SubcontractTypeAtomic, 7) // delayed playback must not become live
+	if host.pub("1003_1") != nil {
+		t.Fatal("late playback became live")
+	}
+	pub := host.pub("jt-playback-1003_1")
+	if pub == nil {
+		t.Fatal("playback not published")
+	}
+	for until := time.Now().Add(time.Second); time.Now().Before(until); time.Sleep(time.Millisecond) {
+		a := pub.snapshot()
+		if len(a) > 0 && a[len(a)-1].Payload[0] == 6 {
+			if len(a) != 3 || a[0].Payload[0] != 4 || a[1].Payload[0] != 5 {
+				t.Fatalf("unexpected output: %+v", a)
+			}
+			return
+		}
+	}
+	t.Fatal("no clean recovery after loss")
+}
+
+func TestIssue259UDPReuse(t *testing.T) {
+	s := NewServer(":0", newFakeHost(), WithUDP("127.0.0.1:0", time.Second))
+	defer s.Shutdown()
+	now := time.Now()
+	p := Packet{Sim: "1003", LogicChannel: 1, DataType: DataTypeI, Seq: 10}
+	if !s.acceptUDP("old", "jt-playback-1003_1", p, now, udpGrant{}) {
+		t.Fatal("first grant refused")
+	}
+	p.Seq++
+	if s.acceptUDP("old", "1003_1", p, now.Add(time.Millisecond), udpGrant{}) {
+		t.Fatal("changed purpose on a hot endpoint")
+	}
+	if !s.acceptUDP("new", "1003_1", p, now.Add(2*time.Millisecond), udpGrant{}) {
+		t.Fatal("independent live endpoint blocked")
+	}
+	s.expireUDPFlows(now.Add(2 * time.Second))
+	if len(s.udpFlows) != 0 || !s.acceptUDP("old", "1003_1", p, now.Add(3*time.Second), udpGrant{}) {
+		t.Fatal("quiet sender could not start a fresh session")
+	}
+}
+
+type rotatingGrant struct{ serial int }
+
+func (g *rotatingGrant) AllowStream(string) bool                    { return true }
+func (g *rotatingGrant) PublicationGrant(name string) (string, int) { return name, g.serial }
+
+func TestIssue259UDPGrantABA(t *testing.T) {
+	for _, dynamic := range []bool{false, true} {
+		host := newFakeHost()
+		s := NewServer(":0", host)
+		defer s.Shutdown()
+		send := func(peer string, seq uint16, value byte) {
+			s.handleDatagramFrom(peer, encodePacket(t, Packet{Flag: Flag{V: 2, CC: 1, M: 1, PT: PTG711A}, Sim: "1003", LogicChannel: 1, Seq: seq, DataType: DataTypeA, SubcontractType: SubcontractTypeAtomic, Timestamp: uint64(seq) * 20, Body: []byte{value}}))
+		}
+		live := NewAllowlistAuthorizer([]string{"1003_1"})
+		g := &rotatingGrant{1}
+		if dynamic {
+			s.SetAuthorizer(AnyAuthorizer(live, g))
+		} else {
+			s.SetAuthorizer(live)
+		}
+		send("old", 1, 1)
+		if dynamic {
+			// Control-plane transitions can occur without a single intervening packet.
+			g.serial = 3
+		} else {
+			s.SetAuthorizer(playbackGrant{})
+			send("playback", 100, 2)
+			s.SetAuthorizer(live)
+		}
+		send("new", 20, 4)
+		send("old", 3, 5)
+		send("new", 21, 6)
+		pub := host.pub("1003_1")
+		if pub == nil {
+			t.Fatal("no live publication")
+		}
+		deadline := time.Now().Add(time.Second)
+		for {
+			packets := pub.snapshot()
+			if len(packets) > 0 && packets[len(packets)-1].Payload[0] == 6 {
+				if len(packets) != 3 || packets[0].Payload[0] != 1 || packets[1].Payload[0] != 4 {
+					t.Fatalf("dynamic=%t: unexpected live sequence: %+v", dynamic, packets)
+				}
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatal("new sender blocked")
+			}
+			time.Sleep(time.Millisecond)
+		}
 	}
 }

@@ -431,29 +431,23 @@ func (h *Handler) handleCreateCamera(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "camera manager not available")
 		return
 	}
-	id, err := h.camMgr.AddCamera(r.Context(), cam)
+	id, err := h.camMgr.AddCameraWithMetadata(r.Context(), cam, storage.CameraCreateMetadata{
+		Description: body.Description, Location: body.Location, Brand: body.Brand,
+		Model: body.Model, Serial: body.SerialNumber, ProfileName: body.ProfileName,
+	})
 	if err != nil {
 		var cae *model.CameraAlreadyExistsError
 		if errors.As(err, &cae) {
 			writeAPIError(w, http.StatusConflict, err)
+		} else if errors.Is(err, storage.ErrStreamAlreadyBound) {
+			writeError(w, http.StatusConflict, "stream already mapped to a camera")
 		} else {
-			writeError(w, http.StatusInternalServerError, fmt.Sprintf("failed to add camera: %v", err))
+			logger.Error("failed to add camera", "err", err)
+			writeError(w, http.StatusInternalServerError, "failed to add camera")
 		}
 		return
 	}
 	h.logOperation(r, "camera.create", "camera", id, "success", "camera created", map[string]any{"protocol": proto})
-	// Persist DB-only metadata fields
-	if body.Description != "" || body.Location != "" || body.Brand != "" || body.Model != "" || body.SerialNumber != "" {
-		if err := h.db.UpdateCameraMetadata(r.Context(), id, body.Description, body.Location, body.Brand, body.Model, body.SerialNumber, 0); err != nil {
-			logger.Warn("failed to set camera metadata", "camera_id", id, "error", err)
-		}
-	}
-	// Persist profile_name for ONVIF cameras
-	if body.ProfileName != "" {
-		if err := h.db.UpdateCameraProfileName(r.Context(), id, body.ProfileName); err != nil {
-			logger.Warn("failed to set profile name", "camera_id", id, "error", err)
-		}
-	}
 	// Return CameraRow with status
 	row, err := h.db.GetCamera(r.Context(), id)
 	if row != nil {
@@ -501,6 +495,7 @@ func (h *Handler) handleGetCamera(w http.ResponseWriter, r *http.Request) {
 	// Inject recorder status
 	if h.camMgr != nil {
 		row.Status = h.camMgr.CameraStatus(id)
+		row.RecordingPaused = h.camMgr.RecordingPaused(id)
 		h.syncCameraStatusWithStream(r.Context(), row)
 	}
 	// For GB28181 cameras, check if the stream is active in lalmax
@@ -681,57 +676,17 @@ func (h *Handler) handleDeleteCamera(w http.ResponseWriter, r *http.Request) {
 	id := getCameraID(r)
 	ctx := r.Context()
 
-	cam, err := h.db.GetCamera(ctx, id)
+	changed, err := h.cameraCommands().Archive(ctx, id)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "failed to get camera")
-		return
-	}
-	if cam == nil {
-		writeError(w, http.StatusNotFound, "camera not found")
-		return
-	}
-	if cam.Archived {
-		writeJSON(w, http.StatusOK, map[string]string{"status": "archived"})
-		return
-	}
-
-	if err := h.archiveCameraRecord(ctx, id); err != nil {
-		writeError(w, http.StatusInternalServerError, "failed to archive camera")
-		return
-	}
-
-	h.logSuccess(r, "camera.delete", "camera", id, "camera archived", nil)
-	writeJSON(w, http.StatusOK, map[string]string{"status": "archived"})
-}
-
-// archiveCameraRecord stops recording and archives a camera in DB/config.
-func (h *Handler) archiveCameraRecord(ctx context.Context, id string) error {
-	if h.camMgr != nil {
-		if h.camMgr.GetCameraConfig(id) != nil {
-			if err := h.camMgr.ArchiveCamera(ctx, id); err != nil {
-				logger.Warn("failed to archive camera via manager, archiving in DB", "camera_id", id, "error", err)
-				if dbErr := h.db.ArchiveCameraDB(ctx, id); dbErr != nil {
-					return dbErr
-				}
-				if _, recErr := h.db.ArchiveAllRecordings(ctx, id); recErr != nil {
-					logger.Warn("failed to archive recordings", "camera_id", id, "error", recErr)
-				}
-			}
-			return nil
+		if !writeCameraReadError(w, err) {
+			writeError(w, http.StatusInternalServerError, "failed to archive camera")
 		}
-		logger.Info("archiving orphaned camera directly in DB", "camera_id", id)
+		return
 	}
-
-	if h.db == nil {
-		return nil
+	if changed {
+		h.logSuccess(r, "camera.delete", "camera", id, "camera archived", nil)
 	}
-	if err := h.db.ArchiveCameraDB(ctx, id); err != nil {
-		return err
-	}
-	if _, err := h.db.ArchiveAllRecordings(ctx, id); err != nil {
-		logger.Warn("failed to archive recordings", "camera_id", id, "error", err)
-	}
-	return nil
+	writeJSON(w, http.StatusOK, map[string]string{"status": "archived"})
 }
 
 func (h *Handler) handlePermanentDeleteCamera(w http.ResponseWriter, r *http.Request) {
@@ -897,11 +852,7 @@ func (h *Handler) handlePauseRecording(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusServiceUnavailable, "camera manager not available")
 		return
 	}
-	// Pausing disables the stream's recording plan so the scheduler keeps it paused.
-	if err := h.setStreamRecordingEnabled(r, id, false); err != nil {
-		logger.Warn("failed to disable recording plan", "camera_id", id, "error", err)
-	}
-	if err := h.camMgr.PauseRecording(r.Context(), id); err != nil {
+	if err := h.camMgr.PauseRecordingManually(r.Context(), id); err != nil {
 		var cnf *model.CameraNotFoundError
 		if errors.As(err, &cnf) {
 			writeAPIError(w, http.StatusNotFound, err)
@@ -909,6 +860,9 @@ func (h *Handler) handlePauseRecording(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusInternalServerError, err.Error())
 		}
 		return
+	}
+	if err := h.setStreamRecordingEnabled(r, id, false); err != nil {
+		logger.Warn("failed to disable recording plan", "camera_id", id, "error", err)
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"status": "paused"})
 }
@@ -919,11 +873,7 @@ func (h *Handler) handleResumeRecording(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusServiceUnavailable, "camera manager not available")
 		return
 	}
-	// Resuming re-enables the stream's recording plan.
-	if err := h.setStreamRecordingEnabled(r, id, true); err != nil {
-		logger.Warn("failed to enable recording plan", "camera_id", id, "error", err)
-	}
-	if err := h.camMgr.ResumeRecording(r.Context(), id); err != nil {
+	if err := h.camMgr.ResumeRecordingManually(r.Context(), id); err != nil {
 		var cnf *model.CameraNotFoundError
 		if errors.As(err, &cnf) {
 			writeAPIError(w, http.StatusNotFound, err)
@@ -931,6 +881,9 @@ func (h *Handler) handleResumeRecording(w http.ResponseWriter, r *http.Request) 
 			writeError(w, http.StatusInternalServerError, err.Error())
 		}
 		return
+	}
+	if err := h.setStreamRecordingEnabled(r, id, true); err != nil {
+		logger.Warn("failed to enable recording plan", "camera_id", id, "error", err)
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"status": "recording"})
 }

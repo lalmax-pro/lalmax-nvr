@@ -1,6 +1,7 @@
 package recorder
 
 import (
+	"context"
 	"encoding/binary"
 	"os"
 	"path/filepath"
@@ -10,6 +11,8 @@ import (
 	"time"
 
 	"github.com/lalmax-pro/lalmax-nvr/internal/config"
+	"github.com/lalmax-pro/lalmax-nvr/internal/media"
+	"github.com/lalmax-pro/lalmax-nvr/internal/model"
 	"github.com/lalmax-pro/lalmax-nvr/internal/storage"
 	"github.com/q191201771/lal/pkg/avc"
 	"github.com/q191201771/lal/pkg/base"
@@ -211,3 +214,206 @@ func storeRoot(s *storage.Manager) string {
 
 var groupTestSPS = []byte{0x67, 0x42, 0xc0, 0x1e, 0xd9, 0x00, 0xa0, 0x47, 0xfe, 0xc8}
 var groupTestPPS = []byte{0x68, 0xce, 0x38, 0x80}
+
+type recordingSink chan model.Recording
+
+func (sink recordingSink) InsertRecordingWithRetry(_ context.Context, r *model.Recording, _ int, _ time.Duration) error {
+	sink <- *r
+	return nil
+}
+
+func TestGroupWriterRebindKeepsOwnerAndRetiresOldGeneration(t *testing.T) {
+	alpha, beta := &fakeGroup{}, &fakeGroup{}
+	store, err := storage.NewManager(t.TempDir())
+	require.NoError(t, err)
+	w := NewGroupWriter(store, nil, nil, nil, time.Hour)
+	t.Cleanup(w.Close)
+	sink := make(recordingSink, 4)
+	w.db = sink
+	w.groups = covFinder{names: []string{"alpha", "beta"}, groups: map[string]subscribeGroup{"alpha": alpha, "beta": beta}}
+	cam := config.CameraConfig{ID: "camera", StreamID: "alpha", Protocol: "rtsp", Encoding: "h264", Enabled: true}
+	w.SetLookup(func(streamID string) (config.CameraConfig, bool) { return cam, streamID == cam.StreamID })
+	seq, err := avc.BuildSeqHeaderFromSpsPps(groupTestSPS, groupTestPPS)
+	require.NoError(t, err)
+	feed := func(g *fakeGroup) {
+		g.push(base.RtmpMsg{Header: base.RtmpHeader{MsgTypeId: base.RtmpTypeIdVideo}, Payload: seq})
+		g.push(rtmpVideo(0, 0, base.RtmpAvcPacketTypeNalu, true, naluAVCC([]byte{0x65, 0x88, 0x80})))
+	}
+	w.Sync()
+	old := w.sessions[cam.ID]
+	require.NotNil(t, old)
+	require.Equal(t, "alpha", old.streamID)
+	feed(alpha)
+
+	before := cam
+	cam.StreamID = "beta"
+	w.AttachCamera(cam)
+	select {
+	case item := <-sink:
+		require.Equal(t, [2]string{"camera", "alpha"}, [2]string{item.CameraID, item.StreamID})
+	default:
+		t.Fatal("old writer did not finish before attaching beta")
+	}
+	replacement := w.sessions[cam.ID]
+	require.NotNil(t, replacement)
+	require.Equal(t, "beta", replacement.streamID)
+	// Delayed attach/stop from the previous binding must not replace beta.
+	w.AttachCamera(before)
+	(&recSubscriber{s: old}).OnStop()
+	w.onEvent(context.Background(), media.Event{Type: media.EventPublisherStopped, StreamID: "alpha"})
+	w.Sync()
+	require.Same(t, replacement, w.sessions[cam.ID])
+	require.False(t, replacement.stopped())
+	feed(beta)
+	w.Close()
+	select {
+	case item := <-sink:
+		require.Equal(t, [2]string{"camera", "beta"}, [2]string{item.CameraID, item.StreamID})
+	default:
+		t.Fatal("new writer did not finalize a segment")
+	}
+}
+
+func TestGroupWriterAttachCannotUseAnUnpermittedIntent(t *testing.T) {
+	w := NewGroupWriter(nil, nil, nil, nil, time.Hour)
+	t.Cleanup(w.Close)
+	w.groups = singleGroup{name: "alias", group: &fakeGroup{}}
+	w.SetWriteGuard(func(string, string) bool { return false })
+	w.SetStreamWriting("camera", "alias", true)
+	w.AttachCamera(config.CameraConfig{
+		ID: "camera", StreamID: "alias", Protocol: "rtsp", Encoding: "h264", Enabled: true,
+	})
+	attached, writing := w.State("camera")
+	require.True(t, attached, "live subscription survives")
+	require.False(t, writing, "a cached plan intent cannot bypass pause or handoff")
+}
+
+func TestIssue259LiveWhileIndexBlocked(t *testing.T) {
+	store, e := storage.NewManager(t.TempDir())
+	require.NoError(t, e)
+	w := NewGroupWriter(store, nil, nil, nil, time.Hour)
+	g := &fakeGroup{}
+	w.groups = singleGroup{name: "cam", group: g}
+	sink := make(recordingSink)
+	w.db = sink
+	w.SetShouldWrite(func(string) bool { return true })
+	w.AttachCamera(config.CameraConfig{ID: "cam", Protocol: "rtsp", Encoding: "h264", Enabled: true})
+	// No receiver until after the next live frame: indexing cannot finish.
+	t.Cleanup(func() {
+		go func() {
+			for range sink {
+			}
+		}()
+		w.Close()
+		close(sink)
+	})
+	_, _, _, _, hub, _ := w.StreamInfo("cam")
+	require.NotNil(t, hub)
+	got := make(chan int64, 8)
+	require.NoError(t, hub.Subscribe("live", func(pts int64, _ [][]byte) { got <- pts }))
+	seq, e := avc.BuildSeqHeaderFromSpsPps(groupTestSPS, groupTestPPS)
+	require.NoError(t, e)
+	g.push(base.RtmpMsg{Header: base.RtmpHeader{MsgTypeId: base.RtmpTypeIdVideo}, Payload: seq})
+	send := func(ts uint32) {
+		g.push(rtmpVideo(ts, 0, base.RtmpAvcPacketTypeNalu, true, naluAVCC([]byte{0x65, 0x88, 0x80})))
+	}
+	send(0)
+	require.Eventually(t, func() bool { return store.RecordingProgress("cam", "cam").Phase == "writing" }, time.Second, time.Millisecond)
+	w.Rotate("cam")
+	send(40)
+	send(80)
+	for _, ts := range []int64{0, 40, 80} {
+		select {
+		case pts := <-got:
+			require.Equal(t, ts, pts)
+		case <-time.After(time.Second):
+			t.Fatal("live blocked by index")
+		}
+	}
+	select {
+	case rec := <-sink:
+		require.NotNil(t, rec.Source)
+	case <-time.After(time.Second):
+		t.Fatal("expected index attempt")
+	}
+}
+
+func TestIssue259BurstSnapshot(t *testing.T) {
+	ctx := context.Background()
+	db, e := storage.New(filepath.Join(t.TempDir(), "index.db"))
+	require.NoError(t, e)
+	defer db.Close()
+	require.NoError(t, db.Init(ctx))
+	require.NoError(t, db.UpsertCamera(ctx, "C", "C", "rtsp", "h264", "", "", "", true, "", "", ""))
+	require.NoError(t, db.SetCameraStream(ctx, "C", "A"))
+	b, e := db.GetStreamBinding(ctx, "A")
+	require.NoError(t, e)
+	store, e := storage.NewManager(t.TempDir())
+	require.NoError(t, e)
+	obs := store.BeginWriter("C", "A", "embedded")
+	defer obs.Release()
+	s := &recSession{obs: obs, cameraID: "C", streamID: "A", db: db, store: store, segDur: time.Second, codec: "h264", sps: groupTestSPS, pps: groupTestPPS}
+	send := func(i int) {
+		key := i%25 == 0
+		n := byte(0x41)
+		if key {
+			n = 0x65
+		}
+		s.apply(rtmpVideo(uint32(i*40), 0, base.RtmpAvcPacketTypeNalu, key, naluAVCC([]byte{n, 0x88, 0x80})))
+	}
+	for i := 0; i < 50; i++ {
+		send(i)
+	}
+	require.NoError(t, db.SetCameraStream(ctx, "C", "B"))
+	s.closeSegment()
+	require.NoError(t, s.writeErr)
+	rows, e := db.ListRecordings(ctx, model.RecordingFilter{CameraID: "C"})
+	require.NoError(t, e)
+	require.Len(t, rows, 2)
+	for _, r := range rows {
+		require.Equal(t, "A", r.StreamID)
+		require.Equal(t, 25, r.FrameCount)
+		require.Equal(t, 1.0, r.Duration)
+		require.NotNil(t, r.Source)
+		require.Equal(t, b.Revision, r.Source.BindingRevision)
+		require.Equal(t, model.TrackClock{TimebaseHz: 1000, Source: "mapped_dts", Valid: true}, r.Source.VideoClock)
+		require.False(t, r.Source.AudioClock.Valid)
+		require.NotEmpty(t, r.Source.TrackHash)
+		require.FileExists(t, r.FilePath)
+	}
+	require.Equal(t, time.Second, rows[0].StartedAt.Sub(rows[1].StartedAt).Abs())
+	send(50)
+	require.ErrorIs(t, s.writeErr, storage.ErrCameraStreamBindingChanged)
+	require.NoError(t, db.SetCameraStream(ctx, "C", "A"))
+	s.writeErr = nil
+	send(75)
+	require.ErrorIs(t, s.writeErr, storage.ErrCameraStreamBindingChanged, "old session must not adopt new revision")
+}
+
+func TestIssue259PrerollAndWrap(t *testing.T) {
+	store, e := storage.NewManager(t.TempDir())
+	require.NoError(t, e)
+	sink := make(recordingSink, 3)
+	s := &recSession{cameraID: "A", store: store, db: sink, codec: "h264", sps: groupTestSPS, pps: groupTestPPS, segDur: 80 * time.Millisecond}
+	send := func(i int) {
+		key := i%2 == 0
+		n := byte(0x41)
+		if key {
+			n = 0x65
+		}
+		s.handle(rtmpVideo(uint32((1<<32)-40+i*40), 0, base.RtmpAvcPacketTypeNalu, key, naluAVCC([]byte{n, 0x88, 0x80})))
+	}
+	send(0)
+	held := s.heldAt
+	send(1)
+	s.writing.Store(true)
+	send(2)
+	send(3)
+	s.closeSegment()
+	require.Len(t, sink, 2)
+	a, b := <-sink, <-sink
+	require.Equal(t, held, a.StartedAt)
+	require.Equal(t, a.EndedAt, b.StartedAt)
+	require.Equal(t, .08, a.Duration)
+	require.Equal(t, .08, b.Duration)
+}

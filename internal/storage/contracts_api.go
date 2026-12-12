@@ -40,16 +40,16 @@ type AlarmRuleManagementRepository interface {
 
 // ArchiveManagementRepository manages camera archive state and archive statistics.
 type ArchiveManagementRepository interface {
-	ArchiveAllRecordings(ctx context.Context, cameraID string) (int64, error)
-	ArchiveCameraDB(ctx context.Context, cameraID string) error
+	ArchiveCameraRuntime(ctx context.Context, cameraID string) (int64, error)
+	ArchiveOfflineCamera(ctx context.Context, cameraID string) (int64, error)
 	GetArchiveGroupStats(ctx context.Context, cameraID string) (count int, totalSize int64, err error)
 	GetCameraRecordingStats(ctx context.Context, cameraID string) (count int, totalSize int64, err error)
 	SetArchiveRetention(ctx context.Context, cameraID string, retentionDays int) error
-	UnarchiveCameraDB(ctx context.Context, cameraID string) error
 }
 
 // APICameraRepository manages camera records and their stream bindings.
 type APICameraRepository interface {
+	CreateCameraWithBinding(ctx context.Context, cam config.CameraConfig, meta CameraCreateMetadata) error
 	BindStreamToCamera(ctx context.Context, streamID, cameraID string) error
 	DeleteCamera(ctx context.Context, cameraID string) error
 	GetBindingByCameraID(ctx context.Context, cameraID string) (*StreamBinding, error)
@@ -59,8 +59,10 @@ type APICameraRepository interface {
 	ListCameras(ctx context.Context) ([]CameraRow, error)
 	ListStreamBindings(ctx context.Context) ([]StreamBinding, error)
 	SetCameraStream(ctx context.Context, cameraID, streamID string) error
+	SetCameraStreamIfCurrent(ctx context.Context, cameraID, streamID, expectedStream string) error
 	SetCameraStreamIfUnbound(ctx context.Context, cameraID, streamID string) error
 	UnbindStreamFromCamera(ctx context.Context, streamID string) error
+	ReleaseOrphanBinding(ctx context.Context, streamID, cameraID string) error
 	UpdateCameraMetadata(ctx context.Context, id, description, location, brand, model, serialNumber string, retentionDays int) error
 	UpdateCameraProfileName(ctx context.Context, id, profileName string) error
 	UpsertCamera(ctx context.Context, id, name, protocol, encoding, url, username, password string, enabled bool, onvifEndpoint, profileToken, streamEncoding string, extras ...string) error
@@ -146,6 +148,7 @@ type DeviceGroupManagementRepository interface {
 type MergeConfigurationRepository interface {
 	CountPendingMerges(ctx context.Context, cameraID string) (int, error)
 	ListRecordingTimeline(ctx context.Context, cameraID string, start, end time.Time, limit int) ([]TimelineEntry, error)
+	ListRecordingTimelineForStream(ctx context.Context, cameraID, streamID string, archived bool, start, end time.Time, limit int) ([]TimelineEntry, error)
 	UpsertCameraMerge(ctx context.Context, cameraID string, mergeEnabled *bool, mergeCheckInterval, mergeWindowSize, mergeMinSegmentAge *string, mergeBatchLimit, mergeMinSegmentsToMerge *int, mergeRollingEnabled *bool, mergeRollingDebounce *string) error
 }
 

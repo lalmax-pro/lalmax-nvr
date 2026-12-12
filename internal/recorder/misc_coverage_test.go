@@ -272,17 +272,22 @@ func TestCovScheduler_DesiredStateAndErrorPaths(t *testing.T) {
 
 	t.Run("desired from planner and db", func(t *testing.T) {
 		s := NewRecordingScheduler(db)
-		desired := s.desiredState(ctx, planner)
+		desired, err := s.desiredState(ctx, planner)
+		require.NoError(t, err)
 		require.Equal(t, map[string]bool{"p1": true}, desired)
 
-		desired = s.desiredState(ctx, nil)
+		desired, err = s.desiredState(ctx, nil)
+		require.NoError(t, err)
 		require.Equal(t, map[string]bool{"p1": true}, desired)
 
-		// No planner and no db yields nil.
-		require.Nil(t, NewRecordingScheduler(nil).desiredState(ctx, nil))
+		// No planner and no db yields nil; actual load errors are distinct.
+		desired, err = NewRecordingScheduler(nil).desiredState(ctx, nil)
+		require.NoError(t, err)
+		require.Nil(t, desired)
 
 		errSched := NewRecordingScheduler(&covStateRepo{err: errors.New("query failed")})
-		require.Nil(t, errSched.desiredState(ctx, nil))
+		_, err = errSched.desiredState(ctx, nil)
+		require.ErrorContains(t, err, "query failed")
 	})
 
 	t.Run("check without tasks", func(t *testing.T) {
@@ -319,9 +324,9 @@ func TestCovScheduler_DesiredStateAndErrorPaths(t *testing.T) {
 		s.SetTasks(tasks)
 		s.SetAliveStreams(func(context.Context) ([]string, error) { return []string{"p1"}, nil })
 		var switchArgs []string
-		s.SetWriteSwitch(func(streamID string, want bool) bool {
+		s.SetWriteSwitch(func(_ context.Context, streamID string, want bool) (bool, bool) {
 			switchArgs = append(switchArgs, streamID)
-			return true
+			return true, false
 		})
 		s.check(ctx)
 		require.Equal(t, []string{"p1"}, switchArgs)
@@ -448,9 +453,15 @@ func TestCovPlanner_ModeAndErrors(t *testing.T) {
 	require.Empty(t, mode)
 	require.Equal(t, map[string]bool{"a": true}, p.Desired())
 
-	// DesiredRecordingStreams failure.
-	badState := NewRecordingPlanner(&covPlanRepo{covStateRepo: covStateRepo{err: errors.New("state failed")}})
-	require.ErrorContains(t, badState.Refresh(context.Background()), "state failed")
+	// Mode and desired state must use one read. A failed refresh keeps both.
+	repo.err = errors.New("unexpected second state read")
+	repo.plans[0].Mode = storage.RecordingModeEvent
+	require.NoError(t, p.Refresh(context.Background()))
+	require.False(t, p.Desired()["a"])
+	repo.listErr = errors.New("refresh failed")
+	require.ErrorContains(t, p.Refresh(context.Background()), "refresh failed")
+	allowed, loaded := p.EventAllowed("a")
+	require.True(t, allowed && loaded)
 
 	// ListRecordingPlans failure.
 	badList := NewRecordingPlanner(&covPlanRepo{

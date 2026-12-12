@@ -258,7 +258,7 @@ func TestCovGroupWriter_AttachDetachAndStreamInfo(t *testing.T) {
 	// Sync attaches existing groups and detaches stale sessions.
 	w.Sync()
 	require.True(t, func() bool { ok, _ := w.State("cam1"); return ok }())
-	w.groups = covFinder{names: []string{"cam1_sub", "cam2"}, groups: map[string]subscribeGroup{"cam1": g}}
+	w.groups = covFinder{names: []string{"cam1_sub", "cam2"}}
 	w.SetLookup(covCameraLookup("cam1", "cam2"))
 	w.SyncContext(context.Background())
 	require.False(t, func() bool { ok, _ := w.State("cam1"); return ok }(), "group disappeared")
@@ -368,7 +368,14 @@ func TestCovGroupWriter_RunAndEvents(t *testing.T) {
 		// Sub-stream events are ignored.
 		engine.events <- media.Event{Type: media.EventStreamActive, StreamID: "cam1_sub"}
 
+		// Name-only departure can be delayed across generations. The group
+		// callback, not the event, tells us this subscriber was stopped.
 		engine.events <- media.Event{Type: media.EventPublisherStopped, StreamID: "cam1"}
+		g.mu.Lock()
+		sub := g.sub
+		g.mu.Unlock()
+		require.NotNil(t, sub)
+		sub.OnStop()
 		require.Eventually(t, func() bool {
 			ok, _ := w.State("cam1")
 			return !ok
@@ -394,7 +401,7 @@ func TestCovRecSubscriber_QueueAndStop(t *testing.T) {
 
 	s := &recSession{
 		cameraID: "cam1",
-		queue:    make(chan base.RtmpMsg, 1),
+		queue:    recordQueue(1),
 		stop:     make(chan struct{}),
 		done:     make(chan struct{}),
 		metrics:  metrics.NewMetrics(),
@@ -406,7 +413,7 @@ func TestCovRecSubscriber_QueueAndStop(t *testing.T) {
 	for i := 0; i < 1100; i++ {
 		sub.OnMsg(rtmpVideo(40, 0, base.RtmpAvcPacketTypeNalu, false, naluAVCC([]byte{0x41, 0x9a})))
 	}
-	require.True(t, s.mediaGap.Load())
+	require.True(t, s.mediaGap)
 	require.Greater(t, s.queueDrops.Load(), uint64(1024))
 
 	// A stopped session drops messages without queuing.
@@ -416,17 +423,17 @@ func TestCovRecSubscriber_QueueAndStop(t *testing.T) {
 	require.Equal(t, dropsBefore, s.queueDrops.Load(), "stopped sessions do not count drops")
 	require.Len(t, s.queue, 1)
 
-	// OnStop with an owner forgets the session without removing the subscriber.
+	// OnStop halts only its generation, without removing the subscriber.
 	w := newCovGroupWriter(t, covFinder{})
 	w.mu.Lock()
 	w.sessions["cam1"] = s
 	w.mu.Unlock()
-	s.owner = w
+	go s.loop()
 	sub.OnStop()
 	_, ok := w.State("cam1")
 	require.False(t, ok)
 
-	// OnStop without an owner halts the session directly.
+	// OnStop also halts a session before it has ever started.
 	s2 := &recSession{cameraID: "cam2", stop: make(chan struct{}), done: make(chan struct{})}
 	(&recSubscriber{s: s2}).OnStop()
 	select {
@@ -448,11 +455,11 @@ func TestCovLalmaxGroups(t *testing.T) {
 
 func TestCovGroupRTMP_VideoParsing(t *testing.T) {
 	t.Run("videoTimes", func(t *testing.T) {
-		_, _, ok := videoTimes(base.RtmpMsg{})
+		_, _, ok := media.RTMPVideoTimes(base.RtmpMsg{})
 		require.False(t, ok)
-		_, _, ok = videoTimes(base.RtmpMsg{Header: base.RtmpHeader{MsgTypeId: base.RtmpTypeIdVideo}, Payload: []byte{1, 2}})
+		_, _, ok = media.RTMPVideoTimes(base.RtmpMsg{Header: base.RtmpHeader{MsgTypeId: base.RtmpTypeIdVideo}, Payload: []byte{1, 2}})
 		require.False(t, ok)
-		dts, pts, ok := videoTimes(rtmpVideo(100, 40, base.RtmpAvcPacketTypeNalu, true, naluAVCC([]byte{0x65})))
+		dts, pts, ok := media.RTMPVideoTimes(rtmpVideo(100, 40, base.RtmpAvcPacketTypeNalu, true, naluAVCC([]byte{0x65})))
 		require.True(t, ok)
 		require.Equal(t, 100*time.Millisecond, dts)
 		require.Equal(t, 140*time.Millisecond, pts)

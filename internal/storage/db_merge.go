@@ -3,6 +3,7 @@ package storage
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"time"
 
@@ -29,15 +30,19 @@ func (d *DB) MergeAndReplaceRecordings(ctx context.Context, merged *model.Record
 	}
 	defer tx.Rollback()
 
-	q := `INSERT INTO recordings(id, camera_id, stream_id, file_path, format, started_at, ended_at, duration, file_size, frame_count, merged, merge_status) VALUES(?,?,?,?,?,?,?,?,?,?,?,?);`
-	_, err = tx.ExecContext(ctx, q, merged.ID, merged.CameraID, recordingStreamID(merged), merged.FilePath, merged.Format, timeToDB(merged.StartedAt), timeToDB(merged.EndedAt), merged.Duration, merged.FileSize, merged.FrameCount, 1, model.MergeStatusMerged)
+	archived, _, err := lockCameraArchiveState(ctx, tx, merged.CameraID)
+	if err != nil {
+		return err
+	}
+	recording := *merged
+	recording.Merged = true
+	_, err = insertRecordingIndex(ctx, tx, &recording, archived, false)
 	if err != nil {
 		return err
 	}
 
 	for _, id := range oldIDs {
-		_, err = tx.ExecContext(ctx, `DELETE FROM recordings WHERE id = ?;`, id)
-		if err != nil {
+		if err := consumeOriginal(ctx, tx, id, merged.CameraID, recordingStreamID(merged), archived); err != nil {
 			return err
 		}
 	}
@@ -53,7 +58,7 @@ func (d *DB) MergeAndReplaceRecordings(ctx context.Context, merged *model.Record
 // excluding merged and incomplete segments.
 func (d *DB) ListMergeableSegments(ctx context.Context, cameraID string, windowStart, windowEnd time.Time) ([]*model.Recording, error) {
 	rows, err := d.queryContext(ctx,
-		`SELECT id, camera_id, file_path, format, started_at, ended_at, duration, file_size, frame_count, merged, merge_status, archived FROM recordings WHERE camera_id = ? AND merge_status = 'pending' AND ended_at IS NOT NULL AND started_at >= ? AND started_at < ? ORDER BY started_at ASC;`,
+		`SELECT `+recordingSelectCols+` FROM recordings WHERE camera_id = ? AND COALESCE(locked,0)=0 AND COALESCE(archived,0)=0 AND merge_status = 'pending' AND ended_at IS NOT NULL AND started_at >= ? AND started_at < ? ORDER BY started_at ASC;`,
 		cameraID, formatTime(windowStart), formatTime(windowEnd))
 	if err != nil {
 		return nil, err
@@ -62,11 +67,9 @@ func (d *DB) ListMergeableSegments(ctx context.Context, cameraID string, windowS
 	var res []*model.Recording
 	for rows.Next() {
 		var r model.Recording
-		var startedAtStr, endedAtStr, mergeStatusStr sql.NullString
-		if err := rows.Scan(&r.ID, &r.CameraID, &r.FilePath, &r.Format, &startedAtStr, &endedAtStr, &r.Duration, &r.FileSize, &r.FrameCount, &r.Merged, &mergeStatusStr, &r.Archived); err != nil {
+		if err := scanRecordingRow(rows, &r); err != nil {
 			return nil, err
 		}
-		scanRecording(&r, startedAtStr, endedAtStr, mergeStatusStr, sql.NullString{})
 		res = append(res, &r)
 	}
 	return res, nil
@@ -114,7 +117,7 @@ func (d *DB) ListHourMergedRecordings(ctx context.Context, cameraID string, hour
 // ListWindowMergedRecordings returns already-merged recordings whose started_at falls in [windowStart, windowEnd).
 func (d *DB) ListWindowMergedRecordings(ctx context.Context, cameraID string, windowStart, windowEnd time.Time) ([]*model.Recording, error) {
 	rows, err := d.queryContext(ctx,
-		`SELECT id, camera_id, file_path, format, started_at, ended_at, duration, file_size, frame_count, merged, merge_status, archived FROM recordings WHERE camera_id = ? AND merge_status = 'merged' AND COALESCE(archived,0) = 0 AND ended_at IS NOT NULL AND started_at >= ? AND started_at < ? ORDER BY started_at ASC;`,
+		`SELECT `+recordingSelectCols+` FROM recordings WHERE camera_id = ? AND COALESCE(locked,0)=0 AND COALESCE(archived,0)=0 AND merge_status = 'merged' AND COALESCE(archived,0) = 0 AND ended_at IS NOT NULL AND started_at >= ? AND started_at < ? ORDER BY started_at ASC;`,
 		cameraID, formatTime(windowStart), formatTime(windowEnd))
 	if err != nil {
 		return nil, err
@@ -123,11 +126,9 @@ func (d *DB) ListWindowMergedRecordings(ctx context.Context, cameraID string, wi
 	var res []*model.Recording
 	for rows.Next() {
 		var r model.Recording
-		var startedAtStr, endedAtStr, mergeStatusStr sql.NullString
-		if err := rows.Scan(&r.ID, &r.CameraID, &r.FilePath, &r.Format, &startedAtStr, &endedAtStr, &r.Duration, &r.FileSize, &r.FrameCount, &r.Merged, &mergeStatusStr, &r.Archived); err != nil {
+		if err := scanRecordingRow(rows, &r); err != nil {
 			return nil, err
 		}
-		scanRecording(&r, startedAtStr, endedAtStr, mergeStatusStr, sql.NullString{})
 		res = append(res, &r)
 	}
 	return res, nil
@@ -157,12 +158,22 @@ type TimelineEntry struct {
 
 // ListRecordingTimeline returns a compact projection of recordings in [start, end], capped at limit.
 func (d *DB) ListRecordingTimeline(ctx context.Context, cameraID string, start, end time.Time, limit int) ([]TimelineEntry, error) {
+	return d.ListRecordingTimelineForStream(ctx, cameraID, "", false, start, end, limit)
+}
+
+// ListRecordingTimelineForStream filters before limiting so older bindings
+// cannot displace the requested stream from the timeline.
+func (d *DB) ListRecordingTimelineForStream(ctx context.Context, cameraID, streamID string, archived bool, start, end time.Time, limit int) ([]TimelineEntry, error) {
 	if limit <= 0 || limit > 10000 {
 		limit = 10000
 	}
-	rows, err := d.queryContext(ctx,
-		`SELECT id, camera_id, started_at, ended_at, duration, format, merged, COALESCE(gap_reason,''), COALESCE(locked,0) FROM recordings WHERE camera_id = ? AND COALESCE(archived,0) = 0 AND ended_at IS NOT NULL AND started_at < ? AND ended_at > ? ORDER BY started_at ASC LIMIT ?;`,
-		cameraID, formatTime(end), formatTime(start), limit)
+	q := `SELECT id, camera_id, started_at, ended_at, duration, format, merged, COALESCE(gap_reason,''), COALESCE(locked,0) FROM recordings WHERE camera_id = ? AND COALESCE(archived,0) = ? AND ended_at IS NOT NULL AND started_at < ? AND ended_at > ?`
+	args := []any{cameraID, boolToDBInt(archived), formatTime(end), formatTime(start)}
+	if streamID != "" {
+		q += ` AND (stream_id=? OR (COALESCE(stream_id,'')='' AND camera_id=?))`
+		args = append(args, streamID, streamID)
+	}
+	rows, err := d.queryContext(ctx, q+" ORDER BY started_at ASC LIMIT ?", append(args, limit)...)
 	if err != nil {
 		return nil, err
 	}
@@ -237,8 +248,33 @@ func (d *DB) GrowMergedRecording(ctx context.Context, rec *model.Recording, dele
 	}
 	defer tx.Rollback()
 
-	res, err := tx.ExecContext(ctx, `UPDATE recordings SET ended_at=?, duration=?, file_size=?, frame_count=? WHERE id=?;`,
-		timeToDB(rec.EndedAt), rec.Duration, rec.FileSize, rec.FrameCount, rec.ID)
+	var owner, stream string
+	if err := tx.QueryRowContext(ctx, "SELECT camera_id,COALESCE(NULLIF(stream_id,''),camera_id) FROM recordings WHERE id=?", rec.ID).Scan(&owner, &stream); err != nil {
+		if err == sql.ErrNoRows {
+			return fmt.Errorf("merged recording %s not found", rec.ID)
+		}
+		return err
+	}
+	if rec.CameraID != "" && (owner != rec.CameraID || stream != recordingStreamID(rec)) {
+		return fmt.Errorf("merge source changed")
+	}
+	archived, _, err := lockCameraArchiveState(ctx, tx, owner)
+	if err != nil {
+		return err
+	}
+	if archived {
+		return fmt.Errorf("merge owner archived")
+	}
+	var snapshot any
+	if rec.Source != nil {
+		raw, e := json.Marshal(rec.Source)
+		if e != nil {
+			return e
+		}
+		snapshot = string(raw)
+	}
+	res, err := tx.ExecContext(ctx, `UPDATE recordings SET ended_at=?, duration=?, file_size=?, frame_count=?,source_snapshot=COALESCE(?,source_snapshot) WHERE id=? AND COALESCE(locked,0)=0 AND COALESCE(archived,0)=0;`,
+		timeToDB(rec.EndedAt), rec.Duration, rec.FileSize, rec.FrameCount, snapshot, rec.ID)
 	if err != nil {
 		return err
 	}
@@ -250,7 +286,10 @@ func (d *DB) GrowMergedRecording(ctx context.Context, rec *model.Recording, dele
 		return fmt.Errorf("merged recording %s not found", rec.ID)
 	}
 	for _, id := range deleteIDs {
-		if _, err := tx.ExecContext(ctx, `DELETE FROM recordings WHERE id = ?;`, id); err != nil {
+		if id == rec.ID {
+			return fmt.Errorf("cannot consume merge target")
+		}
+		if err := consumeOriginal(ctx, tx, id, owner, stream, false); err != nil {
 			return err
 		}
 	}
@@ -326,4 +365,19 @@ func (d *DB) ListSingletonPendingRecordings(ctx context.Context, cameraID string
 		res = append(res, &r)
 	}
 	return res, nil
+}
+
+func consumeOriginal(ctx context.Context, tx *dialectTx, id, owner, stream string, archived bool) error {
+	result, err := tx.ExecContext(ctx, `DELETE FROM recordings WHERE id=? AND camera_id=? AND COALESCE(NULLIF(stream_id,''),camera_id)=? AND COALESCE(locked,0)=0 AND COALESCE(archived,0)=?`, id, owner, stream, boolToDBInt(archived))
+	if err != nil {
+		return err
+	}
+	n, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n != 1 {
+		return fmt.Errorf("merge source %s unavailable or protected", id)
+	}
+	return nil
 }

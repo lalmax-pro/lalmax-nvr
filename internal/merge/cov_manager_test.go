@@ -561,7 +561,7 @@ func TestCovMerge_WriteMergedGroupErrors(t *testing.T) {
 
 	// Success with a nil budget (forced through loadDiskBudget).
 	rec2, info2 := covH264Rec(t, dir, "cam1", "r2", "r2.mp4", time.Now().Add(time.Minute))
-	rec3, info3 := covH264Rec(t, dir, "cam1", "r3", "r3.mp4", time.Now().Add(2*time.Minute))
+	rec3, info3 := covH264Rec(t, dir, "cam1", "r3", "r3.mp4", rec2.EndedAt)
 	ok, freed = mgr.writeMergedGroup(ctx, "cam1", "h264",
 		[]*model.Recording{rec2, rec3}, []*SegmentInfo{info2, info3}, nil)
 	require.True(t, ok)
@@ -689,6 +689,9 @@ func TestCovMerge_AppendOntoBucketErrors(t *testing.T) {
 	// Corrupt journal blocks the append.
 	require.NoError(t, os.WriteFile(journalPath(base.FilePath), []byte("XXXX"), 0o644))
 	addRec, addInfo := covH264Rec(t, dir, "cam1", "add1", "add1.mp4", time.Now())
+	bucket.Format = addRec.Format
+	bucket.EndedAt = addRec.StartedAt
+	bucket.StreamID = addRec.StreamID
 	require.Error(t, mgr.appendOntoBucket(ctx, "cam1", bucket, []*model.Recording{addRec}, []*SegmentInfo{addInfo}, nil))
 	require.NoError(t, os.Remove(journalPath(base.FilePath)))
 
@@ -704,7 +707,7 @@ func TestCovMerge_AppendOntoBucketErrors(t *testing.T) {
 	_, err = f.Write([]byte("junk"))
 	require.NoError(t, err)
 	require.NoError(t, f.Close())
-	trailingBucket := &model.Recording{ID: "t", FilePath: trailing}
+	trailingBucket := &model.Recording{ID: "t", FilePath: trailing, CameraID: "cam1", StreamID: addRec.StreamID, Format: addRec.Format, EndedAt: addRec.StartedAt}
 	err = mgr.appendOntoBucket(ctx, "cam1", trailingBucket, []*model.Recording{addRec}, []*SegmentInfo{addInfo}, nil)
 	require.ErrorIs(t, err, errAppendNotPossible)
 
@@ -726,6 +729,9 @@ func TestCovMerge_AppendOntoBucketErrors(t *testing.T) {
 	_, _, base2 := covHourFile(t)
 	bucket2 := &model.Recording{ID: "bucket2", CameraID: "cam1", FilePath: base2.FilePath}
 	addRec2, addInfo2 := covH264Rec(t, dir, "cam1", "add2", "add2.mp4", time.Now())
+	bucket2.Format = addRec2.Format
+	bucket2.EndedAt = addRec2.StartedAt
+	bucket2.StreamID = addRec2.StreamID
 	require.NoError(t, os.Mkdir(consumedPath(addRec2.FilePath), 0o755))
 	require.NoError(t, os.WriteFile(filepath.Join(consumedPath(addRec2.FilePath), "child"), []byte("x"), 0o644))
 	err = mgr.appendOntoBucket(ctx, "cam1", bucket2, []*model.Recording{addRec2}, []*SegmentInfo{addInfo2}, nil)
@@ -737,6 +743,9 @@ func TestCovMerge_AppendOntoBucketErrors(t *testing.T) {
 	_, _, base3 := covHourFile(t)
 	bucket3 := &model.Recording{ID: "bucket3", CameraID: "cam1", FilePath: base3.FilePath}
 	addRec3, addInfo3 := covH264Rec(t, dir, "cam1", "add3", "add3.mp4", time.Now())
+	bucket3.Format = addRec3.Format
+	bucket3.EndedAt = addRec3.StartedAt
+	bucket3.StreamID = addRec3.StreamID
 	repo.growErr = errors.New("grow")
 	err = mgr.appendOntoBucket(ctx, "cam1", bucket3, []*model.Recording{addRec3}, []*SegmentInfo{addInfo3}, nil)
 	require.ErrorContains(t, err, "grow")
@@ -747,6 +756,9 @@ func TestCovMerge_AppendOntoBucketErrors(t *testing.T) {
 	bucket4 := &model.Recording{ID: "bucket4", CameraID: "cam1", FilePath: base4.FilePath,
 		StartedAt: time.Now().Add(-time.Hour), EndedAt: time.Now().Add(-time.Hour)}
 	addRec4, addInfo4 := covH264Rec(t, dir, "cam1", "add4", "add4.mp4", time.Now())
+	bucket4.Format = addRec4.Format
+	bucket4.EndedAt = addRec4.StartedAt
+	bucket4.StreamID = addRec4.StreamID
 	require.NoError(t, mgr.appendOntoBucket(ctx, "cam1", bucket4, []*model.Recording{addRec4}, []*SegmentInfo{addInfo4}, nil))
 	require.Equal(t, 1, repo.growCalls)
 	_, statErr = os.Stat(addRec4.FilePath)
@@ -790,6 +802,8 @@ func TestCovMerge_MergeMJPEGGroupBranches(t *testing.T) {
 		covMJPEGRec(t, store, "cam1", "d", 1, 3, time.Now()),
 		covMJPEGRec(t, store, "cam1", "e", 1, 4, time.Now()),
 	}
+	recs[1].StartedAt = recs[0].EndedAt
+	recs[1].EndedAt = recs[1].StartedAt.Add(time.Minute)
 	repo.mergeErr = errors.New("db")
 	merged, _, _ = mgr.mergeMJPEGGroup(ctx, "cam1", recs, config.MergeConfig{MinSegmentsToMerge: 2}, nil)
 	require.Zero(t, merged)
@@ -800,6 +814,8 @@ func TestCovMerge_MergeMJPEGGroupBranches(t *testing.T) {
 		covMJPEGRec(t, store, "cam1", "f", 1, 5, time.Now()),
 		covMJPEGRec(t, store, "cam1", "g", 1, 6, time.Now()),
 	}
+	recs[1].StartedAt = recs[0].EndedAt
+	recs[1].EndedAt = recs[1].StartedAt.Add(time.Minute)
 	merged, segs, freed = mgr.mergeMJPEGGroup(ctx, "cam1", recs, config.MergeConfig{MinSegmentsToMerge: 2}, nil)
 	require.Equal(t, 1, merged)
 	require.Equal(t, 2, segs)
@@ -843,4 +859,30 @@ func TestCovMerge_LockCameraReusesLock(t *testing.T) {
 	unlock2 := mgr.lockCamera("cam1")
 	unlock2()
 	require.Len(t, mgr.cameraLocks, 1)
+}
+
+func TestIssue259RollingJPEGIsolation(t *testing.T) {
+	for _, mixed := range []bool{false, true} {
+		t.Run(fmt.Sprintf("mixed=%t", mixed), func(t *testing.T) {
+			store := covStoreOrDie(t)
+			repo := newCovMgrRepo()
+			hour := time.Now().UTC().Truncate(time.Hour)
+			a := covMJPEGRec(t, store, "C", "a", 1, 0, hour)
+			start := hour.Add(10 * time.Minute)
+			if mixed {
+				a.Source = &model.RecordingSource{SessionID: "new"}
+				start = a.EndedAt
+			}
+			b := covMJPEGRec(t, store, "C", "b", 1, 1, start)
+			c := covMJPEGRec(t, store, "C", "c", 1, 2, b.EndedAt)
+			repo.segments = []*model.Recording{a, b, c}
+			_, err := MergeMJPEGSegments(t.Context(), repo.segments, store, "C")
+			require.Error(t, err)
+			mgr := covManager(repo, store, config.MergeConfig{Enabled: true, MinSegmentsToMerge: 2}, nil, nil)
+			require.NoError(t, mgr.MergeHour(t.Context(), "C", hour))
+			require.Equal(t, 1, repo.mergeCalls)
+			require.Equal(t, []string{"b", "c"}, repo.lastOldIDs)
+			require.DirExists(t, a.FilePath)
+		})
+	}
 }

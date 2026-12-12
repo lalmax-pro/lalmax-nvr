@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/lalmax-pro/lalmax-nvr/internal/config"
 	"github.com/lalmax-pro/lalmax-nvr/internal/model"
 )
@@ -303,7 +304,7 @@ func (d *DB) UpdateCameraMetadata(ctx context.Context, id, description, location
 // The camera's extras carry the authoritative stream_id; stream_bindings is kept
 // in sync as the stream -> camera index (a camera has at most one binding).
 func (d *DB) SetCameraStream(ctx context.Context, cameraID, streamID string) error {
-	return d.setCameraStream(ctx, cameraID, streamID, false)
+	return d.setCameraStream(ctx, cameraID, streamID, nil, false)
 }
 
 // ErrCameraStreamBindingChanged means the current binding differs from the expected one.
@@ -312,10 +313,19 @@ var ErrCameraStreamBindingChanged = errors.New("camera stream binding changed")
 // SetCameraStreamIfUnbound binds the camera only if both it and the stream
 // are still unbound. The binding and the camera extras are committed together.
 func (d *DB) SetCameraStreamIfUnbound(ctx context.Context, cameraID, streamID string) error {
-	return d.setCameraStream(ctx, cameraID, streamID, true)
+	return d.setCameraStream(ctx, cameraID, streamID, nil, true)
 }
 
-func (d *DB) setCameraStream(ctx context.Context, cameraID, streamID string, onlyIfUnbound bool) error {
+// ErrStreamAlreadyBound means a different camera owns the target stream.
+var ErrStreamAlreadyBound = errors.New("stream already mapped to a camera")
+
+// SetCameraStreamIfCurrent replaces the current indexed binding. An empty
+// expected stream means there must be no index entry for this camera.
+func (d *DB) SetCameraStreamIfCurrent(ctx context.Context, cameraID, streamID, expectedStream string) error {
+	return d.setCameraStream(ctx, cameraID, streamID, &expectedStream, false)
+}
+
+func (d *DB) setCameraStream(ctx context.Context, cameraID, streamID string, expectedStream *string, onlyIfUnbound bool) error {
 	tx, err := d.beginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -325,37 +335,50 @@ func (d *DB) setCameraStream(ctx context.Context, cameraID, streamID string, onl
 	if err := lockCameraForStreamBinding(ctx, tx, cameraID); err != nil {
 		return err
 	}
-	insert := `INSERT INTO stream_bindings (stream_id, camera_id) VALUES (?, ?)`
-	if onlyIfUnbound {
-		if err := deleteOrphanStreamBindings(ctx, tx, streamID, cameraID); err != nil {
-			return err
-		}
-		var bound bool
-		if err := tx.QueryRowContext(ctx, `SELECT EXISTS (
-			SELECT 1 FROM stream_bindings WHERE camera_id = ? OR stream_id = ?
-		)`, cameraID, streamID).Scan(&bound); err != nil {
-			return err
-		}
-		if bound {
-			return ErrCameraStreamBindingChanged
-		}
-	} else {
-		if _, err := tx.ExecContext(ctx, `DELETE FROM stream_bindings WHERE camera_id = ?`, cameraID); err != nil {
-			return err
-		}
-		insert += ` ON CONFLICT(stream_id) DO UPDATE SET camera_id=excluded.camera_id`
+	var raw sql.NullString
+	query := `SELECT extras_json FROM cameras WHERE id=?`
+	// GB28181 can fill a legacy missing index entry before restoring an
+	// archived camera. Explicit bind/unbind must not mutate archived cameras.
+	if !onlyIfUnbound {
+		query += " AND archived=0"
 	}
-	if _, err := tx.ExecContext(ctx, insert, streamID, cameraID); err != nil {
+	if err := tx.QueryRowContext(ctx, query, cameraID).Scan(&raw); err != nil {
+		return err
+	}
+	extras, err := unmarshalCameraExtras(raw.String)
+	if err != nil {
+		return err
+	}
+	if err := deleteOrphanStreamBindings(ctx, tx, streamID, cameraID); err != nil {
 		return err
 	}
 
-	var raw sql.NullString
-	if err := tx.QueryRowContext(ctx, `SELECT extras_json FROM cameras WHERE id=?;`, cameraID).Scan(&raw); err != nil {
+	if expectedStream != nil || onlyIfUnbound {
+		var current, revision sql.NullString
+		var count int
+		if err := tx.QueryRowContext(ctx, `SELECT MIN(stream_id), COUNT(*), MIN(binding_revision) FROM stream_bindings WHERE camera_id=?`, cameraID).Scan(&current, &count, &revision); err != nil {
+			return err
+		}
+		if want, ok := ctx.Value(expectedBindingRevision{}).(string); ok && want != revision.String {
+			return ErrCameraStreamBindingChanged
+		}
+		if (onlyIfUnbound && count != 0) || (expectedStream != nil && (count > 1 || current.String != *expectedStream)) {
+			return ErrCameraStreamBindingChanged
+		}
+	}
+	// The unique stream key arbitrates claims from different camera transactions,
+	// including on backends where locking a camera does not lock other cameras.
+	if err := claimStreamBinding(ctx, tx, streamID, cameraID); err != nil {
+		if onlyIfUnbound && errors.Is(err, ErrStreamAlreadyBound) {
+			return ErrCameraStreamBindingChanged
+		}
 		return err
 	}
-	extras := cameraExtras{}
-	if raw.Valid && raw.String != "" && raw.String != "{}" {
-		if err := json.Unmarshal([]byte(raw.String), &extras); err != nil {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM stream_bindings WHERE camera_id = ? AND stream_id <> ?`, cameraID, streamID); err != nil {
+		return err
+	}
+	if extras.StreamID != streamID {
+		if _, err := tx.ExecContext(ctx, "UPDATE stream_bindings SET binding_revision=? WHERE camera_id=? AND stream_id=?", uuid.NewString(), cameraID, streamID); err != nil {
 			return err
 		}
 	}
@@ -364,10 +387,32 @@ func (d *DB) setCameraStream(ctx context.Context, cameraID, streamID string, onl
 	if err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE cameras SET extras_json=? WHERE id=?;`, string(buf), cameraID); err != nil {
+	if _, err := tx.ExecContext(ctx, `UPDATE cameras SET extras_json=? WHERE id=?`, string(buf), cameraID); err != nil {
 		return err
 	}
 	return tx.Commit()
+}
+
+func claimStreamBinding(ctx context.Context, tx *dialectTx, streamID, cameraID string) error {
+	// A duplicate key locks the existing row but does not transfer ownership.
+	// Read the owner rather than inferring it from RowsAffected: MySQL can
+	// report a no-op duplicate as either zero or one, depending on the DSN.
+	if _, err := tx.ExecContext(ctx, `INSERT INTO stream_bindings (stream_id, camera_id,binding_revision) VALUES (?, ?,?)
+		ON CONFLICT(stream_id) DO UPDATE SET camera_id=stream_bindings.camera_id`, streamID, cameraID, uuid.NewString()); err != nil {
+		return err
+	}
+	query := `SELECT camera_id FROM stream_bindings WHERE stream_id=?`
+	if tx.db.driver != DriverSQLite {
+		query += " FOR UPDATE"
+	}
+	var owner string
+	if err := tx.QueryRowContext(ctx, query, streamID).Scan(&owner); err != nil {
+		return err
+	}
+	if owner != cameraID {
+		return ErrStreamAlreadyBound
+	}
+	return nil
 }
 
 // Lock the camera before touching its bindings, for both replacement and
@@ -387,8 +432,17 @@ func deleteOrphanStreamBindings(ctx context.Context, tx *dialectTx, streamID, ca
 	return err
 }
 
+type expectedBindingRevision struct{}
+
+// WithBindingRevision carries the revision from the same read as the expected
+// owner. Compare it only while holding the camera transaction lock.
+func WithBindingRevision(ctx context.Context, revision string) context.Context {
+	return context.WithValue(ctx, expectedBindingRevision{}, revision)
+}
+
 // StreamBinding represents a binding between a stream and a camera.
 type StreamBinding struct {
+	Revision  string    `json:"binding_revision"`
 	StreamID  string    `json:"stream_id"`
 	CameraID  string    `json:"camera_id"`
 	CreatedAt time.Time `json:"created_at"`
@@ -396,10 +450,15 @@ type StreamBinding struct {
 
 // BindStreamToCamera creates a binding between a stream and a camera.
 func (d *DB) BindStreamToCamera(ctx context.Context, streamID, cameraID string) error {
-	q := `INSERT INTO stream_bindings (stream_id, camera_id) VALUES (?, ?)
-		ON CONFLICT(stream_id) DO UPDATE SET camera_id=excluded.camera_id;`
-	_, err := d.execContext(ctx, q, streamID, cameraID)
-	return err
+	tx, err := d.beginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := claimStreamBinding(ctx, tx, streamID, cameraID); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // UnbindStreamFromCamera removes the binding between a stream and a camera.
@@ -419,8 +478,8 @@ func (d *DB) UnbindStreamFromCamera(ctx context.Context, streamID string) error 
 func (d *DB) GetStreamBinding(ctx context.Context, streamID string) (*StreamBinding, error) {
 	var b StreamBinding
 	err := d.queryRowContext(ctx,
-		`SELECT stream_id, camera_id, created_at FROM stream_bindings WHERE stream_id = ?;`,
-		streamID).Scan(&b.StreamID, &b.CameraID, &b.CreatedAt)
+		`SELECT stream_id, camera_id, created_at, binding_revision FROM stream_bindings WHERE stream_id = ?;`,
+		streamID).Scan(&b.StreamID, &b.CameraID, &b.CreatedAt, &b.Revision)
 	if err != nil {
 		if err == sql.ErrNoRows {
 			return nil, nil
@@ -433,7 +492,7 @@ func (d *DB) GetStreamBinding(ctx context.Context, streamID string) (*StreamBind
 // ListStreamBindings returns all stream-camera bindings.
 func (d *DB) ListStreamBindings(ctx context.Context) ([]StreamBinding, error) {
 	rows, err := d.queryContext(ctx,
-		`SELECT stream_id, camera_id, created_at FROM stream_bindings ORDER BY created_at DESC;`)
+		`SELECT stream_id, camera_id, created_at, binding_revision FROM stream_bindings ORDER BY created_at DESC;`)
 	if err != nil {
 		return nil, err
 	}
@@ -441,7 +500,7 @@ func (d *DB) ListStreamBindings(ctx context.Context) ([]StreamBinding, error) {
 	var bindings []StreamBinding
 	for rows.Next() {
 		var b StreamBinding
-		if err := rows.Scan(&b.StreamID, &b.CameraID, &b.CreatedAt); err != nil {
+		if err := rows.Scan(&b.StreamID, &b.CameraID, &b.CreatedAt, &b.Revision); err != nil {
 			return nil, err
 		}
 		bindings = append(bindings, b)
@@ -453,8 +512,8 @@ func (d *DB) ListStreamBindings(ctx context.Context) ([]StreamBinding, error) {
 func (d *DB) GetBindingByCameraID(ctx context.Context, cameraID string) (*StreamBinding, error) {
 	var b StreamBinding
 	err := d.queryRowContext(ctx,
-		`SELECT stream_id, camera_id, created_at FROM stream_bindings WHERE camera_id = ?;`,
-		cameraID).Scan(&b.StreamID, &b.CameraID, &b.CreatedAt)
+		`SELECT stream_id, camera_id, created_at, binding_revision FROM stream_bindings WHERE camera_id = ?;`,
+		cameraID).Scan(&b.StreamID, &b.CameraID, &b.CreatedAt, &b.Revision)
 	if err != nil {
 		if err == sql.ErrNoRows {
 			return nil, nil
@@ -462,4 +521,22 @@ func (d *DB) GetBindingByCameraID(ctx context.Context, cameraID string) (*Stream
 		return nil, err
 	}
 	return &b, nil
+}
+
+// ReleaseOrphanBinding removes a legacy dangling row only if neither the
+// observed owner nor its missing-camera status changed since lookup.
+func (d *DB) ReleaseOrphanBinding(ctx context.Context, stream, id string) error {
+	result, err := d.execContext(ctx, `DELETE FROM stream_bindings WHERE stream_id=? AND camera_id=?
+ AND NOT EXISTS (SELECT 1 FROM cameras WHERE id=?)`, stream, id, id)
+	if err != nil {
+		return err
+	}
+	n, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n != 1 {
+		return ErrCameraStreamBindingChanged
+	}
+	return nil
 }

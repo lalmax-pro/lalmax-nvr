@@ -19,6 +19,12 @@ type Device struct {
 
 	registerWithKeepaliveMutex sync.Mutex
 	playMutex                  sync.Mutex
+	// Values are immutable *PlayInput tokens. Changes need playMutex;
+	// status readers may load without waiting for a SIP transaction.
+	liveRequests       sync.Map
+	liveOfflineViewers sync.Map // channel -> liveViewerEvidence captured before logout closes RTP
+	liveRecoveryCancel context.CancelFunc // protected by playMutex
+	liveRecoveryAt     time.Time          // protected by playMutex
 
 	IsOnline  bool
 	Address   string
@@ -58,6 +64,9 @@ func (d *Device) messagingSnapshot() messagingSnapshot {
 	defer d.registerWithKeepaliveMutex.Unlock()
 	return messagingSnapshot{online: d.IsOnline, address: d.Address, transport: d.Transport}
 }
+
+// Online reports registration state without racing with SIP login or logout.
+func (d *Device) Online() bool { return d.messagingSnapshot().online }
 
 func (d *Device) Conn() sip.Connection {
 	return d.conn
@@ -151,7 +160,8 @@ func (c *Channel) init(domain string) {
 // DeviceStore manages GB28181 devices with both memory cache and database persistence.
 type DeviceStore struct {
 	// lifecycleMu serializes map membership with REGISTER/keepalive state transitions.
-	// Always acquire lifecycleMu before a Device mutex.
+	// Acquire lifecycleMu before registerWithKeepaliveMutex. When playMutex
+	// is also needed, take it first (like logout).
 	lifecycleMu sync.Mutex
 	devices     sync.Map
 	db          storage.GB28181DeviceStoreRepository
@@ -516,15 +526,17 @@ func (s *DeviceStore) SaveDeviceInfo(deviceID, manufacturer, model, firmware str
 // The per-device registration lock prevents removing an online device while
 // a concurrent REGISTER / keepalive status update is being applied.
 func (s *DeviceStore) DeleteOfflineDevice(deviceID string) error {
-	// Serialize deletion with REGISTER's lookup, state transition and DB upsert.
-	// Lock order is lifecycleMu -> registerWithKeepaliveMutex everywhere.
-	s.lifecycleMu.Lock()
-	defer s.lifecycleMu.Unlock()
-	value, ok := s.devices.Load(deviceID)
+	dev, ok := s.Load(deviceID)
 	if !ok {
 		return ErrDeviceNotExist
 	}
-	dev := value.(*Device)
+	// Finish any in-flight play provisioning before checking the receivers.
+	dev.playMutex.Lock()
+	defer dev.playMutex.Unlock()
+
+	// Serialize deletion with REGISTER's lookup, state transition and DB upsert.
+	s.lifecycleMu.Lock()
+	defer s.lifecycleMu.Unlock()
 	dev.registerWithKeepaliveMutex.Lock()
 	defer dev.registerWithKeepaliveMutex.Unlock()
 	current, ok := s.devices.Load(deviceID)
@@ -534,20 +546,36 @@ func (s *DeviceStore) DeleteOfflineDevice(deviceID string) error {
 	if dev.IsOnline {
 		return ErrDeviceOnline
 	}
-	hasActive := false
-	dev.Channels.Range(func(_, value any) bool {
-		ch := value.(*Channel)
-		if globalStreams.hasTrackedSession(deviceID, ch.ChannelID) {
-			hasActive = true
+	stopped := make(map[string]*Streams)
+	hasReceiver := false
+	// Inspect tracked receivers, not just the current device catalog.
+	globalStreams.streams.Range(func(key, value any) bool {
+		stream := value.(*Streams)
+		if stream.DeviceID != deviceID {
+			return true
+		}
+		if !stream.mediaStopped.Load() {
+			hasReceiver = true
 			return false
 		}
+		stopped[key.(string)] = stream
 		return true
 	})
-	if hasActive {
+	if hasReceiver {
 		return ErrDeviceHasActiveStream
 	}
 	if err := s.db.DeleteGB28181Device(context.Background(), deviceID); err != nil {
 		return err
+	}
+	// A pending BYE acknowledgement is not an active local receiver. Cancel
+	// its retry and forget only the old generation so a later REGISTER
+	// cannot inherit it. Do not mark the remote dialog as confirmed closed.
+	for key, stream := range stopped {
+		stream.cleanupMu.Lock()
+		if globalStreams.streams.CompareAndDelete(key, stream) && stream.stopCancel != nil {
+			stream.stopCancel()
+		}
+		stream.cleanupMu.Unlock()
 	}
 	s.devices.CompareAndDelete(deviceID, dev)
 	return nil

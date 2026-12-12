@@ -77,30 +77,31 @@ func (m *EventManager) Trigger(cameraID, source string) {
 	}
 	now := time.Now()
 	m.mu.Lock()
-	sess, ok := m.sessions[cameraID]
-	if !ok {
-		sess = &eventSession{source: source, startedAt: now}
-		m.sessions[cameraID] = sess
+	sess := &eventSession{source: source, startedAt: now}
+	if old := m.sessions[cameraID]; old != nil {
+		sess.startedAt = old.startedAt
+		if old.timer != nil {
+			old.timer.Stop()
+		}
 	}
+	m.sessions[cameraID] = sess
 	deadline := now.Add(m.postRoll)
 	maxEnd := sess.startedAt.Add(m.maxDur)
 	if deadline.After(maxEnd) {
 		deadline = maxEnd
 	}
 	sess.expiresAt = deadline
-	sess.source = source
-	if sess.timer != nil {
-		sess.timer.Stop()
-	}
 	delay := time.Until(deadline)
 	if delay < time.Millisecond {
 		delay = time.Millisecond
 	}
-	sess.timer = time.AfterFunc(delay, func() { m.End(cameraID, "timeout") })
+	// A dispatched timeout can outlive Stop. Only expire its own window.
+	sess.timer = time.AfterFunc(delay, func() { m.expire(cameraID, "timeout", sess) })
+	resume := m.resume
 	m.mu.Unlock()
 
-	if m.resume != nil {
-		if err := m.resume(context.Background(), cameraID); err != nil {
+	if resume != nil {
+		if err := resume(context.Background(), cameraID); err != nil {
 			eventLogger.Debug("event resume failed", "camera_id", cameraID, "error", err)
 		}
 	}
@@ -109,11 +110,20 @@ func (m *EventManager) Trigger(cameraID, source string) {
 
 // End closes the event window and pauses recording.
 func (m *EventManager) End(cameraID, reason string) {
+	m.expire(cameraID, reason, nil)
+}
+
+func (m *EventManager) expire(cameraID, reason string, expected *eventSession) {
 	if m == nil || cameraID == "" {
 		return
 	}
 	m.mu.Lock()
 	sess, ok := m.sessions[cameraID]
+	if expected != nil && sess != expected {
+		m.mu.Unlock()
+		return
+	}
+	pause := m.pause
 	if ok {
 		if sess.timer != nil {
 			sess.timer.Stop()
@@ -124,8 +134,8 @@ func (m *EventManager) End(cameraID, reason string) {
 	if !ok {
 		return
 	}
-	if m.pause != nil {
-		if err := m.pause(context.Background(), cameraID); err != nil {
+	if pause != nil {
+		if err := pause(context.Background(), cameraID); err != nil {
 			eventLogger.Debug("event pause failed", "camera_id", cameraID, "error", err)
 		}
 	}

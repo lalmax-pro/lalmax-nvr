@@ -165,13 +165,20 @@ jobs:
       - name: Test SFU Meet UI
         run: node --test tools/sfu-meet/web/app.test.cjs
 
+      - name: Install recording test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg
+          ffmpeg -version
+          ffprobe -version
+
       - name: Test
         run: go test -race -timeout 30m -coverprofile=coverage.out ./...
 
-      - name: Test embedded lalmax RTC, server and VoIP
+      - name: Test embedded lalmax RTC, server, JT1078 and VoIP
         run: |
           cd third/lalmax
-          go test -race -timeout 20m -count=1 ./logic ./rtc ./server ./voip/...
+          go test -race -timeout 20m -count=1 ./logic ./rtc ./server ./jt1078 ./voip/...
 
       - name: Test embedded lalmax SFU
         run: |

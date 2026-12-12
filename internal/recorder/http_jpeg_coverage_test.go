@@ -584,9 +584,10 @@ func TestCovHTTPJPEG_ReconnectsAndPublishesRecoveryEvents(t *testing.T) {
 	}
 
 	_, recs := db.snapshot()
-	require.NotEmpty(t, recs)
-	require.False(t, recs[0].ReconnectedAt.IsZero(), "first segment after recovery carries reconnect metadata")
-	require.Equal(t, "connection_lost", recs[0].GapReason)
+	require.Len(t, recs, 2)
+	require.True(t, recs[0].ReconnectedAt.IsZero())
+	require.False(t, recs[1].ReconnectedAt.IsZero(), "first segment after recovery carries reconnect metadata")
+	require.Equal(t, "connection_lost", recs[1].GapReason)
 }
 
 // --- segment closing / DB / event edge cases ---

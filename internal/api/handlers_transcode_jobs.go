@@ -16,8 +16,8 @@ func (h *Handler) SetInternalMediaStreamCheck(check func(string) bool) {
 	h.isInternalMediaStream = check
 }
 
-// TranscodeProbeService shares administrator self-tests with activation gates.
-func (h *Handler) TranscodeProbeService() *transcode.ProbeService { return h.transcodeProbe }
+// SetTranscodeProbeService shares administrator self-tests with activation gates.
+func (h *Handler) SetTranscodeProbeService(probe *transcode.ProbeService) { h.transcodeProbe = probe }
 func (h *Handler) handleTranscodeJobs(w http.ResponseWriter, r *http.Request) {
 	repo, ok := h.transcodeRepository(w)
 	if !ok {

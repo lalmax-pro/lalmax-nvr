@@ -1,6 +1,7 @@
 package muxer
 
 import (
+	"crypto/sha256"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -349,6 +350,25 @@ func (m *MP4Muxer) WriteTimedSample(trackID int, data []byte, dts, pts, duration
 	return m.appendSampleLocked(t, data, [][]byte{stripAnnexBPrefix(data)}, dts, duration, pts-dts, t.isAudio)
 }
 
+// WriteTimedVideoAccessUnit writes one complete AVC/HEVC sample in decode
+// order. A signed composition offset preserves presentation reordering.
+func (m *MP4Muxer) WriteTimedVideoAccessUnit(trackID int, nalus [][]byte, dts, pts, duration time.Duration) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	if m.closed {
+		return errors.New("muxer is closed")
+	}
+	t := m.findTrackLocked(trackID)
+	if t == nil || t.isAudio {
+		return fmt.Errorf("video track %d not found", trackID)
+	}
+	if duration < time.Millisecond {
+		duration = time.Millisecond
+	}
+	return m.appendSampleLocked(t, nil, nalus, dts, duration, pts-dts, false)
+}
+
 // WriteAudioSample writes a raw AAC/G.711 frame as a sample to the specified audio track.
 func (m *MP4Muxer) WriteAudioSample(trackID int, data []byte, pts time.Duration, duration time.Duration) error {
 	m.mu.Lock()
@@ -438,6 +458,37 @@ func (m *MP4Muxer) Duration() time.Duration {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.totalDuration
+}
+
+// IndexDuration follows the primary track's finalized sample table. Parallel
+// audio must not be added to video; audio-only streams use their edit duration.
+func (m *MP4Muxer) IndexDuration() time.Duration {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var audio time.Duration
+	for _, tr := range m.tracks {
+		if len(tr.samples) == 0 {
+			continue
+		}
+		d := time.Duration(movieTrackDurationMs(tr, 0)) * time.Millisecond
+		if !tr.isAudio {
+			return d
+		}
+		audio = max(audio, d)
+	}
+	return audio
+}
+
+// HasAudioSamples checks actual samples, not just an SDP or empty track.
+func (m *MP4Muxer) HasAudioSamples() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, t := range m.tracks {
+		if t.isAudio && len(t.samples) > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 // Close finalizes the MP4 file: patch mdat size, then append moov.
@@ -1787,4 +1838,33 @@ func writeTrackEdit(w *mp4.Writer, tr *track, offset uint32) error {
 	}
 	_, err := w.EndBox()
 	return err
+}
+
+// SampleTimescales reports the actual mdhd time bases for populated tracks.
+// A configured track without samples is not evidence of recorded media.
+func (m *MP4Muxer) SampleTimescales() (video, audio uint32) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, t := range m.tracks {
+		if len(t.samples) == 0 {
+			continue
+		}
+		if t.isAudio {
+			audio = trackTimescale(t)
+		} else {
+			video = trackTimescale(t)
+		}
+	}
+	return
+}
+
+// TrackHash fingerprints codec initialization, not packet data or segment length.
+func (m *MP4Muxer) TrackHash() string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	h := sha256.New()
+	for _, t := range m.tracks {
+		fmt.Fprintf(h, "%t:%x:%x:%x:%t:%s:%x:%t:%d:%d;", t.isH265, t.vps, t.sps, t.pps, t.isAudio, t.audioCodec, t.audioConfig, t.g711MULaw, t.g711Rate, trackTimescale(t))
+	}
+	return fmt.Sprintf("%x", h.Sum(nil))
 }

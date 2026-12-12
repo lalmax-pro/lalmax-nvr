@@ -82,14 +82,14 @@ func TestSFURecordingPreservesSourceTimeline(t *testing.T) {
 func TestSFURecordingPreservesVideoGapOnPreviousSample(t *testing.T) {
 	store := newTestManager(t)
 	rec := NewH264Recorder(H264Config{CameraID: "sfu-gap", SegmentDur: time.Minute, PreserveSourceTimestamps: true}, store)
-	rec.frameCh = make(chan h264QueuedFrame, 6)
+	rec.frameCh = make(chan videoQueuedFrame, 6)
 	for _, item := range []struct {
 		nal []byte
 		pts time.Duration
 	}{
 		{testSPS, 0}, {testPPS, 0}, {testIDR, 0}, {testP, 20 * time.Millisecond}, {testP, 120 * time.Millisecond}, {testP, 140 * time.Millisecond},
 	} {
-		rec.frameCh <- h264QueuedFrame{nalus: [][]byte{item.nal}, pts: item.pts, sourceTime: true}
+		rec.frameCh <- videoQueuedFrame{nalus: [][]byte{item.nal}, pts: item.pts, sourceTime: true}
 	}
 	close(rec.frameCh)
 	rec.writeFrames(make(chan struct{}))
@@ -224,5 +224,39 @@ func TestSFURecordingFillsFractionalOpusGap(t *testing.T) {
 	require.Equal(t, uint32(400), binary.BigEndian.Uint32(data[audioStsz+12:audioStsz+16]), "one priming packet and two gap fillers replace three lost packets")
 	if artifact := os.Getenv("SFU_FRACTIONAL_GAP_RECORDING_MP4"); artifact != "" {
 		require.NoError(t, os.WriteFile(artifact, data, 0o600))
+	}
+}
+
+func TestNativeH264AccessUnitPreservesSignedCompositionOffset(t *testing.T) {
+	store := newTestManager(t)
+	rec := NewH264Recorder(H264Config{CameraID: "native-timing", SegmentDur: time.Minute}, store)
+	rec.frameCh = make(chan videoQueuedFrame, 5)
+	rec.frameCh <- videoQueuedFrame{nalus: [][]byte{testSPS, testPPS}}
+	for _, sample := range []struct {
+		nalu     []byte
+		dts, pts time.Duration
+	}{
+		{testIDR, 0, 0},
+		{testP, 40 * time.Millisecond, 80 * time.Millisecond},
+		{testP, 80 * time.Millisecond, 40 * time.Millisecond},
+	} {
+		rec.frameCh <- videoQueuedFrame{nalus: [][]byte{sample.nalu, sample.nalu}, dts: sample.dts, pts: sample.pts, hasDTS: true, sourceTime: true}
+	}
+	close(rec.frameCh)
+	rec.writeFrames(make(chan struct{}))
+	rec.closeCurrentSegment()
+	files, err := store.ListFiles("native-timing")
+	require.NoError(t, err)
+	require.Len(t, files, 1)
+	raw, err := os.ReadFile(files[0])
+	require.NoError(t, err)
+	i := bytes.Index(raw, []byte("ctts"))
+	require.GreaterOrEqual(t, i, 0)
+	p := raw[i+4:]
+	require.Equal(t, byte(1), p[0], "negative composition offsets require version 1")
+	require.Equal(t, uint32(3), binary.BigEndian.Uint32(p[4:8]))
+	for i, want := range []int32{0, 40, -40} {
+		require.Equal(t, uint32(1), binary.BigEndian.Uint32(p[8+i*8:]))
+		require.Equal(t, want, int32(binary.BigEndian.Uint32(p[12+i*8:])))
 	}
 }

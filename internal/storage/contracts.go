@@ -37,18 +37,14 @@ type StreamBindingRepository interface {
 	BindStreamToCamera(ctx context.Context, streamID, cameraID string) error
 	GetBindingByCameraID(ctx context.Context, cameraID string) (*StreamBinding, error)
 	SetCameraStream(ctx context.Context, cameraID, streamID string) error
+	SetCameraStreamIfCurrent(ctx context.Context, cameraID, streamID, expectedStream string) error
 }
 
-// CameraArchiveRepository manages soft-archiving camera records.
+// CameraArchiveRepository commits the camera and its recording visibility together.
 type CameraArchiveRepository interface {
-	ArchiveCameraDB(ctx context.Context, cameraID string) error
-	UnarchiveCameraDB(ctx context.Context, cameraID string) error
-}
-
-// RecordingArchiveRepository archives recordings together with a camera.
-type RecordingArchiveRepository interface {
-	ArchiveAllRecordings(ctx context.Context, cameraID string) (int64, error)
-	UnarchiveAllRecordings(ctx context.Context, cameraID string) (int64, error)
+	ArchiveCameraRuntime(ctx context.Context, cameraID string) (int64, error)
+	ArchiveOfflineCamera(ctx context.Context, cameraID string) (int64, error)
+	RestoreCameraRuntime(ctx context.Context, id string) (*config.CameraConfig, error)
 }
 
 // RecordingRepository contains the write operations required by recorders.
@@ -57,10 +53,8 @@ type RecordingRepository interface {
 	InsertRecordingWithRetry(ctx context.Context, recording *model.Recording, maxRetries int, backoff time.Duration) error
 }
 
-// RecordingPlanRepository provides the desired recording state computed from
-// persisted plans.
+// RecordingPlanRepository supplies one plan list per planner refresh.
 type RecordingPlanRepository interface {
-	DesiredRecordingStreams(ctx context.Context) (map[string]bool, error)
 	ListRecordingPlans(ctx context.Context) ([]RecordingPlan, error)
 }
 
@@ -162,7 +156,7 @@ type DLNARepository interface {
 // the writable WebDAV endpoints.
 type WebDAVRepository interface {
 	ListCameras(ctx context.Context) ([]CameraRow, error)
-	UpsertCamera(ctx context.Context, id, name, protocol, encoding, url, username, password string, enabled bool, onvifEndpoint, profileToken, streamEncoding string, extras ...string) error
+	CreateCameraWithBinding(context.Context, config.CameraConfig, CameraCreateMetadata) error
 	RecordingRepository
 }
 
@@ -300,24 +294,23 @@ type GB28181Repository interface {
 // CameraManagerRepository is the composition needed by CameraManager. Keeping
 // the smaller domain contracts above lets other components depend on less.
 type CameraManagerRepository interface {
+	ListStreamBindings(ctx context.Context) ([]StreamBinding, error)
+	SetManualRecordingPaused(ctx context.Context, id string, paused bool) error
+	CreateCameraWithBinding(ctx context.Context, cam config.CameraConfig, meta CameraCreateMetadata) error
 	CreateGB28181Camera(ctx context.Context, id, name, url string) (*config.CameraConfig, error)
 	CheckCameraStreamBinding(ctx context.Context, cameraID, streamID string) error
-	RestoreCameraRuntime(ctx context.Context, id string) (*config.CameraConfig, error)
 	GetCameraIngestConfig(ctx context.Context, cameraID string) (*config.CameraConfig, error)
 	CameraRepository
 	StreamBindingRepository
 	CameraArchiveRepository
-	RecordingArchiveRepository
 	RecordingRepository
 }
 
 // CameraSyncRepository is the smaller contract needed when importing legacy
 // camera configuration into persistent storage.
 type CameraSyncRepository interface {
-	UpsertCamera(ctx context.Context, id, name, protocol, encoding, url, username, password string, enabled bool, onvifEndpoint, profileToken, streamEncoding string, extras ...string) error
-	SaveCameraExtras(ctx context.Context, camera config.CameraConfig) error
+	ImportLegacyCameras(context.Context, []config.CameraConfig) error
 	ListCameraConfigs(ctx context.Context) ([]config.CameraConfig, error)
-	BindStreamToCamera(ctx context.Context, streamID, cameraID string) error
 }
 
 var (

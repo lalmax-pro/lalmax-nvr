@@ -30,6 +30,7 @@ import (
 	"github.com/lalmax-pro/lalmax-nvr/internal/model/nalutil"
 	"github.com/lalmax-pro/lalmax-nvr/internal/muxer"
 	"github.com/lalmax-pro/lalmax-nvr/internal/observability"
+	"github.com/lalmax-pro/lalmax-nvr/internal/storage"
 	"go.opentelemetry.io/otel/attribute"
 )
 
@@ -59,7 +60,8 @@ const (
 
 // H264Config holds configuration for the H264 recorder.
 type H264Config struct {
-	CameraID string
+	BindingRevision string
+	CameraID        string
 	// StreamID is the lalmax stream being recorded. Empty means CameraID.
 	StreamID             string
 	RTSPURL              string
@@ -72,6 +74,8 @@ type H264Config struct {
 	InitBackoff          time.Duration // Deprecated: no longer used, tiered backoff is used instead
 	DB                   RecordingDB
 	AudioEnabled         bool
+	RequireAudio         bool
+	ExpectedAudio        string
 	FrameWatchdogTimeout time.Duration // default 30s (0 = use constant default)
 	EventBus             *event.EventBus
 	Adaptive             *AdaptiveGate
@@ -79,19 +83,30 @@ type H264Config struct {
 	FrameSource func(ctx context.Context) (media.FrameSubscription, error)
 	// PreserveSourceTimestamps requires audio and video frames to share a clock.
 	PreserveSourceTimestamps bool
+	rtspSourceClock          bool
 }
 
-type h264QueuedFrame struct {
-	nalus      [][]byte
-	pts        time.Duration
-	sourceTime bool
+type videoQueuedFrame struct {
+	received      time.Time
+	audio         *media.MediaFrame
+	nalus         [][]byte
+	pts           time.Duration
+	dts           time.Duration
+	hasDTS        bool
+	sourceTime    bool
+	discontinuity bool
 }
 
 // H264Recorder records H.264 video from an RTSP source.
 type H264Recorder struct {
-	cfg     H264Config
-	store   SegmentStore
-	metrics *metrics.Metrics
+	source       *model.RecordingSource
+	captureStart time.Time
+	obs          *storage.WriterObservation
+	lostVideo    bool // owned by the single frame producer
+	rawAudio     *g726Source
+	cfg          H264Config
+	store        SegmentStore
+	metrics      *metrics.Metrics
 
 	mu      sync.Mutex
 	status  model.RecorderStatus
@@ -101,27 +116,25 @@ type H264Recorder struct {
 	paused  atomic.Bool // when true, frames are consumed but not written to disk
 	preroll *prerollRing
 
-	muxer            *muxer.MP4Muxer
-	trackID          int
-	audioTrackID     int
-	audioMuxerConfig []byte // AudioSpecificConfig for AAC muxer track
-	audioCodec       string // "aac" or "g711"
-	g711MULaw        bool   // true=μ-law, false=A-law
-	g711SampleRate   int    // typically 8000
+	muxer        *muxer.MP4Muxer
+	trackID      int
+	audioTrackID int
+	frameAudioState
 
 	curFinalPath          string
 	curTempPath           string
 	segStart              time.Time
 	segmentSourceStart    time.Duration
 	segmentUsesSourceTime bool
-	lastSourcePTS         time.Duration
+	lastSourceDTS         time.Duration
+	sourceFrameStep       time.Duration
 	frameCount            int
 	lastFrameTime         time.Time
 
 	sps []byte
 	pps []byte
 
-	frameCh chan h264QueuedFrame
+	frameCh chan videoQueuedFrame
 	dropped atomic.Int64
 	lastPTS atomic.Int64 // tracks last RTP PTS for monotonicity check
 
@@ -132,8 +145,9 @@ type H264Recorder struct {
 	reconnectTime       time.Time // when the connection was restored
 	retryCount          int       // number of reconnect attempts at recovery point
 	gapReason           string    // why the disconnect happened
-	hasPendingReconnect bool      // true if next segment should carry reconnection metadata
-	pendingRotate       bool      // rotate at next IDR after segment duration is reached
+	pendingFrameGap     string
+	hasPendingReconnect bool // true if next segment should carry reconnection metadata
+	pendingRotate       bool // rotate at next IDR after segment duration is reached
 }
 
 // GetHub returns the StreamHub for frame fan-out.
@@ -268,6 +282,9 @@ func (r *H264Recorder) Pause() {
 	if r.muxer != nil {
 		r.closeCurrentSegmentLocked()
 	}
+	if r.rawAudio != nil {
+		r.rawAudio.pause()
+	}
 	r.mu.Unlock()
 	r.setStatus(model.StatusPaused)
 	h264Logger.Info("recording paused", "camera_id", r.cfg.CameraID)
@@ -283,7 +300,7 @@ func (r *H264Recorder) Resume() {
 			continue
 		}
 		select {
-		case r.frameCh <- h264QueuedFrame{nalus: nalus}:
+		case r.frameCh <- videoQueuedFrame{nalus: nalus}:
 		default:
 		}
 	}
@@ -385,6 +402,15 @@ func (r *H264Recorder) connectAndRecord(ctx context.Context) (error, bool) {
 }
 
 func (r *H264Recorder) connectAndRecordFrames(ctx context.Context) (error, bool) {
+	r.obs = beginWriter(r.store, r.cfg.CameraID, r.cfg.StreamID, "frames").ExpectRevision(r.cfg.BindingRevision)
+	defer r.obs.Release()
+	defer func() {
+		if ctx.Err() != nil {
+			r.obs.Mark("stopped", "")
+		} else {
+			r.obs.Mark("gap", "input_ended")
+		}
+	}()
 	attrs := r.connectionSpanAttributes("frames")
 	var sub media.FrameSubscription
 	ctx, err := observability.RunBusinessOperation(ctx, "recorder.frames.subscribe", func(opCtx context.Context) error {
@@ -399,9 +425,17 @@ func (r *H264Recorder) connectAndRecordFrames(ctx context.Context) (error, bool)
 
 	h264Logger.Info("recording via in-process lalmax frames", "camera_id", r.cfg.CameraID)
 
+	r.mu.Lock()
+	r.frameAudioState = frameAudioState{}
+	r.mu.Unlock()
+	r.sourceFrameStep = 0
+	r.rawAudio = nil
+	r.obs.Mark("waiting_keyframe", "")
 	frameAlive := make(chan struct{}, 1)
-	r.frameCh = make(chan h264QueuedFrame, r.cfg.RingBufCap)
+	r.frameCh = make(chan videoQueuedFrame, r.cfg.RingBufCap)
 	r.dropped.Store(0)
+	r.lostVideo = false
+	r.sourceFrameStep = 0
 	writerDone := make(chan struct{})
 	go r.writeFrames(writerDone)
 
@@ -466,7 +500,22 @@ func (r *H264Recorder) consumeVideoFrames(ctx context.Context, sub media.FrameSu
 				return fmt.Errorf("frame subscription ended before first frame")
 			}
 			if frame.Kind == media.FrameAudio {
-				if r.cfg.AudioEnabled {
+				if !frame.ReceivedAt.IsZero() {
+					// Keep embedded audio in the same FIFO as its keyframe. Broadcast
+					// before enqueue so a slow writer cannot stall the live audio hub.
+					if r.cfg.AudioEnabled {
+						publishFrameAudio(r.Hub, frame)
+					}
+					if r.cfg.AudioEnabled || frame.GapBefore {
+						select {
+						case r.frameCh <- videoQueuedFrame{audio: &frame, received: frame.ReceivedAt, discontinuity: frame.GapBefore || r.lostVideo}:
+							r.lostVideo = false
+						default:
+							r.lostVideo = true
+							r.dropped.Add(1)
+						}
+					}
+				} else if r.cfg.AudioEnabled {
 					r.handleMediaAudioFrame(frame)
 				}
 				continue
@@ -489,15 +538,26 @@ func (r *H264Recorder) consumeVideoFrames(ctx context.Context, sub media.FrameSu
 			if r.Hub != nil {
 				r.Hub.Broadcast(frame.PTS.Milliseconds(), nalus, frame.IsKey || nalutil.IsIDR(nalus, false))
 			}
-			r.enqueueVideo(h264QueuedFrame{nalus: nalus, pts: frame.PTS, sourceTime: r.cfg.PreserveSourceTimestamps})
+			dts := frame.PTS // legacy sources only supply a single monotonic clock
+			timed := frame.HasDTS && r.cfg.Adaptive == nil
+			if timed {
+				dts = frame.DTS
+			}
+			r.enqueueVideo(videoQueuedFrame{received: frame.ReceivedAt, discontinuity: frame.GapBefore, nalus: nalus, dts: dts, pts: frame.PTS, hasDTS: timed, sourceTime: timed || r.cfg.PreserveSourceTimestamps})
 		}
 	}
 }
 
-func (r *H264Recorder) enqueueVideo(frame h264QueuedFrame) {
+func (r *H264Recorder) enqueueVideo(frame videoQueuedFrame) {
+	if frame.received.IsZero() {
+		frame.received = time.Now()
+	}
+	frame.discontinuity = frame.discontinuity || r.lostVideo
 	select {
 	case r.frameCh <- frame:
+		r.lostVideo = false
 	default:
+		r.lostVideo = true
 		dropped := r.dropped.Add(1)
 		if r.metrics != nil {
 			r.metrics.RecorderRingBufferDropsTotal.WithLabelValues(r.cfg.CameraID).Inc()
@@ -509,83 +569,35 @@ func (r *H264Recorder) enqueueVideo(frame h264QueuedFrame) {
 }
 
 func (r *H264Recorder) handleMediaAudioFrame(frame media.MediaFrame) {
-	switch frame.Codec {
-	case "aac":
-		if frame.IsSeqHeader {
-			r.mu.Lock()
-			r.audioCodec = "aac"
-			r.audioMuxerConfig = append([]byte(nil), frame.Data...)
-			r.mu.Unlock()
-			return
-		}
-		if r.Hub != nil {
-			r.Hub.BroadcastAudio(frame.PTS.Milliseconds(), model.AudioAAC, frame.Data)
-		}
-		r.writeMediaAudioSample(frame.Data, 1024*time.Second/44100, frame.PTS)
-	case "g711", "g711a", "g711u":
-		r.mu.Lock()
-		if r.audioCodec == "" {
-			r.audioCodec = "g711"
-			r.g711MULaw = frame.Codec == "g711u"
-			r.g711SampleRate = 8000
-			muLawByte := byte(0)
-			if r.g711MULaw {
-				muLawByte = 1
-			}
-			rate := r.g711SampleRate
-			r.audioMuxerConfig = []byte{muLawByte, byte(rate >> 24), byte(rate >> 16), byte(rate >> 8), byte(rate)}
-		}
-		rate := r.g711SampleRate
-		r.mu.Unlock()
-		if r.Hub != nil {
-			r.Hub.BroadcastAudio(frame.PTS.Milliseconds(), model.AudioG711, frame.Data)
-		}
-		if rate <= 0 {
-			return
-		}
-		dur := time.Duration(len(frame.Data)) * time.Second / time.Duration(rate)
-		if dur < time.Millisecond {
-			dur = time.Millisecond
-		}
+	if frame.ReceivedAt.IsZero() {
+		publishFrameAudio(r.Hub, frame)
+	}
+	r.mu.Lock()
+	dur := r.frameAudioState.prepare(frame)
+	r.mu.Unlock()
+	if dur > 0 {
 		r.writeMediaAudioSample(frame.Data, dur, frame.PTS)
-	case "opus":
-		if len(frame.Data) == 0 {
-			return
-		}
-		r.mu.Lock()
-		if r.audioCodec == "" {
-			r.audioCodec = "opus"
-		}
-		if r.audioCodec != "opus" {
-			r.mu.Unlock()
-			return
-		}
-		if r.muxer != nil && r.audioTrackID == 0 {
-			id, err := r.muxer.AddAudioTrack("opus", nil)
-			if err != nil {
-				r.mu.Unlock()
-				h264Logger.Error("failed to add Opus track", "camera_id", r.cfg.CameraID, "error", err)
-				return
-			}
-			r.audioTrackID = id
-		}
-		r.mu.Unlock()
-		if r.Hub != nil {
-			r.Hub.BroadcastAudio(frame.PTS.Milliseconds(), model.AudioOpus, frame.Data)
-		}
-		r.writeMediaAudioSample(frame.Data, audioDuration(audioFrame{codec: "opus", frame: frame.Data}), frame.PTS)
 	}
 }
 
 func (r *H264Recorder) writeMediaAudioSample(data []byte, dur, sourcePTS time.Duration) {
 	r.mu.Lock()
 	m := r.muxer
+	if m != nil && r.audioTrackID == 0 && r.audioCodec != "" && r.obs.Owns() {
+		id, err := m.AddAudioTrack(r.audioCodec, r.audioMuxerConfig)
+		if err != nil {
+			r.mu.Unlock()
+			r.obs.Mark("gap", "audio_track_failed")
+			return
+		}
+		r.audioTrackID = id
+	}
 	aid := r.audioTrackID
 	start := r.segStart
 	base, sourceTime := r.segmentSourceStart, r.segmentUsesSourceTime
 	codec := r.audioCodec
 	r.mu.Unlock()
-	if m == nil || aid <= 0 {
+	if m == nil || aid <= 0 || !r.obs.Owns() {
 		return
 	}
 	pts := time.Since(start)
@@ -610,6 +622,15 @@ func (r *H264Recorder) writeMediaAudioSample(data []byte, dur, sourcePTS time.Du
 }
 
 func (r *H264Recorder) connectAndRecordRTSP(ctx context.Context) (error, bool) {
+	r.obs = beginWriter(r.store, r.cfg.CameraID, r.cfg.StreamID, "rtsp").ExpectRevision(r.cfg.BindingRevision)
+	defer r.obs.Release()
+	defer func() {
+		if ctx.Err() != nil {
+			r.obs.Mark("stopped", "")
+		} else {
+			r.obs.Mark("gap", "input_ended")
+		}
+	}()
 	attrs := r.connectionSpanAttributes("rtsp")
 	u, err := base.ParseURL(r.cfg.RTSPURL)
 	if err != nil {
@@ -672,11 +693,25 @@ func (r *H264Recorder) connectAndRecordRTSP(ctx context.Context) (error, bool) {
 	var audioDec *rtpmpeg4audio.Decoder
 	var audioForma *format.MPEG4Audio
 	var g711Dec *rtplpcm.Decoder
+	r.mu.Lock()
+	r.rawAudio = nil
+	r.audioCodec = ""
+	r.audioMuxerConfig = nil
+	r.mu.Unlock()
 	var g711Forma *format.G711
 	var audioMedi *description.Media
+	audioAlive := make(chan struct{}, 1)
+	noteAudio := func() {
+		select {
+		case audioAlive <- struct{}{}:
+		default:
+		}
+	}
 	if r.cfg.AudioEnabled {
 		// Try AAC first
-		audioMedi = desc.FindFormat(&audioForma)
+		if r.cfg.ExpectedAudio == "" || r.cfg.ExpectedAudio == "aac" {
+			audioMedi = desc.FindFormat(&audioForma)
+		}
 		if audioMedi != nil {
 			ad, err := audioForma.CreateDecoder()
 			if err != nil {
@@ -698,7 +733,7 @@ func (r *H264Recorder) connectAndRecordRTSP(ctx context.Context) (error, bool) {
 			}
 		}
 		// If no AAC, try G.711
-		if audioDec == nil {
+		if audioDec == nil && (r.cfg.ExpectedAudio == "" || r.cfg.ExpectedAudio == "pcma" || r.cfg.ExpectedAudio == "pcmu") {
 			audioMedi = desc.FindFormat(&g711Forma)
 			if audioMedi != nil {
 				dec := &rtplpcm.Decoder{BitDepth: 8, ChannelCount: 1}
@@ -725,19 +760,48 @@ func (r *H264Recorder) connectAndRecordRTSP(ctx context.Context) (error, bool) {
 			}
 		}
 		if audioDec == nil && g711Dec == nil {
-			h264Logger.Debug("no supported audio format found in stream", "camera_id", r.cfg.CameraID)
+			src, setupErr := setupG726(client, desc, r.paused.Load, noteAudio)
+			if setupErr != nil {
+				return fmt.Errorf("G.726 SETUP: %w", setupErr), false
+			}
+			r.mu.Lock()
+			r.rawAudio = src
+			r.mu.Unlock()
+			if src != nil {
+				h264Logger.Info("preserving G.726 packet archive", "camera_id", r.cfg.CameraID)
+			} else {
+				h264Logger.Warn("no supported audio format found in stream", "camera_id", r.cfg.CameraID)
+			}
+		}
+		if err := admitRTSPAudio(desc, r.cfg.RequireAudio, r.cfg.ExpectedAudio, r.audioCodec, r.audioMuxerConfig, r.rawAudio, g711Forma, audioForma); err != nil {
+			return err, false
 		}
 	}
 
+	r.obs.Mark("waiting_keyframe", "")
 	frameAlive := make(chan struct{}, 1)
-	r.frameCh = make(chan h264QueuedFrame, r.cfg.RingBufCap)
+	r.frameCh = make(chan videoQueuedFrame, r.cfg.RingBufCap)
 	r.dropped.Store(0)
+	r.lostVideo = false
+	r.sourceFrameStep = 0
 	writerDone := make(chan struct{})
 	go r.writeFrames(writerDone)
 
+	aacClock := newAACSampleClock(r.audioMuxerConfig)
+	timedRTSP := r.rawAudio != nil || (r.cfg.rtspSourceClock || (r.cfg.RequireAudio && r.cfg.AudioEnabled)) &&
+		(r.audioCodec == "" || g711Dec != nil || (audioDec != nil && aacClock.rate == audioForma.ClockRate()))
+	clock := rtspVideoClock{sps: r.sps}
 	client.OnPacketRTP(medi, forma, func(pkt *rtp.Packet) {
+		// A fragmented IDR ends on a continuation packet. Prime the shared
+		// clock on the start fragment, where the format recognizes an IDR.
+		if timedRTSP && forma.PTSEqualsDTS(pkt) {
+			client.PacketPTS(medi, pkt)
+		}
 		au, err := rtpDec.Decode(pkt)
 		if err != nil {
+			if err != rtph264.ErrMorePacketsNeeded {
+				r.lostVideo = true
+			}
 			if err != rtph264.ErrNonStartingPacketAndNoPrevious && err != rtph264.ErrMorePacketsNeeded {
 				h264Logger.Error("RTP decode error", "camera_id", r.cfg.CameraID, "error", err)
 			}
@@ -763,7 +827,10 @@ func (r *H264Recorder) connectAndRecordRTSP(ctx context.Context) (error, bool) {
 		for i, nalu := range au {
 			owned[i] = bytes.Clone(nalu)
 		}
-		r.enqueueVideo(h264QueuedFrame{nalus: owned})
+		frame := videoQueuedFrame{nalus: owned}
+		if !timedRTSP || clock.timeFrame(&frame, client, medi, pkt, forma.ClockRate(), h264Logger, r.cfg.CameraID) {
+			r.enqueueVideo(frame)
+		}
 	})
 
 	// Audio RTP handler.
@@ -777,16 +844,31 @@ func (r *H264Recorder) connectAndRecordRTSP(ctx context.Context) (error, bool) {
 				}
 				return
 			}
-			for _, aacData := range aus {
+			var packetPTS int64
+			var hasPTS bool
+			if timedRTSP {
+				packetPTS, hasPTS = client.PacketPTS(audioMedi, pkt)
+			}
+			for i, aacData := range aus {
+				if len(aacData) > 0 && (!timedRTSP || hasPTS) {
+					noteAudio()
+				}
 				if r.Hub != nil {
 					r.Hub.BroadcastAudio(int64(pkt.Timestamp), model.AudioAAC, aacData)
+				}
+				if timedRTSP {
+					if hasPTS {
+						samplePTS := packetPTS + int64(i)*int64(aacClock.samples)
+						r.writeMediaAudioSample(aacData, aacClock.next(), rtpTime(samplePTS, aacClock.rate))
+					}
+					continue
 				}
 				r.mu.Lock()
 				m := r.muxer
 				aid := r.audioTrackID
 				start := r.segStart
 				r.mu.Unlock()
-				if m != nil && aid > 0 {
+				if m != nil && aid > 0 && r.obs.Owns() {
 					pts := time.Since(start)
 					dur := 1024 * time.Second / time.Duration(audioForma.ClockRate())
 					if err := m.WriteAudioSample(aid, aacData, pts, dur); err != nil {
@@ -808,12 +890,21 @@ func (r *H264Recorder) connectAndRecordRTSP(ctx context.Context) (error, bool) {
 			if r.Hub != nil {
 				r.Hub.BroadcastAudio(int64(pkt.Timestamp), model.AudioG711, data)
 			}
+			if len(data) > 0 {
+				noteAudio()
+			}
+			if timedRTSP {
+				if pts, ok := client.PacketPTS(audioMedi, pkt); ok {
+					r.writeMediaAudioSample(data, rtpTime(int64(len(data)), g711Forma.SampleRate), rtpTime(pts, g711Forma.SampleRate))
+				}
+				return
+			}
 			r.mu.Lock()
 			m := r.muxer
 			aid := r.audioTrackID
 			start := r.segStart
 			r.mu.Unlock()
-			if m != nil && aid > 0 {
+			if m != nil && aid > 0 && r.obs.Owns() {
 				pts := time.Since(start)
 				dur := time.Duration(len(data)) * time.Second / time.Duration(r.g711SampleRate)
 				if dur < time.Millisecond {
@@ -844,6 +935,7 @@ func (r *H264Recorder) connectAndRecordRTSP(ctx context.Context) (error, bool) {
 		return err
 	}, attrs...)
 	if err != nil {
+		client.Close()
 		close(r.frameCh)
 		<-writerDone
 		return fmt.Errorf("PLAY: %w", err), false
@@ -857,29 +949,11 @@ func (r *H264Recorder) connectAndRecordRTSP(ctx context.Context) (error, bool) {
 	// The watchdog closes the connection if no frame arrives within the timeout.
 	stopWatchdog := make(chan struct{})
 	watchdogDone := make(chan struct{})
-	go func() {
-		defer close(watchdogDone)
-		watchdog := time.NewTimer(r.cfg.FrameWatchdogTimeout)
-		defer watchdog.Stop()
-		for {
-			select {
-			case <-frameAlive:
-				if !watchdog.Stop() {
-					<-watchdog.C
-				}
-				watchdog.Reset(r.cfg.FrameWatchdogTimeout)
-			case <-watchdog.C:
-				h264Logger.Warn("frame watchdog timeout, closing connection",
-					"camera_id", r.cfg.CameraID, "timeout", r.cfg.FrameWatchdogTimeout)
-				client.Close()
-				return
-			case <-stopWatchdog:
-				return
-			case <-ctx.Done():
-				return
-			}
-		}
-	}()
+	go watchRTSP(ctx, r.cfg.FrameWatchdogTimeout, frameAlive, audioAlive, stopWatchdog, watchdogDone, r.cfg.AudioEnabled && r.cfg.RequireAudio, r.paused.Load, func(reason string) {
+		r.obs.Mark("gap", reason)
+		h264Logger.Warn("RTSP track watchdog timeout", "camera_id", r.cfg.CameraID, "reason", reason)
+		client.Close()
+	})
 
 	select {
 	case err := <-errCh:
@@ -910,7 +984,39 @@ func (r *H264Recorder) writeFrames(done chan struct{}) {
 	}()
 
 	defer close(done)
+	var anchor time.Time
+	var anchorDTS time.Duration
+	fullGOP := false
 	for queued := range r.frameCh {
+
+		if r.muxer != nil && !r.obs.Owns() {
+			r.closeCurrentSegment()
+		}
+		if queued.discontinuity {
+			anchor = time.Time{}
+			r.closeCurrentSegment()
+			r.obs.Mark("gap", "video_discontinuity")
+			r.pendingFrameGap = "video_discontinuity"
+			r.sourceFrameStep = 0
+			fullGOP = false
+		}
+		if queued.audio != nil {
+			if r.cfg.AudioEnabled && (!r.paused.Load() || queued.audio.IsSeqHeader) {
+				f := *queued.audio
+				if frameAudioChanged(f, r.audioCodec, r.audioMuxerConfig) {
+					r.closeCurrentSegment()
+					r.mu.Lock()
+					r.frameAudioState = frameAudioState{}
+					r.mu.Unlock()
+				}
+
+				r.handleMediaAudioFrame(f)
+			}
+			continue
+		}
+		if !queued.hasDTS {
+			queued.dts = queued.pts
+		}
 		paused := r.paused.Load()
 		vclNALUs := make([][]byte, 0, len(queued.nalus))
 		key, pictureSize := false, 0
@@ -945,6 +1051,10 @@ func (r *H264Recorder) writeFrames(done chan struct{}) {
 			continue
 		}
 		if paused {
+			// Timestamp-less preroll cannot be mixed into the RTSP source clock.
+			if queued.sourceTime && (r.cfg.rtspSourceClock || r.rawAudio != nil) {
+				continue
+			}
 			data, err := h264.AnnexB(vclNALUs).Marshal()
 			if err == nil {
 				r.preroll.Push(data, key)
@@ -954,20 +1064,63 @@ func (r *H264Recorder) writeFrames(done chan struct{}) {
 		if !key {
 			r.cfg.Adaptive.ObservePFrame(pictureSize)
 		}
-		if !r.cfg.Adaptive.ShouldWrite(key, time.Now()) {
+		adaptiveRTSP := r.cfg.rtspSourceClock && queued.sourceTime && r.cfg.Adaptive != nil
+		if !adaptiveRTSP && !r.cfg.Adaptive.ShouldWrite(key, time.Now()) {
 			continue
 		}
 		if r.sps == nil || r.pps == nil {
 			continue
 		}
-		if queued.sourceTime && r.muxer != nil && r.segmentUsesSourceTime && queued.pts < r.lastSourcePTS {
-			h264Logger.Warn("dropping regressed source timestamp", "camera_id", r.cfg.CameraID)
-			continue
+
+		rotateMode := false
+		if adaptiveRTSP {
+			write, nextFull := r.cfg.Adaptive.selectRTSPFrame(key, fullGOP, time.Now())
+			if !write {
+				// Hold the last sparse picture on the source clock while audio
+				// continues. Include skipped pictures up to EOF or shutdown.
+				if r.muxer != nil && r.segmentUsesSourceTime && queued.dts > r.lastSourceDTS {
+					if err := r.muxer.SetLastVideoSampleDuration(r.trackID, queued.dts-r.lastSourceDTS); err != nil {
+						h264Logger.Error("failed to extend sparse picture", "camera_id", r.cfg.CameraID, "error", err)
+					}
+				}
+				continue
+			}
+			rotateMode = fullGOP != nextFull
+			fullGOP = nextFull
+		}
+
+		if queued.sourceTime && r.muxer != nil && r.segmentUsesSourceTime {
+			delta := queued.dts - r.lastSourceDTS
+			if delta < 0 {
+				anchor = time.Time{}
+				if !queued.hasDTS {
+					h264Logger.Warn("dropping regressed source timestamp", "camera_id", r.cfg.CameraID)
+					continue
+				}
+				r.closeCurrentSegment()
+				r.pendingFrameGap = "timestamp_regression"
+				r.sourceFrameStep = 0
+			} else if delta > 0 {
+				if err := r.muxer.SetLastVideoSampleDuration(r.trackID, delta); err != nil {
+					h264Logger.Error("failed to update source video duration", "camera_id", r.cfg.CameraID, "error", err)
+					continue
+				}
+				r.sourceFrameStep = delta
+				if r.source != nil {
+					r.source.TailEstimated = false
+				}
+			}
 		}
 		// Rotate at IDR boundary once segment duration is reached. This avoids
 		// closing mid-GOP and dropping frames until the next keyframe.
-		if r.pendingRotate && r.muxer != nil && key {
+		if r.muxer != nil && key && (r.pendingRotate || rotateMode || (queued.sourceTime && r.cfg.SegmentDur > 0 && queued.dts-r.segmentSourceStart >= r.cfg.SegmentDur) ||
+			(adaptiveRTSP && time.Since(r.segStart) >= r.cfg.SegmentDur)) {
 			r.closeCurrentSegment()
+		}
+		if rotateMode {
+			// A sparse hold must not become the first full-rate sample's
+			// provisional duration when the new segment has no next sample yet.
+			r.sourceFrameStep = 0
 		}
 
 		// Wait for an IDR frame before starting a new segment.
@@ -977,6 +1130,14 @@ func (r *H264Recorder) writeFrames(done chan struct{}) {
 			continue
 		}
 		if r.muxer == nil {
+			source, e := sourceAtOpen(r.obs, r.cfg.DB, r.cfg.CameraID, r.cfg.StreamID)
+			if e != nil {
+				r.obs.Mark("gap", "binding_unconfirmed")
+				continue
+			}
+			if !r.obs.Admit() {
+				continue
+			}
 			tempPath, finalPath, err := r.store.CreateSegment(r.cfg.CameraID, string(model.FormatH264))
 			if err != nil {
 				h264Logger.Error("failed to create segment", "camera_id", r.cfg.CameraID, "error", err)
@@ -1005,10 +1166,25 @@ func (r *H264Recorder) writeFrames(done chan struct{}) {
 			}
 			r.audioTrackID = audioTrackID
 			r.muxer = m
+			r.source = source
 			r.segStart = time.Now()
+			r.captureStart = queued.received
+			if r.captureStart.IsZero() {
+				r.captureStart = r.segStart
+			}
+			if queued.sourceTime {
+				if anchor.IsZero() || queued.dts < anchorDTS {
+					anchor = r.captureStart
+					anchorDTS = queued.dts
+				}
+				r.captureStart = anchor.Add(queued.dts - anchorDTS)
+				if r.source != nil {
+					r.source.Clock = "mapped_dts"
+				}
+			}
 			r.segmentUsesSourceTime = queued.sourceTime
-			r.segmentSourceStart = queued.pts
-			r.lastSourcePTS = queued.pts
+			r.segmentSourceStart = queued.dts
+			r.lastSourceDTS = queued.dts
 			r.mu.Unlock()
 			r.curTempPath = tempPath
 			r.curFinalPath = finalPath
@@ -1018,26 +1194,26 @@ func (r *H264Recorder) writeFrames(done chan struct{}) {
 		now := time.Now()
 		pts := now.Sub(r.segStart)
 		duration := now.Sub(r.lastFrameTime)
+		dts := pts
 		if queued.sourceTime && r.segmentUsesSourceTime {
+			dts = queued.dts - r.segmentSourceStart
 			pts = queued.pts - r.segmentSourceStart
-			duration = queued.pts - r.lastSourcePTS
-			r.lastSourcePTS = queued.pts
-			if r.frameCount > 0 {
-				if err := r.muxer.SetLastVideoSampleDuration(r.trackID, duration); err != nil {
-					h264Logger.Error("failed to update source video duration", "camera_id", r.cfg.CameraID, "error", err)
-					continue
-				}
-			}
-		}
-		if duration < time.Millisecond {
-			duration = time.Millisecond
+			duration = r.sourceFrameStep
+			r.lastSourceDTS = queued.dts
 		}
 		r.lastFrameTime = now
-		if err := r.muxer.WriteVideoAccessUnit(r.trackID, vclNALUs, pts, duration); err != nil {
+		if err := r.muxer.WriteTimedVideoAccessUnit(r.trackID, vclNALUs, dts, pts, duration); err != nil {
 			h264Logger.Error("failed to write sample", "camera_id", r.cfg.CameraID, "error", err)
 			continue
 		}
+		if r.frameCount == 0 {
+			r.obs.Mark("media_ready", "")
+			r.obs.Mark("writing", "")
+		}
 		r.frameCount++
+		if r.source != nil {
+			r.source.TailEstimated = true
+		}
 		if !r.pendingRotate && time.Since(r.segStart) >= r.cfg.SegmentDur {
 			r.pendingRotate = true
 		}
@@ -1081,30 +1257,70 @@ func (r *H264Recorder) closeCurrentSegmentLocked() {
 		return
 	}
 
+	if r.cfg.AudioEnabled && r.rawAudio == nil && !r.muxer.HasAudioSamples() {
+		h264Logger.Warn("segment missing audio", "camera_id", r.cfg.CameraID, "required", r.cfg.RequireAudio, "state", "missing_audio")
+		if r.cfg.RequireAudio {
+			r.obs.Mark("gap", "required_audio_missing")
+			finalizeErr = fmt.Errorf("required audio missing")
+			os.Remove(r.curTempPath)
+			return
+		}
+	}
+	if err := r.rawAudio.commit(r.curTempPath, r.segmentSourceStart, r.segmentUsesSourceTime); err != nil {
+		finalizeErr = err
+		h264Logger.ErrorContext(baseCtx, "incomplete G.726 recording, not publishing", "camera_id", r.cfg.CameraID, "error", err)
+		os.Remove(r.curTempPath)
+		return
+	}
 	rec := segmentMetadata(r.cfg.CameraID, streamIDOrCameraID(r.cfg.StreamID, r.cfg.CameraID), r.curFinalPath, model.FormatH264, r.segStart, r.frameCount)
+	if !r.captureStart.IsZero() {
+		rec.StartedAt = r.captureStart
+	}
+	rec.Source = r.source
+	rec.GapReason = r.pendingFrameGap
+	if rec.Source != nil {
+		snapshotTracks(rec.Source, r.muxer, r.rawAudio != nil)
+	}
+	duration := r.muxer.IndexDuration()
+	rec.Duration = duration.Seconds()
+	rec.EndedAt = rec.StartedAt.Add(duration)
 	if r.hasPendingReconnect {
 		rec.ReconnectedAt = r.reconnectTime
 		rec.GapReason = r.gapReason
 	}
+	if r.rawAudio != nil {
+		r.obs.Mark("audio", "g726")
+	} else if r.muxer.HasAudioSamples() {
+		r.obs.Mark("audio", r.audioCodec)
+	} else if r.cfg.AudioEnabled {
+		r.obs.Mark("audio", "video_only")
+	}
 	if err := commitSegment(baseCtx, r.store, r.cfg.DB, r.cfg.EventBus, r.curTempPath, rec); err != nil {
+		markCommitError(r.obs, rec.FilePath)
 		finalizeErr = err
 		h264Logger.ErrorContext(baseCtx, "failed to commit recording segment", "camera_id", r.cfg.CameraID, "error", err)
 		return
 	}
 
+	if r.cfg.DB != nil {
+		r.obs.Mark("indexed", rec.ID)
+	}
 	// Publish RecorderReconnected event if this was the first segment after recovery.
-	if r.hasPendingReconnect && r.cfg.EventBus != nil && r.cfg.DB != nil {
-		downtime := r.reconnectTime.Sub(r.disconnectedAt)
-		r.cfg.EventBus.Publish(context.Background(), event.TopicRecorderReconnected, event.RecorderReconnected{
-			CameraID:       r.cfg.CameraID,
-			DisconnectedAt: r.disconnectedAt.Format(time.RFC3339Nano),
-			ReconnectedAt:  r.reconnectTime.Format(time.RFC3339Nano),
-			Downtime:       downtime.String(),
-			RetryCount:     r.retryCount,
-			GapReason:      r.gapReason,
-			RecordingID:    rec.ID,
-		})
-		// Clear pending state — only the first segment carries reconnection metadata.
+	r.pendingFrameGap = ""
+	if r.hasPendingReconnect && r.cfg.DB != nil {
+		if r.cfg.EventBus != nil {
+			downtime := r.reconnectTime.Sub(r.disconnectedAt)
+			r.cfg.EventBus.Publish(context.Background(), event.TopicRecorderReconnected, event.RecorderReconnected{
+				CameraID:       r.cfg.CameraID,
+				DisconnectedAt: r.disconnectedAt.Format(time.RFC3339Nano),
+				ReconnectedAt:  r.reconnectTime.Format(time.RFC3339Nano),
+				Downtime:       downtime.String(),
+				RetryCount:     r.retryCount,
+				GapReason:      r.gapReason,
+				RecordingID:    rec.ID,
+			})
+			// Clear pending state — only the first segment carries reconnection metadata.
+		}
 		r.hasPendingReconnect = false
 		r.disconnectedAt = time.Time{}
 		r.reconnectTime = time.Time{}

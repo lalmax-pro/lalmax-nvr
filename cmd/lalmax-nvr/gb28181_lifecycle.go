@@ -58,7 +58,7 @@ func (a *App) RestartGB28181(ctx context.Context, cfg *config.GB28181Config) err
 	}
 
 	if candidate != nil {
-		a.gb28181Svr, err = gb28181.NewServerChecked(candidate, a.mediaEngine, a.db)
+		a.gb28181Svr, err = gb28181.NewServerWithRecoveryGuard(candidate, a.mediaEngine, a.db, recoveryGuard(a.db))
 		if err != nil {
 			applyErr := fmt.Errorf("start GB28181 listeners: %w", err)
 			if !previouslyRunning {
@@ -66,7 +66,7 @@ func (a *App) RestartGB28181(ctx context.Context, cfg *config.GB28181Config) err
 			}
 			restore, restoreErr := gbRuntimeConfig(old)
 			if restoreErr == nil && restore != nil {
-				a.gb28181Svr, restoreErr = gb28181.NewServerChecked(restore, a.mediaEngine, a.db)
+				a.gb28181Svr, restoreErr = gb28181.NewServerWithRecoveryGuard(restore, a.mediaEngine, a.db, recoveryGuard(a.db))
 			}
 			if restoreErr != nil || a.gb28181Svr == nil {
 				if restoreErr == nil {

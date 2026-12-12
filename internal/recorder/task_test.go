@@ -3,6 +3,8 @@ package recorder
 import (
 	"context"
 	"errors"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -147,4 +149,231 @@ func TestTaskManager_PlanOnlyAudioDefaultAndOwnerOverride(t *testing.T) {
 	rec, err = mgr.newRecorder(context.Background(), "push")
 	require.NoError(t, err)
 	require.False(t, rec.(*H264Recorder).AudioEnabled(), "an explicit camera audio choice must be preserved")
+}
+
+// Done is evaluated when a lifecycle operation reaches its interruptible wait.
+// This lets the tests prove contention without sleeps or scheduling assumptions.
+type taskWaitContext struct {
+	context.Context
+	waiting chan struct{}
+	proceed <-chan struct{}
+	once    sync.Once
+}
+
+func (ctx *taskWaitContext) Done() <-chan struct{} {
+	ctx.once.Do(func() {
+		close(ctx.waiting)
+		if ctx.proceed != nil {
+			<-ctx.proceed
+		}
+	})
+	return ctx.Context.Done()
+}
+
+func taskTestReceive[T any](t *testing.T, ch <-chan T) T {
+	t.Helper()
+	select {
+	case v := <-ch:
+		return v
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for task lifecycle")
+		var zero T
+		return zero
+	}
+}
+
+func testTaskGate(t *testing.T) (<-chan struct{}, func()) {
+	t.Helper()
+	ch := make(chan struct{})
+	release := sync.OnceFunc(func() { close(ch) })
+	t.Cleanup(release)
+	return ch, release
+}
+
+func TestTaskManagerConcurrentEnsureStartsOneWriter(t *testing.T) {
+	mgr := NewTaskManager(&stubTaskEngine{}, nil, nil, nil, nil, time.Second)
+	t.Cleanup(mgr.StopAll)
+	allowBuild, releaseBuild := testTaskGate(t)
+	buildEntered := make(chan struct{})
+	var builds atomic.Int32
+	mgr.SetOwnerFunc(func(id string) StreamOwner {
+		if id == "same" && builds.Add(1) == 1 {
+			close(buildEntered)
+			<-allowBuild
+		}
+		return StreamOwner{CameraID: id, Encoding: "h264"}
+	})
+	ctx := context.Background()
+	first, second := make(chan error, 1), make(chan error, 1)
+	go func() { first <- mgr.Ensure(ctx, "same") }()
+	taskTestReceive(t, buildEntered)
+
+	wait := &taskWaitContext{Context: ctx, waiting: make(chan struct{})}
+	go func() { second <- mgr.EnsureDerived(wait, "same") }()
+	taskTestReceive(t, wait.waiting)
+	require.EqualValues(t, 1, builds.Load())
+	require.False(t, mgr.Running("same"))
+
+	// The reservation is per stream, not a lock across all recorder I/O.
+	other := make(chan error, 1)
+	go func() { other <- mgr.Ensure(ctx, "other") }()
+	require.NoError(t, taskTestReceive(t, other))
+	releaseBuild()
+	require.NoError(t, taskTestReceive(t, first))
+	require.NoError(t, taskTestReceive(t, second))
+	require.EqualValues(t, 1, builds.Load())
+	require.True(t, mgr.IsExplicitDerived("same"))
+}
+
+type blockingTaskFrameSub struct {
+	closing chan struct{}
+	release <-chan struct{}
+	once    sync.Once
+}
+
+func (*blockingTaskFrameSub) ID() string                      { return "blocking-task-test" }
+func (*blockingTaskFrameSub) Frames() <-chan media.MediaFrame { return nil }
+func (*blockingTaskFrameSub) Err() <-chan error               { return nil }
+func (s *blockingTaskFrameSub) Close() error {
+	s.once.Do(func() { close(s.closing) })
+	<-s.release
+	return nil
+}
+
+type lifecycleTaskEngine struct {
+	stubTaskEngine
+	first *blockingTaskFrameSub
+	subs  chan media.FrameSubscription
+	calls atomic.Int32
+}
+
+func (e *lifecycleTaskEngine) SubscribeFrames(context.Context, media.SubscribeFramesRequest) (media.FrameSubscription, error) {
+	var sub media.FrameSubscription = &stubFrameSub{}
+	if e.calls.Add(1) == 1 {
+		sub = e.first
+	}
+	e.subs <- sub
+	return sub, nil
+}
+
+func TestTaskManagerRebuildWaitsForStopAndJoinsOldStop(t *testing.T) {
+	// Register cleanup in the order needed to release Close before StopAll.
+	var mgr *TaskManager
+	t.Cleanup(func() { mgr.StopAll() })
+	allowClose, releaseClose := testTaskGate(t)
+	sub := &blockingTaskFrameSub{closing: make(chan struct{}), release: allowClose}
+	engine := &lifecycleTaskEngine{
+		stubTaskEngine: stubTaskEngine{info: &media.StreamInfo{StreamID: "same", VideoCodec: "h264", Active: true}},
+		first:          sub,
+		subs:           make(chan media.FrameSubscription, 4),
+	}
+	mgr = NewTaskManager(engine, nil, nil, nil, nil, time.Second)
+	ctx := context.Background()
+	require.NoError(t, mgr.Ensure(ctx, "same"))
+	require.Same(t, sub, taskTestReceive(t, engine.subs))
+	old := mgr.Recorder("same")
+
+	stop, rejoin, rebuild := make(chan error, 1), make(chan error, 1), make(chan error, 1)
+	go func() { stop <- mgr.Stop(ctx, "same", ReasonStreamDown) }()
+	taskTestReceive(t, sub.closing)
+	require.Same(t, old, mgr.Recorder("same"))
+
+	waitEnsure := &taskWaitContext{Context: ctx, waiting: make(chan struct{})}
+	go func() { rebuild <- mgr.Ensure(waitEnsure, "same") }()
+	taskTestReceive(t, waitEnsure.waiting)
+	allowJoin, releaseJoin := testTaskGate(t)
+	waitStop := &taskWaitContext{Context: ctx, waiting: make(chan struct{}), proceed: allowJoin}
+	go func() { rejoin <- mgr.Stop(waitStop, "same", ReasonStreamDown) }()
+	taskTestReceive(t, waitStop.waiting)
+	require.EqualValues(t, 1, engine.calls.Load())
+
+	releaseClose()
+	require.NoError(t, taskTestReceive(t, stop))
+	require.NoError(t, taskTestReceive(t, rebuild))
+	require.NotNil(t, taskTestReceive(t, engine.subs))
+	fresh := mgr.Recorder("same")
+	require.NotNil(t, fresh)
+	require.NotSame(t, old, fresh)
+	releaseJoin() // the duplicate stop resumes only after the new writer exists
+	require.NoError(t, taskTestReceive(t, rejoin))
+	require.Equal(t, model.StatusStopped, old.Status())
+	require.Same(t, fresh, mgr.Recorder("same"))
+}
+
+func TestTaskManagerNotificationsRemainOrderedAcrossGenerations(t *testing.T) {
+	mgr := NewTaskManager(&stubTaskEngine{}, nil, nil, nil, nil, time.Second)
+	t.Cleanup(mgr.StopAll)
+	allowOldHook, releaseOldHook := testTaskGate(t)
+	oldHookEntered := make(chan model.Recorder, 1)
+	type observation struct {
+		start bool
+		rec   model.Recorder
+	}
+	observed := make(chan observation, 4)
+	var starts atomic.Int32
+	mgr.SetOwnerFunc(func(id string) StreamOwner { return StreamOwner{CameraID: id, Encoding: "h264"} })
+	mgr.SetLifecycleHooks(func(_ string, rec model.Recorder) {
+		if starts.Add(1) == 1 {
+			oldHookEntered <- rec
+			<-allowOldHook
+		}
+		observed <- observation{start: true, rec: rec}
+	}, func(_ string, rec model.Recorder) {
+		observed <- observation{rec: rec}
+	})
+	ctx := context.Background()
+	first := make(chan error, 1)
+	go func() { first <- mgr.Ensure(ctx, "same") }()
+	old := taskTestReceive(t, oldHookEntered)
+
+	second := make(chan error, 1)
+	go func() {
+		if err := mgr.Stop(ctx, "same", ReasonStreamDown); err != nil {
+			second <- err
+			return
+		}
+		second <- mgr.Ensure(ctx, "same")
+	}()
+	require.NoError(t, taskTestReceive(t, second))
+	fresh := mgr.Recorder("same")
+	require.NotNil(t, fresh)
+	require.NotSame(t, old, fresh)
+	require.Empty(t, observed, "new notifications must not overtake the old callback")
+
+	releaseOldHook()
+	require.NoError(t, taskTestReceive(t, first))
+	require.Equal(t, observation{start: true, rec: old}, taskTestReceive(t, observed))
+	require.Equal(t, observation{rec: old}, taskTestReceive(t, observed))
+	require.Equal(t, observation{start: true, rec: fresh}, taskTestReceive(t, observed))
+	require.Same(t, fresh, mgr.Recorder("same"))
+}
+
+func TestTaskManagerLifecycleHookCanReenterSameStream(t *testing.T) {
+	mgr := NewTaskManager(&stubTaskEngine{}, nil, nil, nil, nil, time.Second)
+	mgr.SetOwnerFunc(func(id string) StreamOwner { return StreamOwner{CameraID: id, Encoding: "h264"} })
+	ctx := context.Background()
+	var old model.Recorder
+	var stopErr, restartErr error
+	mgr.SetLifecycleHooks(func(id string, rec model.Recorder) {
+		// Read and stop synchronously from the first onStart callback.
+		if old == nil {
+			old = mgr.Recorder(id)
+			stopErr = mgr.Stop(ctx, id, ReasonStreamDown)
+		}
+	}, func(id string, rec model.Recorder) {
+		if rec == old {
+			restartErr = mgr.Ensure(ctx, id)
+		}
+	})
+	result := make(chan error, 1)
+	go func() { result <- mgr.Ensure(ctx, "same") }()
+	require.NoError(t, taskTestReceive(t, result))
+	mgr.SetLifecycleHooks(nil, nil)
+	t.Cleanup(mgr.StopAll)
+	require.NoError(t, stopErr)
+	require.NoError(t, restartErr)
+	require.NotNil(t, old)
+	require.Equal(t, model.StatusStopped, old.Status())
+	require.NotNil(t, mgr.Recorder("same"))
+	require.NotSame(t, old, mgr.Recorder("same"))
 }

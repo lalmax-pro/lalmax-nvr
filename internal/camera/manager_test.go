@@ -1068,7 +1068,7 @@ func TestStartCamera_StartsMediaPullForRTSP(t *testing.T) {
 
 func TestStopCamera_StopsMediaPull(t *testing.T) {
 	mgr, _, _, _ := newTestManager(t)
-	engine := &stubMediaEngine{}
+	engine := &relaySessionEngine{current: "sess-cam-h264"}
 	mgr.SetMediaEngine(engine)
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -1872,4 +1872,39 @@ func TestConcurrentStartCameras(t *testing.T) {
 		require.NoError(t, err)
 	}
 	assert.Equal(t, 3, mgr.RecorderCount())
+}
+
+type relaySessionEngine struct {
+	stubMediaEngine
+	current string
+}
+
+func (e *relaySessionEngine) GetStream(_ context.Context, id string) (*media.StreamInfo, error) {
+	return &media.StreamInfo{StreamID: id, AppName: "live", Publisher: &media.SessionInfo{SessionID: e.current}}, nil
+}
+func TestIssue259DelayedPullStop(t *testing.T) {
+	cm, _, _, _ := newTestManager(t)
+	ctx := context.Background()
+	engine := &relaySessionEngine{current: "replacement"}
+	cm.SetMediaEngine(engine)
+	cam := config.CameraConfig{ID: "pull", Protocol: "rtmp-pull", URL: "rtmp://127.0.0.1/live/pull"}
+	require.NoError(t, cm.startMediaPullLocked(ctx, cam))
+	require.Len(t, engine.startPulls, 1)
+	require.NoError(t, cm.stopMediaPullLocked(ctx, cam.ID))
+	require.Empty(t, engine.stopPulls, "stale cleanup must not stop replacement")
+	require.NoError(t, cm.startMediaPullLocked(ctx, cam))
+	engine.current = "sess-pull"
+	require.NoError(t, cm.stopMediaPullLocked(ctx, cam.ID))
+	require.Equal(t, []string{"pull"}, engine.stopPulls)
+}
+
+func TestIssue259LatePublisherStop(t *testing.T) {
+	cm := cam2NewManager(&config.Config{Cameras: []config.CameraConfig{{ID: "C", StreamID: "A", Protocol: "rtsp", Enabled: true}}})
+	e := &relaySessionEngine{current: "replacement"}
+	cm.SetMediaEngine(e)
+	rec := &cam2Recorder{status: model.StatusRecording}
+	cm.recorders["C"] = rec
+	cm.handleStreamEvent(context.Background(), media.Event{Type: media.EventPublisherStopped, StreamID: "A", SessionID: "old"})
+	require.Same(t, rec, cm.recorders["C"])
+	require.Empty(t, e.stopPulls)
 }

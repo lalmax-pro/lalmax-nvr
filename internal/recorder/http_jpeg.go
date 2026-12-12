@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"runtime"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"sync"
@@ -26,15 +27,17 @@ var httpJpegLogger = slog.Default().With("component", "http-jpeg-recorder")
 
 // HTTPJPEGConfig holds configuration for the HTTP JPEG recorder.
 type HTTPJPEGConfig struct {
-	CameraID    string
-	URL         string
-	SegmentDur  time.Duration
-	Username    string // for basic auth (optional)
-	Password    string // for basic auth (optional)
-	DB          RecordingDB
-	MaxBackoff  time.Duration // Deprecated: no longer used, tiered backoff is used instead
-	InitBackoff time.Duration // Deprecated: no longer used, tiered backoff is used instead
-	EventBus    *event.EventBus
+	BindingRevision string
+	StreamID        string
+	CameraID        string
+	URL             string
+	SegmentDur      time.Duration
+	Username        string // for basic auth (optional)
+	Password        string // for basic auth (optional)
+	DB              RecordingDB
+	MaxBackoff      time.Duration // Deprecated: no longer used, tiered backoff is used instead
+	InitBackoff     time.Duration // Deprecated: no longer used, tiered backoff is used instead
+	EventBus        *event.EventBus
 }
 
 // HTTPJPEGRecorder captures JPEG frames from a continuous MJPEG stream over HTTP.
@@ -52,11 +55,8 @@ type HTTPJPEGRecorder struct {
 	watchdogDone chan struct{}
 
 	lastFrameTime atomic.Int64 // Unix timestamp of last received frame
-	curTempPath   string
-	curFinalPath  string
-	segStart      time.Time
-	frameCount    int
-	Hub           *model.StreamHub // Frame fan-out (nil for HTTP-JPEG — no HLS support, reserved for future consumers)
+	jpegSegments
+	Hub *model.StreamHub // Frame fan-out (nil for HTTP-JPEG — no HLS support, reserved for future consumers)
 
 	// Reconnect tracking — populated on disconnect, consumed on first segment after recovery.
 	disconnectedAt      time.Time // when the connection was lost (zero = not reconnecting)
@@ -182,7 +182,6 @@ func (r *HTTPJPEGRecorder) setStatus(s model.RecorderStatus) {
 func (r *HTTPJPEGRecorder) run(ctx context.Context) {
 	defer close(r.done)
 	defer r.setStatus(model.StatusStopped)
-	defer r.closeCurrentSegment()
 
 	var retryCount int
 	for {
@@ -280,7 +279,7 @@ func (r *HTTPJPEGRecorder) connectAndStream(ctx context.Context) (error, bool) {
 		return requestErr
 	},
 		attribute.String("nvr.camera.id", r.cfg.CameraID),
-		attribute.String("nvr.stream.id", r.cfg.CameraID),
+		attribute.String("nvr.stream.id", streamIDOrCameraID(r.cfg.StreamID, r.cfg.CameraID)),
 		attribute.String("nvr.media.protocol", "http"),
 		attribute.String("nvr.media.encoding", "jpeg"),
 		attribute.Int("nvr.connection.retry_count", r.retryCount),
@@ -312,6 +311,35 @@ func (r *HTTPJPEGRecorder) connectAndStream(ctx context.Context) (error, bool) {
 
 	r.setStatus(model.StatusRecording)
 	reader := bufio.NewReader(resp.Body)
+	r.begin(r.store, r.cfg.CameraID, r.cfg.StreamID, "http-jpeg")
+	r.obs.ExpectRevision(r.cfg.BindingRevision)
+	defer r.finish(r.closeCurrentSegment)
+	frames := make(chan jpegFrame, DefaultRingBufCap)
+	done := make(chan struct{})
+	var losses int64
+	go func() {
+		defer close(done)
+		defer func() {
+			if v := recover(); v != nil {
+				httpJpegLogger.Error("JPEG writer panic", "camera_id", r.cfg.CameraID, "panic", v, "stack", string(debug.Stack()))
+				resp.Body.Close()
+			}
+		}()
+		for f := range frames {
+			n, err := r.write(f, r.store, r.cfg.DB, r.cfg.CameraID, r.cfg.StreamID, r.cfg.SegmentDur, r.closeCurrentSegment)
+			if err != nil {
+				httpJpegLogger.Error("failed to record frame", "camera_id", r.cfg.CameraID, "error", err)
+				if r.Hub != nil {
+					continue
+				}
+				resp.Body.Close()
+				return
+			}
+			r.recordBytes(int64(n))
+		}
+	}()
+	defer func() { close(frames); <-done }()
+	consumedBoundary := false
 
 	for {
 		select {
@@ -320,8 +348,20 @@ func (r *HTTPJPEGRecorder) connectAndStream(ctx context.Context) (error, bool) {
 		default:
 		}
 
-		// Read until boundary marker
-		if err := r.skipToBoundary(reader, boundary); err != nil {
+		// A part without Content-Length already consumed the next marker.
+		if consumedBoundary {
+			suffix, err := reader.ReadString('\n')
+			if err != nil {
+				return err, true
+			}
+			if strings.TrimSpace(suffix) == "--" {
+				return io.EOF, true
+			}
+			if strings.TrimSpace(suffix) != "" {
+				return fmt.Errorf("invalid boundary suffix"), true
+			}
+			consumedBoundary = false
+		} else if err := r.skipToBoundary(reader, boundary); err != nil {
 			return fmt.Errorf("read boundary: %w", err), true
 		}
 
@@ -341,7 +381,8 @@ func (r *HTTPJPEGRecorder) connectAndStream(ctx context.Context) (error, bool) {
 		} else {
 			// Content-Length missing: read until next boundary
 			var buf bytes.Buffer
-			boundaryMarker := []byte("--" + boundary)
+			consumedBoundary = true
+			boundaryMarker := []byte("\n--" + boundary)
 			if data, err = readUntilBoundary(reader, &buf, boundaryMarker); err != nil {
 				return fmt.Errorf("read jpeg body (no content-length): %w", err), true
 			}
@@ -352,33 +393,19 @@ func (r *HTTPJPEGRecorder) connectAndStream(ctx context.Context) (error, bool) {
 			httpJpegLogger.Warn("skipping invalid frame (missing JPEG magic)", "camera_id", r.cfg.CameraID, "size", len(data))
 			continue
 		}
+		now := time.Now()
 		if r.Hub != nil {
-			r.Hub.Broadcast(time.Now().UnixMilli(), [][]byte{data}, true)
+			r.Hub.Broadcast(now.UnixMilli(), [][]byte{data}, true)
 		}
 
-		// Create segment if needed
-		if r.curTempPath == "" {
-			tempPath, finalPath, err := r.store.CreateSegment(r.cfg.CameraID, string(model.FormatMJPEG))
-			if err != nil {
-				return fmt.Errorf("create segment: %w", err), true
+		r.lastFrameTime.Store(now.Unix())
+		select {
+		case frames <- jpegFrame{data: data, captured: now, losses: losses}:
+		default:
+			losses++
+			if r.metrics != nil {
+				r.metrics.RecorderRingBufferDropsTotal.WithLabelValues(r.cfg.CameraID).Inc()
 			}
-			r.curTempPath = tempPath
-			r.curFinalPath = finalPath
-			r.segStart = time.Now()
-			r.frameCount = 0
-		}
-
-		n, err := r.store.WriteFrame(r.curTempPath, data)
-		if err != nil {
-			return fmt.Errorf("write frame: %w", err), true
-		}
-		r.frameCount++
-		r.recordBytes(int64(n))
-		r.lastFrameTime.Store(time.Now().Unix())
-
-		// Check if segment duration elapsed
-		if time.Since(r.segStart) >= r.cfg.SegmentDur {
-			r.closeCurrentSegment()
 		}
 	}
 }
@@ -399,16 +426,20 @@ func (r *HTTPJPEGRecorder) closeCurrentSegment() {
 		}
 		return
 	}
-	rec := segmentMetadata(r.cfg.CameraID, "", r.curFinalPath, model.FormatMJPEG, r.segStart, r.frameCount)
+	rec := r.metadata(r.cfg.CameraID, r.cfg.StreamID)
 	if r.hasPendingReconnect {
 		rec.ReconnectedAt = r.reconnectTime
 		rec.GapReason = r.gapReason
 	}
 	if err := commitSegment(context.Background(), r.store, r.cfg.DB, r.cfg.EventBus, r.curTempPath, rec); err != nil {
+		markCommitError(r.obs, rec.FilePath)
 		httpJpegLogger.ErrorContext(context.Background(), "failed to commit recording segment", "camera_id", r.cfg.CameraID, "error", err)
 		return
 	}
 
+	if r.cfg.DB != nil {
+		r.obs.Mark("indexed", rec.ID)
+	}
 	// Publish RecorderReconnected event if this was the first segment after recovery.
 	if r.hasPendingReconnect && r.cfg.EventBus != nil && r.cfg.DB != nil {
 		downtime := r.reconnectTime.Sub(r.disconnectedAt)
@@ -421,6 +452,8 @@ func (r *HTTPJPEGRecorder) closeCurrentSegment() {
 			GapReason:      r.gapReason,
 			RecordingID:    rec.ID,
 		})
+	}
+	if r.hasPendingReconnect && r.cfg.DB != nil {
 		// Clear pending state — only the first segment carries reconnection metadata.
 		r.hasPendingReconnect = false
 		r.disconnectedAt = time.Time{}

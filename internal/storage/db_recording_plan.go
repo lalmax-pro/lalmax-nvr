@@ -258,7 +258,12 @@ func (d *DB) DesiredRecordingStreams(ctx context.Context) (map[string]bool, erro
 		return nil, err
 	}
 
-	now := time.Now()
+	return EvaluateRecordingPlans(plans, time.Now()), nil
+}
+
+// EvaluateRecordingPlans evaluates all schedules at one instant, without
+// rereading the repository between the mode and demand decisions.
+func EvaluateRecordingPlans(plans []RecordingPlan, now time.Time) map[string]bool {
 	desired := make(map[string]bool, len(plans))
 	for _, p := range plans {
 		if !p.Enabled {
@@ -274,7 +279,7 @@ func (d *DB) DesiredRecordingStreams(ctx context.Context) (map[string]bool, erro
 			desired[p.StreamID] = true
 		}
 	}
-	return desired, nil
+	return desired
 }
 
 // ScheduleWindowsActive reports whether now falls inside any weekly window.

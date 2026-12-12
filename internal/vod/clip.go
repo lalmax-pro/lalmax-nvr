@@ -68,3 +68,25 @@ func FilterFragments(frags []FragmentRange, first, last int) []FragmentRange {
 	}
 	return out
 }
+
+// ClipFragments returns independently decodable HLS fragments for an export.
+// Round out to complete GOPs: a decode-order cut within a GOP can include a
+// reference picture displayed after B-frames whose packets would be omitted.
+func ClipFragments(info *merge.SegmentInfo, first, last int) []FragmentRange {
+	if info == nil || first < 0 || last < first || last >= len(info.Samples) {
+		return nil
+	}
+	for first > 0 && !info.Samples[first].IsKeyFrame {
+		first--
+	}
+	for last+1 < len(info.Samples) && !info.Samples[last+1].IsKeyFrame {
+		last++
+	}
+	frags := FilterFragments(SplitFragments(info), first, last)
+	for i := range frags {
+		f := &frags[i]
+		f.DecodeTime = decodeAt(info.Samples, f.First)
+		f.Duration = fragmentDuration(info, f.DecodeTime, decodeAt(info.Samples[f.First:f.Last+1], f.Last-f.First+1), f.Last == len(info.Samples)-1)
+	}
+	return frags
+}

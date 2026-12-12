@@ -63,17 +63,14 @@ func (h *Handler) handleRestoreArchiveGroup(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	cam, err := h.db.GetCamera(ctx, cameraID)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "failed to get camera")
-		return
-	}
-	if cam == nil || !cam.Archived {
-		writeError(w, http.StatusNotFound, "archived camera not found")
-		return
-	}
-
-	if err := h.camMgr.RestoreArchivedCamera(ctx, cam); err != nil {
+	if err := h.cameraCommands().Restore(ctx, cameraID); err != nil {
+		if writeCameraReadError(w, err) {
+			return
+		}
+		if errors.Is(err, storage.ErrCameraStreamBindingChanged) || errors.Is(err, storage.ErrStreamAlreadyBound) {
+			writeError(w, http.StatusConflict, err.Error())
+			return
+		}
 		if errors.As(err, new(*model.CameraAlreadyExistsError)) {
 			writeAPIError(w, http.StatusConflict, err)
 			return

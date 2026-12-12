@@ -202,6 +202,7 @@ func TestGB28181PlayRejectsDefaultStreamReboundDuringInvite(t *testing.T) {
 			return nil
 		},
 	}
+	gb74WireLivePlayback(h, f.db)
 	body := fmt.Sprintf(`{"device_id":%q,"channel_id":%q}`, device, channel)
 	res := gb74Call(h.handleGB28181Play, http.MethodPost, "/play", body, nil)
 	require.True(t, rebound, "the binding change must occur during play")
@@ -261,8 +262,10 @@ func TestGB28181PlayRejectsRebindAfterBindingCheck(t *testing.T) {
 			rebound = true
 		},
 	}
+	gb74WireLivePlayback(h, f.db)
 	res := gb74Call(h.handleGB28181Play, http.MethodPost, "/play", body, nil)
 	h.db = f.db
+	gb74WireLivePlayback(h, f.db)
 	require.True(t, rebound)
 
 	binding, err := f.db.GetStreamBinding(ctx, alias)

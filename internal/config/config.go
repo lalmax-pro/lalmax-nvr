@@ -11,12 +11,12 @@ import (
 	"strings"
 	"time"
 
-	"github.com/pion/stun/v4"
-	"gopkg.in/yaml.v3"
-
 	"github.com/lalmax-pro/lalmax-nvr/internal/model"
 	"github.com/lalmax-pro/lalmax-nvr/internal/transcode"
 	"github.com/lalmax-pro/lalmax-nvr/internal/voip"
+	"github.com/pion/stun/v4"
+	"github.com/q191201771/lalmax/recordaudio"
+	"gopkg.in/yaml.v3"
 )
 
 const (
@@ -152,8 +152,68 @@ type DatabaseTargetConfig struct {
 	DSN    string `yaml:"dsn,omitempty"`
 }
 
+// RecordingProfile pins the tested media contract for a specific external stream.
+type RecordingProfile struct {
+	Route string `yaml:"route"`
+	Video string `yaml:"video"`
+	Audio string `yaml:"audio"`
+}
+
+// RecordingEngine is an operator-confirmed capability class, not a server
+// version guessed from an HTTP banner. Empty preserves dynamic probing.
+type RecordingEngine string
+
+const (
+	RecordingLegacy RecordingEngine = "legacy"
+	RecordingV4     RecordingEngine = "v4"
+)
+
+// Routes is shared by config validation and runtime selection. Empty audio
+// means unpinned: actual tracks must still pass the recorder's admission gate.
+func (e RecordingEngine) Routes(route, audio string) []string {
+	if e != "" && e != RecordingLegacy && e != RecordingV4 {
+		return nil
+	}
+	options := []string{"rtmp", "flv", "fmp4"}
+	if route != "" && route != "auto" {
+		options = []string{route}
+	}
+	var routes []string
+	for _, r := range options {
+		switch r {
+		case "rtsp":
+			_, raw := recordaudio.Parse("gb96:" + audio)
+			if !raw && audio != "" && audio != "aac" && audio != "pcma" && audio != "pcmu" {
+				continue
+			}
+		case "rtmp", "flv":
+			if audio != "" && audio != "aac" && audio != "pcma" && audio != "pcmu" && audio != "opus" {
+				continue
+			}
+		case "fmp4":
+			if e == RecordingLegacy || (audio != "" && audio != "aac") {
+				continue
+			}
+		default:
+			continue
+		}
+		routes = append(routes, r)
+	}
+	return routes
+}
+func (p RecordingProfile) Valid() bool { return p.ValidFor("") }
+func (p RecordingProfile) ValidFor(engine RecordingEngine) bool {
+	return (p.Video == "h264" || p.Video == "h265") && p.Route != "" && p.Audio != "" && len(engine.Routes(p.Route, p.Audio)) > 0
+}
+
 type MediaConfig struct {
-	Mode string `yaml:"mode"`
+	RecordingEngine      RecordingEngine             `yaml:"recording_engine,omitempty"`
+	VerifyRecordingStart bool                        `yaml:"verify_recording_start,omitempty"`
+	RecordingProfiles    map[string]RecordingProfile `yaml:"recording_profiles,omitempty"`
+	G726Sources          map[string]string           `yaml:"g726_sources,omitempty"`
+	RecordingAudio       string                      `yaml:"recording_audio,omitempty"`
+	RecordingRoute       string                      `yaml:"recording_route,omitempty"`
+	Mode                 string                      `yaml:"mode"`
 	// HTTPPlayAuthEnabled controls NVR account authentication for direct embedded
 	// lalmax HTTP playback routes (WHEP/HLS/fMP4). Default true.
 	// Publishing and control APIs use separate authentication policies.
@@ -166,8 +226,8 @@ type MediaConfig struct {
 	// RTMPListenAddr optionally constrains the embedded RTMP listener host.
 	// Empty preserves the historical all-interface binding.
 	RTMPListenAddr string `yaml:"rtmp_listen_addr,omitempty"`
-	RTSPPort int `yaml:"rtsp_port,omitempty"`
-	HTTPPort int `yaml:"http_port,omitempty"` // HTTP-FLV port
+	RTSPPort       int    `yaml:"rtsp_port,omitempty"`
+	HTTPPort       int    `yaml:"http_port,omitempty"` // HTTP-FLV port
 	// RTSP server authentication
 	RTSPAuthEnable bool `yaml:"rtsp_auth_enable,omitempty"` // RTSP Basic/Digest server auth (default false)
 	// RTSPPublishAuthEnabled controls shared auth.publish_tokens on RTSP publishes.
@@ -199,8 +259,9 @@ func (cfg MediaConfig) ValidateRTSPAuth() error {
 }
 
 type CameraConfig struct {
-	ID   string `yaml:"id"`
-	Name string `yaml:"name"`
+	BindingRevision string `yaml:"-" json:"-"` // Runtime fence, sourced only from the binding index.
+	ID              string `yaml:"id"`
+	Name            string `yaml:"name"`
 	// StreamID is the lalmax group name when it differs from the camera ID
 	// (promoted push streams, explicit bindings). Empty means camera ID.
 	StreamID             string                 `yaml:"stream_id,omitempty" json:"stream_id,omitempty"`
@@ -237,6 +298,9 @@ type CameraConfig struct {
 	Adaptive        *CameraAdaptiveConfig `yaml:"adaptive,omitempty" json:"adaptive,omitempty"`
 	Longitude       float64               `yaml:"longitude,omitempty" json:"longitude,omitempty"`
 	Latitude        float64               `yaml:"latitude,omitempty" json:"latitude,omitempty"`
+
+	// ManualRecordingPaused is loaded from the camera row, not from YAML or extras.
+	ManualRecordingPaused bool `yaml:"-" json:"-"`
 }
 
 // IngestStreamID is the lalmax group name for this camera.
@@ -956,6 +1020,24 @@ func Validate(cfg *Config) error {
 		return fmt.Errorf("storage.segment_duration invalid: %w", err)
 	} else if dur < time.Second || dur > 30*time.Minute {
 		return fmt.Errorf("storage.segment_duration must be between 1s and 30m, got %s", cfg.Storage.SegmentDuration)
+	}
+	for stream, p := range cfg.Media.RecordingProfiles {
+		if cfg.Media.Mode != "http" || strings.TrimSpace(stream) == "" || !p.ValidFor(cfg.Media.RecordingEngine) {
+			return fmt.Errorf("invalid external recording profile for %q", stream)
+		}
+	}
+	for stream, profile := range cfg.Media.G726Sources {
+		if _, ok := recordaudio.Parse(profile); !ok || strings.TrimSpace(stream) == "" || cfg.Media.Mode == "http" {
+			return fmt.Errorf("invalid embedded G.726 source %q", stream)
+		}
+	}
+	switch cfg.Media.RecordingAudio {
+	case "", "required", "allow_video_only":
+	default:
+		return fmt.Errorf("invalid media.recording_audio: %s", cfg.Media.RecordingAudio)
+	}
+	if (cfg.Media.RecordingEngine != "" && cfg.Media.Mode != "http") || len(cfg.Media.RecordingEngine.Routes(cfg.Media.RecordingRoute, "")) == 0 {
+		return fmt.Errorf("invalid media.recording_route: %s for recording_engine %q", cfg.Media.RecordingRoute, cfg.Media.RecordingEngine)
 	}
 	if cfg.Media.Mode != "embedded" && cfg.Media.Mode != "http" {
 		return fmt.Errorf("media.mode invalid: %s (must be embedded/http)", cfg.Media.Mode)

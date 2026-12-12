@@ -156,6 +156,7 @@ func TestMain3MergeManagerConfigurationCallbacks(t *testing.T) {
 // that also has to stop an already started JT808 server.
 func TestMain3StartFailsVoIPWithJT808Running(t *testing.T) {
 	cfg, cfgPath := main3HTTPConfig(t)
+	cfg.Server.Listen = "127.0.0.1:0"
 	cfg.JT808.Enabled = true
 	cfg.JT808.Port = freeTCPPort(t)
 	cfg.JT808.MediaIP = "127.0.0.1"

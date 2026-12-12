@@ -75,14 +75,12 @@ func TestCovMergeWindows(t *testing.T) {
 		v["ended_at"] = nil
 	})
 
-	// Archived segments are not filtered by the query, so expect all three
-	// pending closed segments (merged/open ones are excluded).
+	// Archived, merged and open segments cannot enter an active merge.
 	segments, err := db.ListMergeableSegments(ctx, "cam1", base.Add(-time.Minute), base.Add(time.Hour))
 	require.NoError(t, err)
-	require.Len(t, segments, 3)
+	require.Len(t, segments, 2)
 	require.Equal(t, "seg-a", segments[0].ID)
-	require.Equal(t, "seg-archived", segments[1].ID)
-	require.Equal(t, "seg-b", segments[2].ID)
+	require.Equal(t, "seg-b", segments[1].ID)
 
 	other, err := db.ListMergeableSegments(ctx, "cam-other", base.Add(-time.Minute), base.Add(time.Hour))
 	require.NoError(t, err)
