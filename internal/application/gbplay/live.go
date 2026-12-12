@@ -346,3 +346,23 @@ func (s Service) syncCamera(ctx context.Context, target Target, requireChannelBi
 	}
 	return s.Cameras.CreateGB28181Camera(ctx, streamID, cameraName, cameraURL)
 }
+
+// RecoveryAllowed checks a previously provisioned request, never a new
+// candidate. Manual play can provision a camera named after the stream.
+func (s Service) RecoveryAllowed(ctx context.Context, t Target) (bool, error) {
+	if s.Bindings == nil {
+		return false, ErrBindingsMissing
+	}
+	cam, bound, err := s.cameraForStream(ctx, t.channelKey(), t.StreamID)
+	if errors.Is(err, ErrBindingConflict) || errors.Is(err, errCameraIDProtocol) {
+		return false, nil
+	}
+	if err != nil || !bound || cam.Archived {
+		return false, err
+	}
+	err = s.Bindings.CheckCameraStreamBinding(ctx, cam.ID, t.StreamID)
+	if errors.Is(err, ErrBindingChanged) {
+		return false, nil
+	}
+	return err == nil, err
+}

@@ -98,3 +98,35 @@ func TestOnDemandRevalidatesWithoutWritingCamera(t *testing.T) {
 		})
 	}
 }
+
+type recoveryBindings struct {
+	*aliasBindings
+	archived bool
+}
+
+func (b recoveryBindings) GetCamera(_ context.Context, id string) (*Camera, error) {
+	if id != key {
+		return nil, nil
+	}
+	return &Camera{ID: key, Protocol: "gb28181", Archived: b.archived}, nil
+}
+
+func TestRecoveryRequiresLatestActiveBinding(t *testing.T) {
+	b := &recoveryBindings{aliasBindings: &aliasBindings{alias: "alpha"}}
+	s := Service{Bindings: b}
+	check := func(stream string, want bool) {
+		t.Helper()
+		ok, err := s.RecoveryAllowed(context.Background(), Target{DeviceID: device, ChannelID: channel, StreamID: stream})
+		if err != nil || ok != want {
+			t.Fatalf("%s: allowed=%t err=%v", stream, ok, err)
+		}
+	}
+	check("alpha", true)
+	b.alias = "beta"
+	b.alias = "gamma"
+	check("alpha", false)
+	check("beta", false)
+	check("gamma", true)
+	b.archived = true
+	check("gamma", false)
+}

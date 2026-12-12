@@ -17,6 +17,7 @@ import (
 
 // GB28181API is the core API for GB28181 signaling.
 type GB28181API struct {
+	recoveryGuard    RecoveryGuard
 	cfg              *Config
 	store            *DeviceStore
 	streams          *streamsManager

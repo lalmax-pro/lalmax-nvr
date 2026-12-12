@@ -792,7 +792,7 @@ func NewApp(cfg *config.Config, configPath string) (_ *App, retErr error) {
 				return nil, fmt.Errorf("gb28181 config: %w", err)
 			}
 			gbCfg.ApplyDefaults()
-			gbSvr, err := gb28181.NewServerChecked(gbCfg, engine, db)
+			gbSvr, err := gb28181.NewServerWithRecoveryGuard(gbCfg, engine, db, recoveryGuard(db))
 			if err != nil {
 
 				return nil, fmt.Errorf("start GB28181 SIP listeners: %w", err)
@@ -973,7 +973,7 @@ func (a *App) RestartGB28181(ctx context.Context, cfg *config.GB28181Config) err
 	gbCfg.ApplyDefaults()
 
 	// Create new server
-	gbSvr, err := gb28181.NewServerChecked(gbCfg, a.mediaEngine, a.db)
+	gbSvr, err := gb28181.NewServerWithRecoveryGuard(gbCfg, a.mediaEngine, a.db, recoveryGuard(a.db))
 	if err != nil {
 		return fmt.Errorf("restart GB28181 SIP listeners: %w", err)
 	}

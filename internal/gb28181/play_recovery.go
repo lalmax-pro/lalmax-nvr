@@ -2,6 +2,7 @@ package gb28181
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"time"
 
@@ -117,8 +118,24 @@ func (g *GB28181API) recoverLiveStep(ctx context.Context, dev *Device, target *l
 	if ctx.Err() != nil || !found || currentDevice != dev || !hasChannel || !dev.messagingSnapshot().online {
 		return true
 	}
+	check := func(ctx context.Context) (bool, error) {
+		if g.recoveryGuard == nil {
+			return true, nil
+		}
+		probe, cancel := context.WithTimeout(ctx, 750*time.Millisecond)
+		defer cancel()
+		allowed, err := g.recoveryGuard(probe, in)
+		if err == nil && !allowed {
+			dev.liveRequests.CompareAndDelete(in.ChannelID, target.request)
+			dev.liveOfflineViewers.Delete(in.ChannelID)
+		}
+		return allowed, err
+	}
 	key := playStreamKey(in.DeviceID, in.ChannelID)
 	if stream, ok := g.streams.loadStream(key); ok {
+		if stream.InternalID != in.InternalID {
+			return true
+		}
 		if !stream.isPlaying() || stream.configPending.Load() {
 			return false
 		}
@@ -145,6 +162,9 @@ func (g *GB28181API) recoverLiveStep(ctx context.Context, dev *Device, target *l
 		if !hasLiveViewers(info) {
 			return true // a historical Play request must not revive an idle stream
 		}
+		if ok, err := check(ctx); err != nil || !ok {
+			return err == nil
+		}
 		target.viewed = true
 		if err := g.stopPlayWithWait(key, stream, false); err != nil {
 			slog.Warn("[GB28181][RECOVER] stale media cleanup pending", "device_id", in.DeviceID, "channel_id", in.ChannelID, "error", err)
@@ -165,7 +185,26 @@ func (g *GB28181API) recoverLiveStep(ctx context.Context, dev *Device, target *l
 			return true
 		}
 	}
-	_, err := g.playLocked(ch, &in, true, nil, false)
+	target.viewed = true
+	if ok, err := check(ctx); err != nil || !ok {
+		return err == nil
+	}
+	var prepare PreparePlayCamera
+	_, err := g.playLocked(ch, &in, true, &prepare, false)
+	if err == nil {
+		// Recheck after the network round trip. Finalize can roll back only
+		// the generation created here, never a newer or reused receiver.
+		err = prepare(ctx, func(ctx context.Context) error {
+			allowed, err := check(ctx)
+			if err != nil {
+				return err
+			}
+			if !allowed {
+				return fmt.Errorf("live binding changed during recovery")
+			}
+			return nil
+		})
+	}
 	if err != nil {
 		slog.Warn("[GB28181][RECOVER] re-INVITE failed", "device_id", in.DeviceID, "channel_id", in.ChannelID, "error", err)
 	} else {

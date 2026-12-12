@@ -5,7 +5,17 @@ import (
 
 	"github.com/lalmax-pro/lalmax-nvr/internal/adapter/gbplaydeps"
 	"github.com/lalmax-pro/lalmax-nvr/internal/application/gbplay"
+	"github.com/lalmax-pro/lalmax-nvr/internal/gb28181"
 )
+
+// Capture persistence only: recovery must not acquire the App reload lock
+// while server shutdown is waiting for its workers.
+func recoveryGuard(repo gbplaydeps.Repository) gb28181.RecoveryGuard {
+	s := gbplay.Service{Bindings: gbplaydeps.Bindings(repo)}
+	return func(ctx context.Context, in gb28181.PlayInput) (bool, error) {
+		return s.RecoveryAllowed(ctx, gbplay.Target{DeviceID: in.DeviceID, ChannelID: in.ChannelID, StreamID: in.InternalID})
+	}
+}
 
 // gbLiveHTTP borrows the current server the same way as the hook, so
 // a configuration reload cannot stop it mid-INVITE through this path.

@@ -99,7 +99,7 @@ func cameraError(err error) error {
 }
 
 func sessionError(err error) error {
-	if errors.Is(err, gb28181.ErrPlaySessionEnded) || errors.Is(err, gb28181.ErrPlayProvisioning) {
+	if errors.Is(err, gb28181.ErrPlaySessionEnded) || errors.Is(err, gb28181.ErrPlayProvisioning) || errors.Is(err, gb28181.ErrPlayShared) {
 		return classified{err, gbplay.ErrSessionConflict}
 	}
 	return err

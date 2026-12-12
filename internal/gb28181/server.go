@@ -51,6 +51,14 @@ func NewServer(cfg *Config, mediaEngine media.Engine, db storage.GB28181Reposito
 
 // NewServerChecked binds UDP and TCP before reporting the SIP service ready.
 func NewServerChecked(cfg *Config, mediaEngine media.Engine, db storage.GB28181Repository) (*Server, error) {
+	return NewServerWithRecoveryGuard(cfg, mediaEngine, db, nil)
+}
+
+// RecoveryGuard is installed before listeners start. A read failure defers
+// recovery; false without an error retires the obsolete demand.
+type RecoveryGuard func(context.Context, PlayInput) (bool, error)
+
+func NewServerWithRecoveryGuard(cfg *Config, mediaEngine media.Engine, db storage.GB28181Repository, guard RecoveryGuard) (*Server, error) {
 	hub := NewWSHub()
 	store := NewDeviceStore(db, hub)
 
@@ -105,6 +113,7 @@ func NewServerChecked(cfg *Config, mediaEngine media.Engine, db storage.GB28181R
 	}
 
 	api = NewGB28181API(cfg, store, client, mediaEngine)
+	api.recoveryGuard = guard
 	api.svr = s
 	s.gb = api
 

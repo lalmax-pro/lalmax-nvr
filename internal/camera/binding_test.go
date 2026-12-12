@@ -127,3 +127,27 @@ func TestPlannedWriterRebindPreservesManualPause(t *testing.T) {
 	require.False(t, cm.RecordingPaused(id))
 	require.Equal(t, 4, kicks)
 }
+
+func TestBindingAuditRecoversMissedCommitsWhilePaused(t *testing.T) {
+	cm, _, db, _ := newTestManager(t)
+	ctx := context.Background()
+	id, err := cm.AddCamera(ctx, config.CameraConfig{ID: "audit", Protocol: "rtsp", Encoding: "h264", URL: "rtsp://127.0.0.1:1/live", Enabled: true, ActivationState: config.ActivationPending})
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, cm.Stop()) })
+	require.NoError(t, cm.PauseRecordingManually(ctx, id))
+	kicks := 0
+	cm.SetRecordingReconciler(func() { kicks++ })
+	require.NoError(t, db.SetCameraStream(ctx, id, "beta"))
+	unlock := cm.lockCamera(id)
+	cm.auditBindings(ctx)
+	unlock()
+	require.Equal(t, id, cm.GetCameraConfig(id).StreamID)
+	require.NoError(t, db.SetCameraStream(ctx, id, "gamma"))
+	cm.auditBindings(ctx)
+	cm.auditBindings(ctx)
+	require.Equal(t, "gamma", cm.GetCameraConfig(id).StreamID)
+	require.Nil(t, cm.CameraByStream("beta"))
+	require.True(t, cm.RecordingPaused(id))
+	require.Nil(t, cm.GetRecorder(id))
+	require.Equal(t, 1, kicks)
+}

@@ -137,6 +137,9 @@ func (g *GB28181API) EnsurePlay(in *PlayInput) (string, error) {
 	return g.play(in, true, nil)
 }
 
+// ErrPlayShared prevents automatic alias changes from evicting viewers.
+var ErrPlayShared = errors.New("GB28181 previous stream still has viewers")
+
 // ErrPlayProvisioning means the initial camera configuration has not committed.
 var ErrPlayProvisioning = errors.New("gb28181_play_provisioning")
 
@@ -236,6 +239,20 @@ func (g *GB28181API) playLocked(ch *Channel, in *PlayInput, reuseExisting bool, 
 	}
 	if hasExisting && reuseExisting && existing.configPending.Load() {
 		return "", ErrPlayProvisioning
+	}
+	if hasExisting && reuseExisting && existing.InternalID != "" && existing.InternalID != in.InternalID {
+		if g.mediaEngine == nil {
+			return "", fmt.Errorf("media engine unavailable")
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 750*time.Millisecond)
+		info, err := g.mediaEngine.GetStream(ctx, existing.InternalID)
+		cancel()
+		if err != nil {
+			return "", fmt.Errorf("query previous media status: %w", err)
+		}
+		if hasLiveViewers(info) {
+			return "", ErrPlayShared
+		}
 	}
 	if hasExisting && reuseExisting && existing.isPlaying() &&
 		(existing.InternalID == "" || existing.InternalID == in.InternalID) {
