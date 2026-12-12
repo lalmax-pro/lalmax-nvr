@@ -2,12 +2,15 @@ package g726
 
 import (
 	"bytes"
+	"encoding/binary"
 	"fmt"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"testing"
 
+	"github.com/lalmax-pro/lalmax-nvr/internal/g726/predictor"
 	"github.com/stretchr/testify/require"
 )
 
@@ -47,6 +50,17 @@ func TestRoundTrip(t *testing.T) {
 				require.Equal(t, data, out.Bytes())
 				pcm := run(out.Bytes(), "-f", h.Format(), "-code_size", fmt.Sprint(bits), "-i", "-", "-f", "s16le", "-")
 				require.Len(t, pcm, 16000)
+				state := predictor.Initial()
+				decoded := state.Decode(h.Bits, h.HighFirst != 0, data, true)
+				var dot, xx, yy float64
+				for j := 0; j < len(pcm); j += 2 {
+					x := float64(int16(binary.LittleEndian.Uint16(pcm[j:])))
+					y := float64(int16(binary.LittleEndian.Uint16(decoded[j:])))
+					dot += x * y
+					xx += x * x
+					yy += y * y
+				}
+				require.Greater(t, dot/math.Sqrt(xx*yy), 0.98, "PCM correlation with FFmpeg")
 				_, err = Export(paths[1:], &out)
 				require.Error(t, err)
 				b, err := os.ReadFile(paths[0])

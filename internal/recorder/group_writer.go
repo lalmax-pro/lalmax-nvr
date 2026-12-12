@@ -16,6 +16,7 @@ import (
 	"github.com/lalmax-pro/lalmax-nvr/internal/storage"
 	"github.com/q191201771/lal/pkg/base"
 	maxlogic "github.com/q191201771/lalmax/logic"
+	"github.com/q191201771/lalmax/recordaudio"
 	"go.opentelemetry.io/otel/attribute"
 )
 
@@ -67,6 +68,7 @@ func (lalmaxGroups) Each(fn func(streamName string)) {
 // The subscription stays up while the group exists. Recording plans only flip
 // the per-camera write switch.
 type GroupWriter struct {
+	g726Sources  map[string]string
 	requireAudio bool
 	store        segmentStore
 	db           recordingDB
@@ -124,6 +126,9 @@ func NewGroupWriter(store *storage.Manager, db RecordingDB, bus *event.EventBus,
 		desired:  make(map[string]groupWriteIntent),
 	}
 }
+
+// SetG726Sources is configured before any subscriber is attached.
+func (w *GroupWriter) SetG726Sources(profiles map[string]string) { w.g726Sources = profiles }
 
 // RequireAudio sets the embedded publication policy before attaching groups.
 func (w *GroupWriter) RequireAudio(required bool) {
@@ -363,6 +368,9 @@ func (w *GroupWriter) AttachCameraContext(ctx context.Context, cam config.Camera
 		on = intent.on
 	}
 	s.writing.Store(on && allowed)
+	if p, ok := recordaudio.Parse(w.g726Sources[streamID]); ok && s.audio && !s.audioOnly {
+		s.attachRaw(p)
+	}
 	w.sessions[cam.ID] = s
 	w.mu.Unlock()
 	go s.loop()

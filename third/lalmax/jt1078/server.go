@@ -10,6 +10,7 @@ import (
 
 	"github.com/q191201771/lal/pkg/base"
 	"github.com/q191201771/lal/pkg/logic"
+	"github.com/q191201771/lalmax/recordaudio"
 	"github.com/q191201771/naza/pkg/nazalog"
 )
 
@@ -469,12 +470,14 @@ func (s *Server) readPacket(data []byte, locked int) (Packet, []byte, error) {
 func publish(host customizePubHost, session logic.ICustomizePubSessionContext, name string, ch <-chan Packet) {
 	defer host.DelCustomizePubSession(session)
 
+	var raw recordaudio.Publisher
 	asm := newFrameAssembler()
 	var (
-		startOnce sync.Once
-		startTs   int64
-		lastTs    int64
-		sawADTS   bool
+		clockStarted bool
+		startOnce    sync.Once
+		startTs      int64
+		lastTs       int64
+		sawADTS      bool
 	)
 	for pkt := range ch {
 		if pkt.DataType == DataTypePenetrate {
@@ -483,6 +486,16 @@ func publish(host customizePubHost, session logic.ICustomizePubSessionContext, n
 		complete, data := asm.push(pkt)
 		if !complete {
 			continue
+		}
+		if pkt.DataType == DataTypeA && pkt.Flag.PT == PTG726 {
+			origin := startTs
+			if !clockStarted {
+				origin = int64(pkt.Timestamp)
+			}
+			if raw.Send(name, "jt8", int64(pkt.Timestamp)-origin, data) {
+				startOnce.Do(func() { startTs = origin; clockStarted = true })
+				continue
+			}
 		}
 		if unsupportedPT(pkt.Flag.PT) {
 			nazalog.Warnf("jt1078 reject unsupported pt. stream=%s pt=%s", name, pkt.Flag.PT)
@@ -507,6 +520,7 @@ func publish(host customizePubHost, session logic.ICustomizePubSessionContext, n
 		}
 		startOnce.Do(func() {
 			startTs = int64(pkt.Timestamp)
+			clockStarted = true
 		})
 		ts := int64(pkt.Timestamp) - startTs
 		if ts < 0 {

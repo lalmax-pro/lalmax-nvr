@@ -93,3 +93,14 @@ Detach global/server configuration snapshots and synchronize dynamic hook config
 - Files: `rtc/talksession.go`, `server/server.go`, `voip/pub_session.go`, `voip/media/`, `voip/sdp/talk.go`.
 - Supported codecs: Opus, PCMA, PCMU; terminal media supports RTP, SDES-SRTP and active/passive DTLS-SRTP.
 - Test: `go test -race -count=1 ./rtc ./server ./voip/...`; NVR `TestOutboundSecureMediaAndCodecs` covers both audio directions for all codec/security combinations.
+
+### recording-private-audio-and-ps-discontinuities
+
+- Embedded recorders can subscribe to explicitly configured PS audio type
+  0x96 or reassembled JT1078 audio PT 8. No private FLV codec mapping.
+- GB RTP sequence gaps discard buffered PS/PES and video fragments. Resume
+  at a new pack and require parameter sets plus AVC IDR or HEVC IRAP before
+  releasing video. Sources never repeating parameter sets may need a new
+  session after loss. This does not detect intact but invalid coded pictures.
+- Run the parent repository's scripts/unix/verify-recording-v4.sh, including
+  the nested module tests, after updating the vendored server.

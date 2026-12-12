@@ -1,0 +1,107 @@
+package recorder
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"strconv"
+	"testing"
+	"time"
+
+	"github.com/lalmax-pro/lalmax-nvr/internal/storage"
+	"github.com/q191201771/lal/pkg/base"
+	"github.com/stretchr/testify/require"
+)
+
+var soakComplete = errors.New("recorded target interval")
+
+func TestLiveExternalV4(t *testing.T) {
+	if os.Getenv("V4_URLS") == "" {
+		t.Skip("use scripts/unix/soak-recording-v4.py")
+	}
+	var urls map[string]string
+	require.NoError(t, json.Unmarshal([]byte(os.Getenv("V4_URLS")), &urls))
+	seconds, err := strconv.Atoi(os.Getenv("V4_SECONDS"))
+	require.NoError(t, err)
+	for proto, url := range urls {
+		t.Run(proto, func(t *testing.T) {
+			t.Parallel()
+			store, err := storage.NewManager(t.TempDir())
+			require.NoError(t, err)
+			s := &recSession{cameraID: "fixture", store: store, segDur: min(60, time.Duration(seconds/2)) * time.Second, audio: true, requireAudio: true}
+			g := pullGate{s: s, codec: "h264", started: time.Now()}
+			ctx, cancel := context.WithTimeout(context.Background(), time.Duration(seconds+12)*time.Second)
+			defer cancel()
+			var started time.Time
+			var audio, video float64
+			var frames, count int
+			var previous uint32
+			verify := func(path string) error {
+				out, err := exec.CommandContext(ctx, "ffmpeg", "-v", "error", "-xerror", "-threads", "1", "-i", path, "-map", "0:v", "-map", "0:a", "-f", "null", "-").CombinedOutput()
+				if err != nil {
+					return fmt.Errorf("%w %s", err, out)
+				}
+				out, err = exec.CommandContext(ctx, "ffprobe", "-v", "error", "-show_entries", "stream=duration,start_time,nb_frames", "-of", "json", path).Output()
+				if err != nil {
+					return err
+				}
+				var data struct {
+					Streams []struct {
+						Duration string
+						Start    string `json:"start_time"`
+						Frames   string `json:"nb_frames"`
+					}
+				}
+				require.NoError(t, json.Unmarshal(out, &data))
+				require.Len(t, data.Streams, 2)
+				val := func(v string) float64 { n, e := strconv.ParseFloat(v, 64); require.NoError(t, e); return n }
+				v, a := data.Streams[0], data.Streams[1]
+				video += val(v.Duration)
+				audio += val(a.Duration)
+				count += int(val(v.Frames))
+				require.InDelta(t, val(v.Start), val(a.Start), 0.120)
+				require.InDelta(t, val(v.Start)+val(v.Duration), val(a.Start)+val(a.Duration), 0.120)
+				t.Logf("%s frames=%d video=%.6f audio=%.6f drift_ms=%.3f", proto, count, video, audio, (audio-video)*1000)
+				return os.Remove(path)
+			}
+			err = consumeInput(ctx, proto, url, func(m base.RtmpMsg) error {
+				prev := s.finalPath
+				if err := g.accept(m); err != nil {
+					return err
+				}
+				if prev != "" && prev != s.finalPath {
+					if err := verify(prev); err != nil {
+						return err
+					}
+				}
+				if s.frames > 0 && !g.wrote {
+					g.wrote = true
+					started = time.Now()
+				}
+				if (g.wrote || len(g.pending) > 0) && m.Header.MsgTypeId == 9 {
+					if _, ok := decodeUnit(s.codec, m); ok {
+						if frames > 0 && m.Dts()-previous != 40 {
+							return fmt.Errorf("video gap %d -> %d", previous, m.Dts())
+						}
+						previous = m.Dts()
+						frames++
+					}
+				}
+				if g.wrote && time.Since(started) >= time.Duration(seconds)*time.Second && s.frames >= 15 {
+					return soakComplete
+				}
+				return nil
+			})
+			require.ErrorIs(t, err, soakComplete)
+			path := s.finalPath
+			s.closeSegment()
+			require.NoError(t, s.writeErr)
+			require.NoError(t, verify(path))
+			require.Equal(t, frames, count)
+			require.InDelta(t, video, audio, 0.080)
+		})
+	}
+}

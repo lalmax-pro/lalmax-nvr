@@ -103,3 +103,27 @@ func TestPsVideoExplicitMapSwitchDropsOnlyOldCodecBuffer(t *testing.T) {
 		t.Fatal("PSM codec change left old data buffered")
 	}
 }
+
+func TestPSGapDiscardsPartialIDR(t *testing.T) {
+	d := NewPsDemuxer()
+	s := newPsStream(0xe0, PsStreamH264)
+	d.streamMap[s.sid] = s
+	s.streamBuf = avcSwitchAU[:10]
+	d.cache = []byte{1, 2}
+	d.Discontinuity()
+	if len(s.streamBuf) != 0 || len(d.cache) != 0 {
+		t.Fatal("partial data survived")
+	}
+	var received []byte
+	d.OnFrame = func(b []byte, _ PsStreamType, _, _ uint64) { received = append(received, b...) }
+	s.streamBuf = []byte{0, 0, 1, 0x41, 0x80}
+	d.emitVideoNALs(s)
+	if len(received) > 0 {
+		t.Fatal("dependent frame leaked")
+	}
+	s.streamBuf = avcSwitchAU
+	d.emitVideoNALs(s)
+	if !bytes.Equal(received, avcSwitchAU) {
+		t.Fatal(received)
+	}
+}

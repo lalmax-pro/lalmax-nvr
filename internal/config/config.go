@@ -11,12 +11,12 @@ import (
 	"strings"
 	"time"
 
-	"github.com/pion/stun/v4"
-	"gopkg.in/yaml.v3"
-
 	"github.com/lalmax-pro/lalmax-nvr/internal/model"
 	"github.com/lalmax-pro/lalmax-nvr/internal/transcode"
 	"github.com/lalmax-pro/lalmax-nvr/internal/voip"
+	"github.com/pion/stun/v4"
+	"github.com/q191201771/lalmax/recordaudio"
+	"gopkg.in/yaml.v3"
 )
 
 const (
@@ -153,9 +153,10 @@ type DatabaseTargetConfig struct {
 }
 
 type MediaConfig struct {
-	RecordingAudio string `yaml:"recording_audio,omitempty"`
-	RecordingRoute string `yaml:"recording_route,omitempty"`
-	Mode           string `yaml:"mode"`
+	G726Sources    map[string]string `yaml:"g726_sources,omitempty"`
+	RecordingAudio string            `yaml:"recording_audio,omitempty"`
+	RecordingRoute string            `yaml:"recording_route,omitempty"`
+	Mode           string            `yaml:"mode"`
 	// HTTPPlayAuthEnabled controls NVR account authentication for direct embedded
 	// lalmax HTTP playback routes (WHEP/HLS/fMP4). Default true.
 	// Publishing and control APIs use separate authentication policies.
@@ -961,6 +962,11 @@ func Validate(cfg *Config) error {
 		return fmt.Errorf("storage.segment_duration invalid: %w", err)
 	} else if dur < time.Second || dur > 30*time.Minute {
 		return fmt.Errorf("storage.segment_duration must be between 1s and 30m, got %s", cfg.Storage.SegmentDuration)
+	}
+	for stream, profile := range cfg.Media.G726Sources {
+		if _, ok := recordaudio.Parse(profile); !ok || strings.TrimSpace(stream) == "" || cfg.Media.Mode == "http" {
+			return fmt.Errorf("invalid embedded G.726 source %q", stream)
+		}
 	}
 	switch cfg.Media.RecordingAudio {
 	case "", "required", "allow_video_only":

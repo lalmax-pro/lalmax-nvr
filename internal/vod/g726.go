@@ -28,6 +28,9 @@ func G726HistoryLength(path string) (int, error) {
 	if err != nil {
 		return 0, err
 	}
+	if h.Version == 2 && h.Gaps == 0 {
+		return 1, nil
+	}
 	if h.Segment >= maxHistorySegments || h.Gaps != 0 {
 		return 0, ErrUnsupportedAudio
 	}
@@ -51,8 +54,7 @@ func (w *boundedHistory) Write(b []byte) (int, error) {
 	return w.f.Write(b)
 }
 
-// Decode from generation start and trim only after decoding. Do not treat
-// a standalone continuation of an ADPCM stream as an independent audio file.
+// Restore a verified checkpoint or decode v1 from generation start. Trim only after decoding.
 func DeriveG726Audio(ctx context.Context, ffmpeg string, paths []string, info *merge.SegmentInfo) error {
 	if !info.G726 || !info.UnsupportedAudio || len(paths) == 0 || len(paths) > maxHistorySegments || info.TotalDuration <= 0 {
 		return ErrUnsupportedAudio
@@ -71,7 +73,20 @@ func DeriveG726Audio(ctx context.Context, ffmpeg string, paths []string, info *m
 	}
 	defer os.Remove(f.Name())
 	defer f.Close()
-	h, err := g726.Export(paths, &boundedHistory{ctx, 32 << 20, f})
+	var h g726.Timeline
+	var input []string
+	if len(paths) == 1 {
+		h, err = g726.DecodeSegment(paths[0], &boundedHistory{ctx, 32 << 20, f})
+		if err == nil {
+			input = []string{"-f", "s16le", "-ar", "8000", "-ac", "1"}
+		} else if err != g726.ErrLegacy {
+			return err
+		}
+	}
+	if input == nil {
+		h, err = g726.Export(paths, &boundedHistory{ctx, 32 << 20, f})
+		input = []string{"-f", h.Format(), "-code_size", strconv.Itoa(int(h.Bits))}
+	}
 	if err != nil {
 		return err
 	}
@@ -86,7 +101,8 @@ func DeriveG726Audio(ctx context.Context, ffmpeg string, paths []string, info *m
 	if start < 0 {
 		filter += fmt.Sprintf(",adelay=%dS:all=1", -start)
 	}
-	cmd := exec.CommandContext(ctx, ffmpeg, "-nostdin", "-loglevel", "error", "-protocol_whitelist", "pipe", "-f", h.Format(), "-code_size", strconv.Itoa(int(h.Bits)), "-i", "pipe:0", "-af", filter, "-t", fmt.Sprintf("%.6f", info.TotalDuration.Seconds()), "-c:a", "aac", "-profile:a", "aac_low", "-ac", "1", "-ar", "48000", "-b:a", "48k", "-f", "adts", "pipe:1")
+	args := append([]string{"-nostdin", "-loglevel", "error", "-protocol_whitelist", "pipe"}, input...)
+	cmd := exec.CommandContext(ctx, ffmpeg, append(args, "-i", "pipe:0", "-af", filter, "-t", fmt.Sprintf("%.6f", info.TotalDuration.Seconds()), "-c:a", "aac", "-profile:a", "aac_low", "-ac", "1", "-ar", "48000", "-b:a", "48k", "-f", "adts", "pipe:1")...)
 	cmd.Stdin = f
 	return attachAAC(cmd, info)
 }

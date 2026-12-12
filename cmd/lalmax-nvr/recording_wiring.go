@@ -60,6 +60,7 @@ func (a *App) wireRecordTasks() {
 	}
 	if _, ok := a.mediaEngine.(*media.EmbeddedLalmax); ok {
 		a.groupWriter = recorder.NewGroupWriter(a.store, a.db, a.eventBus, a.mediaEngine, segDur, a.metrics)
+		a.groupWriter.SetG726Sources(a.cfg.Media.G726Sources)
 		a.groupWriter.RequireAudio(a.cfg.Media.RecordingAudio == "required")
 		a.camMgr.SetGroupWriter(a.groupWriter)
 	}

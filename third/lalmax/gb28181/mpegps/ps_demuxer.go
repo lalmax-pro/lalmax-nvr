@@ -3,6 +3,7 @@ package mpegps
 //单元来源于https://github.com/yapingcat/gomedia
 import (
 	"errors"
+
 	"github.com/q191201771/lal/pkg/avc"
 	"github.com/q191201771/lal/pkg/hevc"
 	"github.com/q191201771/naza/pkg/nazalog"
@@ -39,11 +40,13 @@ func (p *psStream) clearBuf() {
 }
 
 type PsDemuxer struct {
-	streamMap map[uint8]*psStream
-	pkg       *PsPacket
-	mpeg1     bool
-	cache     []byte
-	OnFrame   func(frame []byte, cid PsStreamType, pts uint64, dts uint64)
+	needRandomAccess bool
+	streamMap        map[uint8]*psStream
+	pkg              *PsPacket
+	mpeg1            bool
+	cache            []byte
+	OnPrivate96      func([]byte, uint64)
+	OnFrame          func(frame []byte, cid PsStreamType, pts uint64, dts uint64)
 	// OnVideoNalu receives the existing per-NAL output instead of OnFrame
 	// when installed, with a hint for the WebRTC RTP marker.
 	OnVideoNalu func(nal []byte, cid PsStreamType, pts, dts uint64, continues bool)
@@ -247,6 +250,10 @@ func (psDemuxer *PsDemuxer) guessCodecid(stream *psStream) {
 
 func (psDemuxer *PsDemuxer) demuxPespacket(stream *psStream, pes *PesPacket) error {
 	switch stream.cid {
+	case 0x96:
+		if stream.sid >= 0xc0 && stream.sid <= 0xdf && psDemuxer.OnPrivate96 != nil {
+			psDemuxer.OnPrivate96(pes.PesPayload, pes.Pts/90)
+		}
 	case PsStreamAac, PsStreamG711A, PsStreamG711U:
 		return psDemuxer.demuxAudio(stream, pes)
 	case PsStreamH264, PsStreamH265:
@@ -294,7 +301,16 @@ func (psDemuxer *PsDemuxer) emitVideoNALs(stream *psStream) {
 	// Decide on the assembled PTS group before parsing any NAL with the old
 	// codec. A complete parameter-set + random-access group is required;
 	// slices, AUD, or a single apparent parameter set are not enough.
-	if codec, first := videoRandomAccessCodec(stream.streamBuf); codec != PsStreamUnknow && codec != stream.cid {
+	codec, first := videoRandomAccessCodec(stream.streamBuf)
+	if psDemuxer.needRandomAccess {
+		if codec == PsStreamUnknow {
+			return
+		}
+		stream.streamBuf = stream.streamBuf[first:]
+		first = 0
+		psDemuxer.needRandomAccess = false
+	}
+	if codec != PsStreamUnknow && codec != stream.cid {
 		nazalog.Infof("GB28181 PS video codec changed in-band: stream_id=%#x from=%#x to=%#x", stream.sid, stream.cid, codec)
 		stream.cid = codec
 		// If the source reused the previous PTS, don't relabel any old
@@ -420,4 +436,18 @@ func lastVideoRTPNalu(buf []byte, cid PsStreamType) int {
 		last = start
 	}
 	return last
+}
+
+// Discontinuity discards partial PES and access units, retaining only the map.
+// Never join the tail of a lost IDR to a later packet.
+func (d *PsDemuxer) Discontinuity() {
+	d.pkg = new(PsPacket)
+	d.cache = nil
+	d.verifyBuf = nil
+	d.needRandomAccess = true
+	for _, s := range d.streamMap {
+		s.streamBuf = nil
+		s.pts = 0
+		s.dts = 0
+	}
 }

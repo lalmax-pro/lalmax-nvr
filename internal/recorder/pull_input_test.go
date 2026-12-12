@@ -305,3 +305,59 @@ func TestRecordingClockLongRun(t *testing.T) {
 	}
 	require.Equal(t, 10*time.Millisecond, audioDuration(audioFrame{codec: "g711", config: []byte{0, 0, 0, 0x3e, 0x80}, frame: make([]byte, 160)}))
 }
+
+// Force a cut inside an FLV tag, then serve a fresh independent GOP.
+// The recovery budget starts at source availability, not during backoff.
+func TestPullReconnectAfterTruncation(t *testing.T) {
+	ff, err := exec.LookPath("ffmpeg")
+	if err != nil {
+		t.Skip("requires ffmpeg")
+	}
+	data, err := exec.Command(ff, "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=192x128:rate=25", "-f", "lavfi", "-i", "sine=sample_rate=48000", "-t", "2", "-c:v", "libx264", "-g", "25", "-threads", "1", "-bf", "2", "-c:a", "aac", "-f", "flv", "-").Output()
+	require.NoError(t, err)
+	ready := make(chan time.Time, 1)
+	first := make(chan struct{}, 1)
+	first <- struct{}{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-first:
+			_, _ = w.Write(data[:len(data)*3/4])
+			return
+		default:
+		}
+		select {
+		case ready <- time.Now():
+		case <-r.Context().Done():
+			return
+		}
+		_, _ = w.Write(data)
+		w.(http.Flusher).Flush()
+		<-r.Context().Done()
+	}))
+	defer srv.Close()
+	st := newHXStore(t)
+	m := NewTaskManager(&routeEngine{server: srv.URL}, st, nil, nil, nil, time.Hour)
+	rec := &pullRecorder{manager: m, owner: StreamOwner{CameraID: "recovery", AudioEnabled: true}, stream: "cam", codec: "h264", routes: []string{"flv"}}
+	require.NoError(t, rec.Start(context.Background()))
+	defer rec.Stop()
+	select {
+	case start := <-ready:
+		require.Eventually(t, func() bool {
+			n, closed := st.stats()
+			return n == 2 && closed == 1 && rec.Status() == model.StatusRecording
+		}, 2*time.Second, time.Millisecond*5)
+		elapsed := time.Since(start)
+		require.LessOrEqual(t, elapsed, 2*time.Second)
+		t.Log("recovery", elapsed)
+	case <-time.After(6 * time.Second):
+		t.Fatal("no reconnect")
+	}
+	require.NoError(t, rec.Stop())
+	files, err := filepath.Glob(filepath.Join(st.dir, "*.mp4"))
+	require.NoError(t, err)
+	require.Len(t, files, 2)
+	for _, path := range files {
+		out, err := exec.Command(ff, "-v", "error", "-xerror", "-i", path, "-map", "0:v", "-map", "0:a", "-f", "null", "-").CombinedOutput()
+		require.NoError(t, err, string(out))
+	}
+}

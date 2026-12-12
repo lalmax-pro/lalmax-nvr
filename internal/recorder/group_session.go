@@ -31,6 +31,9 @@ type recSession struct {
 	audio        bool
 	audioOnly    bool
 	requireAudio bool
+	raw          *g726Source
+	unsubscribe  func()
+	rawStart     time.Duration
 	audioSamples int
 	routeLog     *slog.Logger
 	writeErr     error
@@ -102,6 +105,9 @@ func (s *recSession) stopped() bool {
 
 func (s *recSession) loop() {
 	defer close(s.done)
+	if s.unsubscribe != nil {
+		defer s.unsubscribe()
+	}
 	for {
 		select {
 		case <-s.stop:
@@ -254,7 +260,7 @@ func (s *recSession) apply(msg base.RtmpMsg) {
 		s.codec, s.sps, s.pps, s.vps = codec, sps, pps, vps
 		return
 	}
-	if s.audio {
+	if s.audio && s.raw == nil {
 		if af, ok := parseAudio(msg); ok {
 			if af.isConfig {
 				if s.audioTrack != 0 && (s.audioTrackCodec != af.codec || !bytesEqual(s.audioTrackConfig, af.config)) {
@@ -305,6 +311,7 @@ func (s *recSession) apply(msg base.RtmpMsg) {
 		if !key {
 			return
 		}
+		s.rawStart = dts
 		if err := s.openSegment(); err != nil {
 			s.writeErr = err
 			slog.Error("group recorder failed to open segment", "camera_id", s.cameraID, "error", err)
@@ -362,7 +369,11 @@ func (s *recSession) writeAudio(msg base.RtmpMsg, af audioFrame) {
 		s.audioTrackCodec = af.codec
 		s.audioTrackConfig = cfg
 		if af.codec == "aac" {
-			s.aacClock = newAACSampleClock(cfg)
+			// Keep fractional milliseconds across rotations of the same clock.
+			next := newAACSampleClock(cfg)
+			if next.rate != s.aacClock.rate || next.samples != s.aacClock.samples {
+				s.aacClock = next
+			}
 			if s.aacClock.rate == 0 {
 				slog.Warn("group recorder using legacy timing for unverified AAC configuration", "camera_id", s.cameraID)
 			}
@@ -441,6 +452,10 @@ func (s *recSession) closeSegment() {
 	var finalizeErr error
 	defer func() { observability.EndBusinessSpan(span, finalizeErr) }()
 	frames := s.frames
+	rawPending := s.raw != nil && s.raw.hasData()
+	if rawPending {
+		s.audioSamples++
+	}
 	missingAudio := s.requireAudio && s.audioSamples == 0
 	if s.audio && s.audioSamples == 0 && s.routeLog != nil {
 		s.routeLog.Warn("no audio samples in segment", "audio", "unknown", "required", s.requireAudio)
@@ -457,6 +472,16 @@ func (s *recSession) closeSegment() {
 		os.Remove(tempPath)
 		s.resetSegment()
 		return
+	}
+	if rawPending {
+		if err := s.raw.commit(tempPath, s.rawStart, true); err != nil {
+			finalizeErr = err
+			s.writeErr = err
+			slog.Error("private audio archive failed", "error", err)
+			os.Remove(tempPath)
+			s.resetSegment()
+			return
+		}
 	}
 	s.resetSegment()
 	if missingAudio {
@@ -484,7 +509,6 @@ func (s *recSession) resetSegment() {
 	s.mux = nil
 	s.videoTrack = 0
 	s.audioTrack = 0
-	s.aacClock = aacSampleClock{}
 	s.audioTrackCodec = ""
 	s.audioTrackConfig = nil
 	s.tempPath = ""

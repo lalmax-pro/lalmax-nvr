@@ -10,6 +10,8 @@ import (
 	"errors"
 	"io"
 	"os"
+
+	"github.com/lalmax-pro/lalmax-nvr/internal/g726/predictor"
 )
 
 const limit = 32 << 20
@@ -39,6 +41,7 @@ type Packet struct {
 }
 type Archive struct {
 	Header  Header
+	State   predictor.State
 	payload bytes.Buffer
 }
 
@@ -54,7 +57,7 @@ func (a *Archive) Add(p Packet, data []byte) error {
 	return err
 }
 func (h Header) valid() bool {
-	return h.Version == 1 && h.Bits >= 2 && h.Bits <= 5 && h.HighFirst <= 1 && h.SampleRate == 8000 && h.Channels == 1
+	return (h.Version == 1 || h.Version == 2) && h.Bits >= 2 && h.Bits <= 5 && h.HighFirst <= 1 && h.SampleRate == 8000 && h.Channels == 1
 }
 func (a *Archive) Append(path string) error {
 	if a.payload.Len() == 0 || !a.Header.valid() {
@@ -66,6 +69,9 @@ func (a *Archive) Append(path string) error {
 	}
 	defer f.Close()
 	size := uint32(24 + binary.Size(a.Header) + a.payload.Len() + sha256.Size + 8)
+	if a.Header.Version == 2 {
+		size += uint32(binary.Size(a.State))
+	}
 	if err = binary.Write(f, order, size); err != nil {
 		return err
 	}
@@ -79,6 +85,11 @@ func (a *Archive) Append(path string) error {
 	w := io.MultiWriter(f, sum)
 	if err = binary.Write(w, order, a.Header); err != nil {
 		return err
+	}
+	if a.Header.Version == 2 {
+		if err = binary.Write(w, order, a.State); err != nil {
+			return err
+		}
 	}
 	if _, err = w.Write(a.payload.Bytes()); err != nil {
 		return err
@@ -129,6 +140,9 @@ func Read(r io.ReaderAt, size int64) (*Archive, error) {
 	if binary.Read(&a.payload, order, &a.Header) != nil || !a.Header.valid() {
 		return nil, ErrInvalid
 	}
+	if a.Header.Version == 2 && (binary.Read(&a.payload, order, &a.State) != nil || a.payload.Len() == 0 || !a.State.Valid()) {
+		return nil, ErrInvalid
+	}
 	return a, nil
 }
 func (a *Archive) Walk(fn func(Packet, []byte) error) error {
@@ -169,3 +183,4 @@ func Peek(r io.ReaderAt, size int64) (Header, error) {
 	}
 	return h, nil
 }
+func (a *Archive) HasPackets() bool { return a.payload.Len() > 0 }

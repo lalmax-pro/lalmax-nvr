@@ -11,12 +11,14 @@ import (
 	"github.com/bluenviron/gortsplib/v5/pkg/format"
 	"github.com/lalmax-pro/lalmax-nvr/internal/g726"
 	"github.com/pion/rtp"
+	"github.com/q191201771/lalmax/recordaudio"
 )
 
 // The same RTSP session supplies audio PTS and video DTS. Preserve packets
 // before the first IDR too: ADPCM requires history across segment boundaries.
 type g726Source struct {
 	mu      sync.Mutex
+	cursor  g726.Cursor
 	segment g726.Archive
 	last    g726.Packet
 	seen    bool
@@ -91,6 +93,9 @@ func (s *g726Source) commit(path string, start time.Duration, timed bool) error 
 		return err
 	}
 	a.Header.VideoDTSNS = int64(start)
+	if err := s.cursor.Checkpoint(&a); err != nil {
+		return err
+	}
 	return a.Append(path)
 }
 
@@ -103,4 +108,46 @@ func (s *g726Source) pause() {
 	h.Gaps++
 	s.segment = g726.Archive{Header: h}
 	s.err = nil
+}
+
+func (s *recSession) attachRaw(p recordaudio.Profile) {
+	src := &g726Source{}
+	h := &src.segment.Header
+	*h = g726.Header{Version: 1, Bits: p.Bits, HighFirst: p.HighFirst, Channels: 1, SampleRate: 8000}
+	rand.Read(h.Generation[:])
+	s.raw = src
+	s.unsubscribe = recordaudio.Subscribe(s.streamID, p, func(source uint32, ms int64, data []byte) {
+		src.mu.Lock()
+		defer src.mu.Unlock()
+		if !s.writing.Load() || s.stopped() || src.err != nil {
+			return
+		}
+		if src.seen && int32(source-src.last.SSRC) < 0 {
+			return
+		}
+		if src.seen && source != src.last.SSRC {
+			// Never interleave two source sessions. Retire the ambiguous segment,
+			// and allow the next one to retain raw packets with a visible gap.
+			src.last.SSRC = source
+			src.last.PTS = ms * 8
+			src.last.Length = 0
+			src.err = errors.New("G.726 publisher changed")
+			return
+		}
+		packet := g726.Packet{SSRC: source, Timestamp: uint32(ms * 8), PTS: ms * 8, Length: uint16(len(data))}
+		if src.seen {
+			packet.Sequence = src.last.Sequence + 1
+			if packet.PTS != src.last.PTS+int64(src.last.Length)*8/int64(p.Bits) {
+				src.segment.Header.Gaps++
+			}
+		}
+		src.err = src.segment.Add(packet, data)
+		src.seen = true
+		src.last = packet
+	})
+}
+func (s *g726Source) hasData() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.err != nil || s.segment.HasPackets()
 }

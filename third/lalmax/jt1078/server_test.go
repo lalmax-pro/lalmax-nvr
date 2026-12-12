@@ -783,7 +783,7 @@ func TestPublishBareNALGetsStartCode(t *testing.T) {
 	}
 	got := session.(*fakePub).snapshot()
 	if len(got) != 1 || !bytes.Equal(got[0].Payload, []byte{0x00, 0x00, 0x00, 0x01, 0x67, 0x42}) {
-		t.Fatalf("payload=%x", got)
+		t.Fatalf("payload=%v", got)
 	}
 }
 
