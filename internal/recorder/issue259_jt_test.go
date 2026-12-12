@@ -25,9 +25,12 @@ type jtFixture struct {
 
 func (f jtFixture) DelCustomizePubSession(logic.ICustomizePubSessionContext) { close(f.drained) }
 
-// Real TCP, JT parser, lal remux, media group, GroupWriter and SQLite.
-// The device and the customization host are fixtures, not a terminal or scheduler.
-func TestIssue259JTBurst(t *testing.T) {
+func TestIssue259JTBurst(t *testing.T)      { testJTBurst(t, "tcp") }
+func TestIssue259UDPRecording(t *testing.T) { testJTBurst(t, "udp") }
+
+// Loopback JT ingest through remux, group, scheduler, GroupWriter and SQLite.
+func testJTBurst(t *testing.T, network string) {
+	t.Helper()
 	ff, e := exec.LookPath("ffmpeg")
 	if e != nil {
 		t.Skip("requires ffmpeg")
@@ -93,12 +96,23 @@ func TestIssue259JTBurst(t *testing.T) {
 	check(true)
 	require.Same(t, generation, w.sessions["C"])
 	host := jtFixture{&bridgeRecordingPublisher{group: group, ready: make(chan struct{})}, make(chan struct{})}
-	server := jt.NewServer("127.0.0.1:0", host)
+	var opts []jt.ServerOption
+	if network == "udp" {
+		opts = append(opts, jt.WithUDP("127.0.0.1:0", time.Second))
+	}
+	server := jt.NewServer("127.0.0.1:0", host, opts...)
 	go server.Run(ctx)
 	defer server.Shutdown()
 	var addr net.Addr
-	require.Eventually(t, func() bool { addr, _ = server.Addrs(); return addr != nil }, time.Second, time.Millisecond)
-	conn, e := net.DialTimeout("tcp", addr.String(), time.Second)
+	require.Eventually(t, func() bool {
+		tcp, udp := server.Addrs()
+		addr = tcp
+		if network == "udp" {
+			addr = udp
+		}
+		return addr != nil
+	}, time.Second, time.Millisecond)
+	conn, e := net.DialTimeout(network, addr.String(), time.Second)
 	require.NoError(t, e)
 	defer conn.Close()
 	require.NoError(t, conn.SetDeadline(time.Now().Add(5*time.Second)))
@@ -113,6 +127,9 @@ func TestIssue259JTBurst(t *testing.T) {
 	}
 	var want []byte
 	for i := 0; i < 100; i++ {
+		if network == "udp" {
+			time.Sleep(time.Millisecond)
+		} // Avoid overflowing the local socket buffer.
 		if i%2 == 0 {
 			kind := jt.DataTypeP
 			if i%50 == 0 {
