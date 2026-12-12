@@ -808,3 +808,19 @@ func TestRawG711HiSiliconEnvelope(t *testing.T) {
 		})
 	}
 }
+
+type playbackGrant struct{}
+
+func (playbackGrant) AllowStream(string) bool        { return true }
+func (playbackGrant) Publication(name string) string { return "jt-playback-" + name }
+
+func TestIssue259PlaybackPublication(t *testing.T) {
+	host := newFakeHost()
+	s := NewServer(":0", host)
+	defer s.Shutdown()
+	s.SetAuthorizer(AnyAuthorizer(NewAllowlistAuthorizer([]string{"1003_1"}), playbackGrant{}))
+	s.handleDatagram(encodePacket(t, Packet{Flag: Flag{V: 2, CC: 1, M: 1, PT: PTH264}, Sim: "1003", LogicChannel: 1, DataType: DataTypeI, SubcontractType: SubcontractTypeAtomic, Timestamp: 50, Body: []byte{0, 0, 0, 1, 0x65}}))
+	if host.pub("1003_1") != nil || host.pub("jt-playback-1003_1") == nil {
+		t.Fatal("terminal playback entered live group")
+	}
+}

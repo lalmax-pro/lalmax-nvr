@@ -1,6 +1,7 @@
 package muxer
 
 import (
+	"crypto/sha256"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -457,6 +458,25 @@ func (m *MP4Muxer) Duration() time.Duration {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.totalDuration
+}
+
+// IndexDuration follows the primary track's finalized sample table. Parallel
+// audio must not be added to video; audio-only streams use their edit duration.
+func (m *MP4Muxer) IndexDuration() time.Duration {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var audio time.Duration
+	for _, tr := range m.tracks {
+		if len(tr.samples) == 0 {
+			continue
+		}
+		d := time.Duration(movieTrackDurationMs(tr, 0)) * time.Millisecond
+		if !tr.isAudio {
+			return d
+		}
+		audio = max(audio, d)
+	}
+	return audio
 }
 
 // HasAudioSamples checks actual samples, not just an SDP or empty track.
@@ -1818,4 +1838,15 @@ func writeTrackEdit(w *mp4.Writer, tr *track, offset uint32) error {
 	}
 	_, err := w.EndBox()
 	return err
+}
+
+// TrackHash fingerprints codec initialization, not packet data or segment length.
+func (m *MP4Muxer) TrackHash() string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	h := sha256.New()
+	for _, t := range m.tracks {
+		fmt.Fprintf(h, "%t:%x:%x:%x:%t:%s:%x:%t:%d:%d;", t.isH265, t.vps, t.sps, t.pps, t.isAudio, t.audioCodec, t.audioConfig, t.g711MULaw, t.g711Rate, trackTimescale(t))
+	}
+	return fmt.Sprintf("%x", h.Sum(nil))
 }

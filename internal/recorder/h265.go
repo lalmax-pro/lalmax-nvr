@@ -63,12 +63,14 @@ type H265Config struct {
 
 // H265Recorder records H.265/HEVC video from an RTSP source.
 type H265Recorder struct {
-	obs       *storage.WriterObservation
-	lostVideo bool // owned by the single frame producer
-	rawAudio  *g726Source
-	cfg       H265Config
-	store     SegmentStore
-	metrics   *metrics.Metrics
+	source       *model.RecordingSource
+	captureStart time.Time
+	obs          *storage.WriterObservation
+	lostVideo    bool // owned by the single frame producer
+	rawAudio     *g726Source
+	cfg          H265Config
+	store        SegmentStore
+	metrics      *metrics.Metrics
 
 	mu      sync.Mutex
 	status  model.RecorderStatus
@@ -361,6 +363,7 @@ func (r *H265Recorder) connectAndRecord(ctx context.Context) (error, bool) {
 
 func (r *H265Recorder) connectAndRecordFrames(ctx context.Context) (error, bool) {
 	r.obs = beginWriter(r.store, r.cfg.CameraID, r.cfg.StreamID, "frames")
+	defer r.obs.Release()
 	defer func() {
 		if ctx.Err() != nil {
 			r.obs.Mark("stopped", "")
@@ -534,7 +537,7 @@ func (r *H265Recorder) writeAudioSample(data []byte, dur, sourcePTS time.Duratio
 	start := r.segStart
 	base, sourceTime := r.segmentSourceStart, r.segmentUsesSourceTime
 	r.mu.Unlock()
-	if m == nil || aid <= 0 {
+	if m == nil || aid <= 0 || !r.obs.Owns() {
 		return
 	}
 	pts := time.Since(start)
@@ -551,6 +554,7 @@ func (r *H265Recorder) writeAudioSample(data []byte, dur, sourcePTS time.Duratio
 
 func (r *H265Recorder) connectAndRecordRTSP(ctx context.Context) (error, bool) {
 	r.obs = beginWriter(r.store, r.cfg.CameraID, r.cfg.StreamID, "rtsp")
+	defer r.obs.Release()
 	defer func() {
 		if ctx.Err() != nil {
 			r.obs.Mark("stopped", "")
@@ -810,7 +814,7 @@ func (r *H265Recorder) connectAndRecordRTSP(ctx context.Context) (error, bool) {
 				aid := r.audioTrackID
 				start := r.segStart
 				r.mu.Unlock()
-				if m != nil && aid > 0 {
+				if m != nil && aid > 0 && r.obs.Owns() {
 					pts := time.Since(start)
 					dur := 1024 * time.Second / time.Duration(audioForma.ClockRate())
 					if err := m.WriteAudioSample(aid, aacData, pts, dur); err != nil {
@@ -846,7 +850,7 @@ func (r *H265Recorder) connectAndRecordRTSP(ctx context.Context) (error, bool) {
 			aid := r.audioTrackID
 			start := r.segStart
 			r.mu.Unlock()
-			if m != nil && aid > 0 {
+			if m != nil && aid > 0 && r.obs.Owns() {
 				pts := time.Since(start)
 				// G.711: 8kHz, 8-bit, mono. Duration = len(data) / 8000 seconds.
 				dur := time.Duration(len(data)) * time.Second / time.Duration(r.g711SampleRate)
@@ -927,10 +931,17 @@ func (r *H265Recorder) writeFrames(done chan struct{}) {
 	}()
 
 	defer close(done)
+	var anchor time.Time
+	var anchorDTS time.Duration
 	fullGOP := false
 	dropLeadingRASL := false
 	for queued := range r.frameCh {
+
+		if r.muxer != nil && !r.obs.Owns() {
+			r.closeCurrentSegment()
+		}
 		if queued.discontinuity {
+			anchor = time.Time{}
 			r.closeCurrentSegment()
 			r.obs.Mark("gap", "video_discontinuity")
 			r.sourceFrameStep = 0
@@ -1023,6 +1034,7 @@ func (r *H265Recorder) writeFrames(done chan struct{}) {
 		if queued.sourceTime && r.muxer != nil && r.segmentUsesSourceTime {
 			delta := queued.dts - r.lastSourceDTS
 			if delta < 0 {
+				anchor = time.Time{}
 				r.closeCurrentSegment()
 				r.sourceFrameStep = 0
 			} else if delta > 0 {
@@ -1034,7 +1046,7 @@ func (r *H265Recorder) writeFrames(done chan struct{}) {
 			}
 		}
 		// Rotate at a random access boundary once segment duration is reached.
-		if r.muxer != nil && randomAccess && (r.pendingRotate || rotateMode ||
+		if r.muxer != nil && randomAccess && (r.pendingRotate || rotateMode || (queued.sourceTime && r.cfg.SegmentDur > 0 && queued.dts-r.segmentSourceStart >= r.cfg.SegmentDur) ||
 			(adaptiveRTSP && time.Since(r.segStart) >= r.cfg.SegmentDur)) {
 			r.closeCurrentSegment()
 		}
@@ -1051,6 +1063,14 @@ func (r *H265Recorder) writeFrames(done chan struct{}) {
 		}
 		if r.muxer == nil {
 			dropLeadingRASL = true
+			source, e := sourceAtOpen(r.obs, r.cfg.DB, r.cfg.CameraID, r.cfg.StreamID)
+			if e != nil {
+				r.obs.Mark("gap", "binding_unconfirmed")
+				continue
+			}
+			if !r.obs.Admit() {
+				continue
+			}
 			tempPath, finalPath, err := r.store.CreateSegment(r.cfg.CameraID, string(model.FormatH265))
 			if err != nil {
 				h265Logger.Error("failed to create segment", "camera_id", r.cfg.CameraID, "error", err)
@@ -1078,7 +1098,20 @@ func (r *H265Recorder) writeFrames(done chan struct{}) {
 			r.mu.Lock()
 			r.audioTrackID = audioTrackID
 			r.muxer = m
+			r.source = source
 			r.segStart = time.Now()
+			r.captureStart = r.segStart
+			if queued.sourceTime {
+				if anchor.IsZero() || queued.dts < anchorDTS {
+					anchor = r.segStart
+					anchorDTS = queued.dts
+				}
+				r.captureStart = anchor.Add(queued.dts - anchorDTS)
+				if r.source != nil {
+					r.source.Clock = "mapped_dts"
+				}
+			}
+
 			r.segmentSourceStart = queued.dts
 			r.lastSourceDTS = queued.dts
 			r.segmentUsesSourceTime = queued.sourceTime
@@ -1107,6 +1140,7 @@ func (r *H265Recorder) writeFrames(done chan struct{}) {
 			continue
 		}
 		if r.frameCount == 0 {
+			r.obs.Mark("media_ready", "")
 			r.obs.Mark("writing", "")
 		}
 		r.frameCount++
@@ -1169,6 +1203,16 @@ func (r *H265Recorder) closeCurrentSegmentLocked() {
 		return
 	}
 	rec := segmentMetadata(r.cfg.CameraID, streamIDOrCameraID(r.cfg.StreamID, r.cfg.CameraID), r.curFinalPath, model.FormatH265, r.segStart, r.frameCount)
+	if !r.captureStart.IsZero() {
+		rec.StartedAt = r.captureStart
+	}
+	rec.Source = r.source
+	if rec.Source != nil {
+		rec.Source.TrackHash = r.muxer.TrackHash()
+	}
+	duration := r.muxer.IndexDuration()
+	rec.Duration = duration.Seconds()
+	rec.EndedAt = rec.StartedAt.Add(duration)
 	if r.hasPendingReconnect {
 		rec.ReconnectedAt = r.reconnectTime
 		rec.GapReason = r.gapReason

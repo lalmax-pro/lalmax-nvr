@@ -287,3 +287,127 @@ func TestGroupWriterAttachCannotUseAnUnpermittedIntent(t *testing.T) {
 	require.True(t, attached, "live subscription survives")
 	require.False(t, writing, "a cached plan intent cannot bypass pause or handoff")
 }
+
+func TestIssue259LiveWhileIndexBlocked(t *testing.T) {
+	store, e := storage.NewManager(t.TempDir())
+	require.NoError(t, e)
+	w := NewGroupWriter(store, nil, nil, nil, time.Hour)
+	g := &fakeGroup{}
+	w.groups = singleGroup{name: "cam", group: g}
+	sink := make(recordingSink)
+	w.db = sink
+	w.SetShouldWrite(func(string) bool { return true })
+	w.AttachCamera(config.CameraConfig{ID: "cam", Protocol: "rtsp", Encoding: "h264", Enabled: true})
+	// No receiver until after the next live frame: indexing cannot finish.
+	t.Cleanup(func() {
+		go func() {
+			for range sink {
+			}
+		}()
+		w.Close()
+		close(sink)
+	})
+	_, _, _, _, hub, _ := w.StreamInfo("cam")
+	require.NotNil(t, hub)
+	got := make(chan int64, 8)
+	require.NoError(t, hub.Subscribe("live", func(pts int64, _ [][]byte) { got <- pts }))
+	seq, e := avc.BuildSeqHeaderFromSpsPps(groupTestSPS, groupTestPPS)
+	require.NoError(t, e)
+	g.push(base.RtmpMsg{Header: base.RtmpHeader{MsgTypeId: base.RtmpTypeIdVideo}, Payload: seq})
+	send := func(ts uint32) {
+		g.push(rtmpVideo(ts, 0, base.RtmpAvcPacketTypeNalu, true, naluAVCC([]byte{0x65, 0x88, 0x80})))
+	}
+	send(0)
+	require.Eventually(t, func() bool { return store.RecordingProgress("cam", "cam").Phase == "writing" }, time.Second, time.Millisecond)
+	w.Rotate("cam")
+	send(40)
+	send(80)
+	for _, ts := range []int64{0, 40, 80} {
+		select {
+		case pts := <-got:
+			require.Equal(t, ts, pts)
+		case <-time.After(time.Second):
+			t.Fatal("live blocked by index")
+		}
+	}
+	select {
+	case rec := <-sink:
+		require.NotNil(t, rec.Source)
+	case <-time.After(time.Second):
+		t.Fatal("expected index attempt")
+	}
+}
+
+func TestIssue259BurstSnapshot(t *testing.T) {
+	ctx := context.Background()
+	db, e := storage.New(filepath.Join(t.TempDir(), "index.db"))
+	require.NoError(t, e)
+	defer db.Close()
+	require.NoError(t, db.Init(ctx))
+	require.NoError(t, db.UpsertCamera(ctx, "C", "C", "rtsp", "h264", "", "", "", true, "", "", ""))
+	require.NoError(t, db.SetCameraStream(ctx, "C", "A"))
+	b, e := db.GetStreamBinding(ctx, "A")
+	require.NoError(t, e)
+	store, e := storage.NewManager(t.TempDir())
+	require.NoError(t, e)
+	obs := store.BeginWriter("C", "A", "embedded")
+	defer obs.Release()
+	s := &recSession{obs: obs, cameraID: "C", streamID: "A", db: db, store: store, segDur: time.Second, codec: "h264", sps: groupTestSPS, pps: groupTestPPS}
+	send := func(i int) {
+		key := i%25 == 0
+		n := byte(0x41)
+		if key {
+			n = 0x65
+		}
+		s.apply(rtmpVideo(uint32(i*40), 0, base.RtmpAvcPacketTypeNalu, key, naluAVCC([]byte{n, 0x88, 0x80})))
+	}
+	for i := 0; i < 50; i++ {
+		send(i)
+	}
+	require.NoError(t, db.SetCameraStream(ctx, "C", "B"))
+	s.closeSegment()
+	require.NoError(t, s.writeErr)
+	rows, e := db.ListRecordings(ctx, model.RecordingFilter{CameraID: "C"})
+	require.NoError(t, e)
+	require.Len(t, rows, 2)
+	for _, r := range rows {
+		require.Equal(t, "A", r.StreamID)
+		require.Equal(t, 25, r.FrameCount)
+		require.Equal(t, 1.0, r.Duration)
+		require.NotNil(t, r.Source)
+		require.Equal(t, b.Revision, r.Source.BindingRevision)
+		require.NotEmpty(t, r.Source.TrackHash)
+		require.FileExists(t, r.FilePath)
+	}
+	require.Equal(t, time.Second, rows[0].StartedAt.Sub(rows[1].StartedAt).Abs())
+	send(50)
+	require.ErrorIs(t, s.writeErr, storage.ErrCameraStreamBindingChanged)
+}
+
+func TestIssue259PrerollAndWrap(t *testing.T) {
+	store, e := storage.NewManager(t.TempDir())
+	require.NoError(t, e)
+	sink := make(recordingSink, 3)
+	s := &recSession{cameraID: "A", store: store, db: sink, codec: "h264", sps: groupTestSPS, pps: groupTestPPS, segDur: 80 * time.Millisecond}
+	send := func(i int) {
+		key := i%2 == 0
+		n := byte(0x41)
+		if key {
+			n = 0x65
+		}
+		s.handle(rtmpVideo(uint32((1<<32)-40+i*40), 0, base.RtmpAvcPacketTypeNalu, key, naluAVCC([]byte{n, 0x88, 0x80})))
+	}
+	send(0)
+	held := s.heldAt
+	send(1)
+	s.writing.Store(true)
+	send(2)
+	send(3)
+	s.closeSegment()
+	require.Len(t, sink, 2)
+	a, b := <-sink, <-sink
+	require.Equal(t, held, a.StartedAt)
+	require.Equal(t, a.EndedAt, b.StartedAt)
+	require.Equal(t, .08, a.Duration)
+	require.Equal(t, .08, b.Duration)
+}

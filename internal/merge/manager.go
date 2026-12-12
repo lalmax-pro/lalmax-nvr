@@ -371,9 +371,50 @@ func mergeKey(rec *model.Recording, info *SegmentInfo) recordingMergeKey {
 	return recordingMergeKey{streamID: rec.StreamID, formatKey: mergeGroupKey(info)}
 }
 
+// Contiguous ranges may differ by one clock rounding tick, never by a
+// reconnect, a new source generation, or a change of binding or purpose.
+func adjacent(a, b *model.Recording) bool {
+	if a.CameraID != b.CameraID || a.StreamID != b.StreamID || a.Format != b.Format || a.Locked || b.Locked || a.Archived || b.Archived || b.GapReason != "" || !b.ReconnectedAt.IsZero() {
+		return false
+	}
+	if (a.Source == nil) != (b.Source == nil) {
+		return false
+	}
+	if a.Source != nil {
+		x, y := *a.Source, *b.Source
+		x.TailEstimated = false
+		y.TailEstimated = false
+		if x != y {
+			return false
+		}
+	}
+	return !a.EndedAt.IsZero() && b.StartedAt.Sub(a.EndedAt).Abs() <= time.Millisecond
+}
+func runs(rs []*model.Recording) [][]*model.Recording {
+	var out [][]*model.Recording
+	for len(rs) > 0 {
+		i := 1
+		for i < len(rs) && adjacent(rs[i-1], rs[i]) {
+			i++
+		}
+		out = append(out, rs[:i])
+		rs = rs[i:]
+	}
+	return out
+}
+
 // mergeFormatGroup parses segments, groups by compatibility, and merges eligible groups.
 // For MJPEG format, it skips ParseSegment and calls MergeMJPEGSegments directly.
 func (m *MergeManager) mergeFormatGroup(ctx context.Context, cameraID, format string, recs []*model.Recording, cfg config.MergeConfig, budget *diskBudget) (merged, segments int, freed int64) {
+	if groups := runs(recs); len(groups) > 1 {
+		for _, group := range groups {
+			a, b, c := m.mergeFormatGroup(ctx, cameraID, format, group, cfg, budget)
+			merged += a
+			segments += b
+			freed += c
+		}
+		return
+	}
 	// MJPEG segments are directories containing JPEG files — ParseSegment only handles MP4.
 	if format == string(model.FormatMJPEG) {
 		return m.mergeMJPEGGroup(ctx, cameraID, recs, cfg, budget)
@@ -451,7 +492,7 @@ func (m *MergeManager) mergeFormatGroup(ctx context.Context, cameraID, format st
 // writeMergedGroup remuxes recordings+infos into one file and replaces the DB rows.
 // Caller must hold the per-camera lock. recordings must be ordered by started_at.
 func (m *MergeManager) writeMergedGroup(ctx context.Context, cameraID, format string, recordings []*model.Recording, segmentInfos []*SegmentInfo, budget *diskBudget) (ok bool, freed int64) {
-	if len(recordings) == 0 || len(recordings) != len(segmentInfos) {
+	if len(runs(recordings)) != 1 || len(recordings) == 0 || len(recordings) != len(segmentInfos) {
 		return false, 0
 	}
 	var estSize int64
@@ -479,6 +520,11 @@ func (m *MergeManager) writeMergedGroup(ctx context.Context, cameraID, format st
 		return false, 0
 	}
 
+	if err := verifyMerged(tempPath, segmentInfos); err != nil {
+		logger.Warn("reject invalid merged output", "error", err)
+		os.Remove(tempPath)
+		return false, 0
+	}
 	fi, err := os.Stat(tempPath)
 	if err != nil || fi.Size() == 0 {
 		logger.Error("merged file is empty or missing", "temp_path", tempPath)
@@ -502,9 +548,9 @@ func (m *MergeManager) writeMergedGroup(ctx context.Context, cameraID, format st
 	endTime := recordings[len(recordings)-1].EndedAt
 
 	mergedRec := &model.Recording{
-		ID:         fmt.Sprintf("%d", time.Now().UnixNano()),
-		CameraID:   cameraID,
-		StreamID:   recordings[0].StreamID,
+		ID:       fmt.Sprintf("%d", time.Now().UnixNano()),
+		CameraID: cameraID,
+		Source:   recordings[0].Source, StreamID: recordings[0].StreamID,
 		FilePath:   finalPath,
 		Format:     model.Format(format),
 		StartedAt:  startTime,
@@ -645,7 +691,7 @@ func (m *MergeManager) mergeHourLocked(ctx context.Context, cameraID string, at 
 				addRecs = append(addRecs, g.rec)
 				addInfos = append(addInfos, g.info)
 			}
-			if bucket, ok := bucketByKey[key]; ok {
+			if bucket, ok := bucketByKey[key]; ok && adjacent(bucket.rec, addRecs[0]) && len(runs(addRecs)) == 1 {
 				err := m.appendOntoBucket(ctx, cameraID, bucket.rec, addRecs, addInfos, budget)
 				if err == nil {
 					continue
@@ -670,7 +716,12 @@ func (m *MergeManager) mergeHourLocked(ctx context.Context, cameraID string, at 
 			if len(addRecs) < 2 {
 				continue
 			}
-			m.writeMergedGroup(ctx, cameraID, format, addRecs, addInfos, budget)
+			for _, run := range runs(addRecs) {
+				if len(run) >= 2 {
+					m.writeMergedGroup(ctx, cameraID, format, run, addInfos[:len(run)], budget)
+				}
+				addInfos = addInfos[len(run):]
+			}
 		}
 	}
 	return nil
@@ -680,6 +731,9 @@ func (m *MergeManager) mergeHourLocked(ctx context.Context, cameraID string, at 
 func (m *MergeManager) appendOntoBucket(ctx context.Context, cameraID string, bucket *model.Recording, addRecs []*model.Recording, addInfos []*SegmentInfo, budget *diskBudget) error {
 	if bucket == nil || len(addRecs) == 0 || len(addRecs) != len(addInfos) {
 		return fmt.Errorf("nothing to append")
+	}
+	if !adjacent(bucket, addRecs[0]) || len(runs(addRecs)) != 1 {
+		return fmt.Errorf("discontinuous append")
 	}
 	if err := reconcileMergeJournal(ctx, m.db, bucket.FilePath); err != nil {
 		return err
@@ -738,6 +792,12 @@ func (m *MergeManager) appendOntoBucket(ctx context.Context, cameraID string, bu
 		return fmt.Errorf("append samples: %v", err)
 	}
 
+	if err := verifyMerged(info.FilePath, append([]*SegmentInfo{info}, addInfos...)); err != nil {
+		if restoreErr := restoreJournalFile(info.FilePath, journal); restoreErr == nil {
+			_ = os.Remove(journalPath(info.FilePath))
+		}
+		return err
+	}
 	for _, p := range paths {
 		if err := hideConsumed(p); err != nil {
 			unhideConsumed(paths)
@@ -838,7 +898,7 @@ func (m *MergeManager) mergeMJPEGGroup(ctx context.Context, cameraID string, rec
 		return 0, 0, 0
 	}
 
-	// Delegate to MergeMJPEGSegments — handles file moves, source dir deletion, and output dir creation.
+	// Stage links without retiring originals before the DB transaction.
 	mergedRec, err := MergeMJPEGSegments(ctx, recs, m.store, cameraID)
 	if err != nil {
 		logger.Error("failed to merge MJPEG segments", "camera_id", cameraID, "error", err)
@@ -855,11 +915,16 @@ func (m *MergeManager) mergeMJPEGGroup(ctx context.Context, cameraID string, rec
 	}
 	if err := m.db.MergeAndReplaceRecordings(ctx, mergedRec, ids); err != nil {
 		logger.Error("failed to merge and replace MJPEG recordings", "camera_id", cameraID, "error", err)
-		// MergeMJPEGSegments already deleted source dirs, so clean up the orphaned merged dir.
+		// Originals remain available on rollback.
 		os.RemoveAll(mergedRec.FilePath)
 		return 0, 0, 0
 	}
 
+	for _, r := range recs {
+		if err := retireLinkedJPEGs(r.FilePath, mergedRec.FilePath); err != nil {
+			logger.Warn("retire merged MJPEG source", "error", err)
+		}
+	}
 	logger.Info("merged MJPEG segments",
 		"camera_id", cameraID,
 		"segments", len(recs),
@@ -869,4 +934,20 @@ func (m *MergeManager) mergeMJPEGGroup(ctx context.Context, cameraID string, rec
 	)
 
 	return 1, len(recs), estSize
+}
+
+func verifyMerged(path string, inputs []*SegmentInfo) error {
+	got, err := ParseSegmentTables(path)
+	if err != nil {
+		return err
+	}
+	video, audio := 0, 0
+	for _, in := range inputs {
+		video += in.SampleCount
+		audio += in.AudioSampleCount
+	}
+	if got.SampleCount != video || got.AudioSampleCount != audio || mergeGroupKey(got) != mergeGroupKey(inputs[0]) {
+		return fmt.Errorf("merged sample tables do not match originals")
+	}
+	return nil
 }

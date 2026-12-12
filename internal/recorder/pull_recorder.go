@@ -96,6 +96,7 @@ func (r *pullRecorder) run(ctx context.Context) {
 func (r *pullRecorder) attempt(ctx context.Context, proto string, log *slog.Logger) (bool, error) {
 	m := r.manager
 	obs := beginWriter(m.store, r.owner.CameraID, r.stream, proto)
+	defer obs.Release()
 	defer func() {
 		if ctx.Err() != nil {
 			obs.Mark("stopped", "")

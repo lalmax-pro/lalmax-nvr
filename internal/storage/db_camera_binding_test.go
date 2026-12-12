@@ -50,3 +50,17 @@ func TestCameraStreamConditionalUnbindDoesNotUndoRebind(t *testing.T) {
 	require.NoError(t, db.SetCameraStreamIfCurrent(ctx, id, id, "alias-b"))
 	require.NoError(t, db.CheckCameraStreamBinding(ctx, id, id))
 }
+
+func TestIssue259BindingABA(t *testing.T) {
+	db := newTestDB(t)
+	ctx := context.Background()
+	require.NoError(t, db.UpsertCamera(ctx, "C", "C", "rtsp", "h264", "", "", "", true, "", "", ""))
+	require.NoError(t, db.SetCameraStream(ctx, "C", "A"))
+	b, e := db.GetStreamBinding(ctx, "A")
+	require.NoError(t, e)
+	require.NotEmpty(t, b.Revision)
+	require.NoError(t, db.SetCameraStream(ctx, "C", "B"))
+	require.NoError(t, db.SetCameraStream(ctx, "C", "A"))
+	require.ErrorIs(t, db.SetCameraStreamIfCurrent(WithBindingRevision(ctx, b.Revision), "C", "C", "A"), ErrCameraStreamBindingChanged)
+	require.NoError(t, db.CheckCameraStreamBinding(ctx, "C", "A"))
+}

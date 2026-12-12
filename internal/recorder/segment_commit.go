@@ -100,3 +100,41 @@ func verifyStart(path string) error {
 	}
 	return errors.New("no decodable first frame")
 }
+
+func sourceAtOpen(obs *storage.WriterObservation, db any, cam, stream string) (*model.RecordingSource, error) {
+	source := obs.Snapshot()
+	if source == nil {
+		return nil, nil
+	}
+	reader, ok := db.(interface {
+		GetStreamBinding(context.Context, string) (*storage.StreamBinding, error)
+	})
+	if !ok {
+		return source, nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	b, err := reader.GetStreamBinding(ctx, streamIDOrCameraID(stream, cam))
+	if err != nil {
+		return nil, err
+	}
+	if b != nil {
+		if b.CameraID != cam {
+			return nil, storage.ErrCameraStreamBindingChanged
+		}
+		source.BindingRevision = b.Revision
+	} else if cam != streamIDOrCameraID(stream, cam) {
+		if lookup, ok := db.(interface {
+			GetBindingByCameraID(context.Context, string) (*storage.StreamBinding, error)
+		}); ok {
+			current, e := lookup.GetBindingByCameraID(ctx, cam)
+			if e != nil {
+				return nil, e
+			}
+			if current == nil || current.StreamID != stream {
+				return nil, storage.ErrCameraStreamBindingChanged
+			}
+		}
+	}
+	return source, nil
+}

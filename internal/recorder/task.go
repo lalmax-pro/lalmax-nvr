@@ -194,6 +194,9 @@ func (m *TaskManager) ensure(ctx context.Context, streamID string, explicitDeriv
 		return fmt.Errorf("record task manager not configured")
 	}
 	streamID = strings.TrimSpace(streamID)
+	if strings.HasPrefix(streamID, "jt-playback-") {
+		return nil
+	}
 	ctx, span := observability.StartBusinessSpan(ctx, "recording.task.ensure",
 		attribute.String("nvr.stream.id", streamID),
 	)

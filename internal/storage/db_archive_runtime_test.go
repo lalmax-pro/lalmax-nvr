@@ -141,3 +141,23 @@ func TestReleaseOrphanBindingRechecksCameraAndOwner(t *testing.T) {
 	require.ErrorIs(t, db.ReleaseOrphanBinding(ctx, "slot", "old"), ErrCameraStreamBindingChanged)
 	require.NoError(t, db.CheckCameraStreamBinding(ctx, "old", "slot"))
 }
+
+func TestIssue259MergeLockRollback(t *testing.T) {
+	db := newTestDB(t)
+	ctx := context.Background()
+	for _, id := range []string{"original", "locked", "bucket"} {
+		require.NoError(t, db.InsertRecording(ctx, archiveTestRecording(id, "C")))
+	}
+	require.NoError(t, db.SetRecordingLocked(ctx, "locked", true))
+	ids := []string{"original", "locked"}
+	require.Error(t, db.MergeAndReplaceRecordings(ctx, archiveTestRecording("replacement", "C"), ids))
+	require.Error(t, db.GrowMergedRecording(ctx, archiveTestRecording("bucket", "C"), ids))
+	for _, id := range ids {
+		row, e := db.GetRecording(ctx, id)
+		require.NoError(t, e)
+		require.NotNil(t, row)
+	}
+	row, e := db.GetRecording(ctx, "replacement")
+	require.NoError(t, e)
+	require.Nil(t, row)
+}

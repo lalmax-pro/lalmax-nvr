@@ -3,6 +3,7 @@ package cameradeps
 
 import (
 	"context"
+
 	"github.com/lalmax-pro/lalmax-nvr/internal/application/cameras"
 	"github.com/lalmax-pro/lalmax-nvr/internal/camera"
 	"github.com/lalmax-pro/lalmax-nvr/internal/media"
@@ -71,4 +72,22 @@ func (p Port) ArchiveOffline(ctx context.Context, id string) error {
 
 func (p Port) ReleaseOrphanBinding(ctx context.Context, stream, id string) error {
 	return p.DB.ReleaseOrphanBinding(ctx, stream, id)
+}
+
+func (p Port) BindingSnapshot(ctx context.Context, key string, byStream bool) (context.Context, string, error) {
+	var b *storage.StreamBinding
+	var err error
+	if byStream {
+		b, err = p.DB.GetStreamBinding(ctx, key)
+	} else {
+		b, err = p.DB.GetBindingByCameraID(ctx, key)
+	}
+	if err != nil || b == nil {
+		return ctx, "", err
+	}
+	value := b.StreamID
+	if byStream {
+		value = b.CameraID
+	}
+	return storage.WithBindingRevision(ctx, b.Revision), value, nil
 }

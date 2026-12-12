@@ -69,11 +69,11 @@ func TestMergeMJPEGSegments_MultipleSources(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, entries, 3)
 
-	// Verify source directories are removed
+	// Staging must not delete originals before the index transaction.
 	_, err = os.Stat(srcDir1)
-	require.True(t, os.IsNotExist(err))
+	require.NoError(t, err)
 	_, err = os.Stat(srcDir2)
-	require.True(t, os.IsNotExist(err))
+	require.NoError(t, err)
 }
 
 func TestMergeMJPEGSegments_EmptyList(t *testing.T) {

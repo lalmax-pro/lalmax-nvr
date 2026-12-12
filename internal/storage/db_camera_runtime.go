@@ -7,18 +7,46 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/google/uuid"
 	"github.com/lalmax-pro/lalmax-nvr/internal/config"
 	"github.com/lalmax-pro/lalmax-nvr/internal/model"
 )
 
 // SaveCameraExtras persists non-column per-camera settings as JSON.
 func (d *DB) SaveCameraExtras(ctx context.Context, cam config.CameraConfig) error {
-	raw, err := marshalCameraExtras(cam)
+	tx, err := d.beginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
-	_, err = d.execContext(ctx, `UPDATE cameras SET extras_json=? WHERE id=?`, raw, cam.ID)
-	return err
+	defer tx.Rollback()
+	if err = lockCameraForStreamBinding(ctx, tx, cam.ID); err != nil {
+		return err
+	}
+	var raw sql.NullString
+	if err = tx.QueryRowContext(ctx, "SELECT extras_json FROM cameras WHERE id=?", cam.ID).Scan(&raw); err != nil {
+		return err
+	}
+	existing, err := unmarshalCameraExtras(raw.String)
+	if err != nil {
+		return err
+	}
+	var bound sql.NullString
+	if err = tx.QueryRowContext(ctx, "SELECT MIN(stream_id) FROM stream_bindings WHERE camera_id=?", cam.ID).Scan(&bound); err != nil {
+		return err
+	}
+	if bound.Valid {
+		cam.StreamID = bound.String
+	} else if existing.StreamID != "" {
+		cam.StreamID = existing.StreamID
+	}
+	next, err := marshalCameraExtras(cam)
+	if err != nil {
+		return err
+	}
+	if _, err = tx.ExecContext(ctx, "UPDATE cameras SET extras_json=? WHERE id=?", next, cam.ID); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // CameraCreateMetadata holds fields stored in the database but not in the
@@ -202,7 +230,7 @@ func (d *DB) CreateGB28181Camera(ctx context.Context, id, name, url string) (*co
 		VALUES (?, ?, 'gb28181', 'h264', ?, 1, ?)`, id, name, url, string(raw)); err != nil {
 		return nil, err
 	}
-	if _, err = tx.ExecContext(ctx, `INSERT INTO stream_bindings (stream_id, camera_id) VALUES (?, ?)`, id, id); err != nil {
+	if _, err = tx.ExecContext(ctx, `INSERT INTO stream_bindings (stream_id, camera_id,binding_revision) VALUES (?, ?,?)`, id, id, uuid.NewString()); err != nil {
 		return nil, err
 	}
 	configs, err := listCameraConfigs(ctx, tx.QueryContext, "", id)

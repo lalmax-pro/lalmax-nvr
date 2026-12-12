@@ -42,6 +42,20 @@ func (s Service) state(ctx context.Context, id string) (*State, error) {
 	return cam, nil
 }
 
+func (s Service) snapshot(ctx context.Context, key string, byStream bool) (context.Context, string, error) {
+	if p, ok := s.Port.(interface {
+		BindingSnapshot(context.Context, string, bool) (context.Context, string, error)
+	}); ok {
+		return p.BindingSnapshot(ctx, key, byStream)
+	}
+	if byStream {
+		id, e := s.Port.Owner(ctx, key)
+		return ctx, id, e
+	}
+	stream, e := s.Port.CurrentStream(ctx, key)
+	return ctx, stream, e
+}
+
 func (s Service) Bind(ctx context.Context, id, stream string) error {
 	exists, err := s.Port.StreamExists(ctx, stream)
 	if err != nil {
@@ -57,7 +71,7 @@ func (s Service) Bind(ctx context.Context, id, stream string) error {
 	if cam == nil || cam.Archived {
 		return ErrNoCamera
 	}
-	old, err := s.Port.CurrentStream(ctx, id)
+	ctx, old, err := s.snapshot(ctx, id, false)
 	if err != nil {
 		return fmt.Errorf("%w: %w", ErrReadBinding, err)
 	}
@@ -67,7 +81,7 @@ func (s Service) Bind(ctx context.Context, id, stream string) error {
 // Unbinding restores the default stream; it must not steal the default
 // from another camera or overwrite a concurrent rebind.
 func (s Service) Unbind(ctx context.Context, stream string) (string, error) {
-	id, err := s.Port.Owner(ctx, stream)
+	ctx, id, err := s.snapshot(ctx, stream, true)
 	if err != nil {
 		return "", fmt.Errorf("%w: %w", ErrReadOwner, err)
 	}
@@ -114,7 +128,7 @@ func (s Service) DeleteOffline(ctx context.Context, stream string) (bool, error)
 		err = s.Port.ArchiveOffline(ctx, stream)
 		return err == nil, err
 	}
-	id, err := s.Port.Owner(ctx, stream)
+	ctx, id, err := s.snapshot(ctx, stream, true)
 	if err != nil || id == "" {
 		return false, err
 	}

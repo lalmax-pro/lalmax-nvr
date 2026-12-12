@@ -77,17 +77,47 @@ func NewAllowlistAuthorizer(names []string) StreamAuthorizer {
 	})
 }
 
+type authorizerList []StreamAuthorizer
+
+// A terminal playback grant takes priority over a generic live allowlist.
+func publicationFor(a StreamAuthorizer, name string) string {
+	if p, ok := a.(interface{ Publication(string) string }); ok {
+		return p.Publication(name)
+	}
+	if a == nil || a.AllowStream(name) {
+		return name
+	}
+	return ""
+}
+func (a authorizerList) Publication(name string) string {
+	result := ""
+	for _, v := range a {
+		if v == nil {
+			continue
+		}
+		n := publicationFor(v, name)
+		if n != "" {
+			if n != name {
+				return n
+			}
+			result = n
+		}
+	}
+	return result
+}
+
 // AnyAuthorizer permits a stream when at least one configured authorizer
 // permits it. With no authorizers, it denies all streams.
 func AnyAuthorizer(authorizers ...StreamAuthorizer) StreamAuthorizer {
-	return StreamAuthorizerFunc(func(name string) bool {
-		for _, authorizer := range authorizers {
-			if authorizer != nil && authorizer.AllowStream(name) {
-				return true
-			}
+	return authorizerList(authorizers)
+}
+func (authorizers authorizerList) AllowStream(name string) bool {
+	for _, authorizer := range authorizers {
+		if authorizer != nil && authorizer.AllowStream(name) {
+			return true
 		}
-		return false
-	})
+	}
+	return false
 }
 
 type Server struct {
@@ -136,15 +166,16 @@ func (s *Server) SetAuthorizer(a StreamAuthorizer) {
 	s.mu.Unlock()
 }
 
-func (s *Server) allow(name string) bool {
+func (s *Server) allow(name string) bool { return s.publication(name) != "" }
+func (s *Server) publication(name string) string {
 	s.mu.Lock()
 	a := s.authorizer
 	s.mu.Unlock()
-	if a == nil || a.AllowStream(name) {
+	if dst := publicationFor(a, name); dst != "" {
 		s.mu.Lock()
 		delete(s.denied, name)
 		s.mu.Unlock()
-		return true
+		return dst
 	}
 	s.mu.Lock()
 	if s.denied == nil {
@@ -158,7 +189,7 @@ func (s *Server) allow(name string) bool {
 	if !seen {
 		nazalog.Warnf("jt1078 reject unauthorized stream. stream=%s", name)
 	}
-	return false
+	return ""
 }
 
 // Push writes one JT1078 packet to the terminal TCP connection for that stream.
@@ -387,9 +418,17 @@ func (s *Server) handleConn(ctx context.Context, conn net.Conn) {
 					lockedPhone = pkt.PhoneLen
 					s.hub.setPhoneLen(pkt.Sim, pkt.PhoneLen)
 				}
-				name := pkt.StreamName()
-				if !s.allow(name) {
+				wire := pkt.StreamName()
+				name := s.publication(wire)
+				if name == "" {
 					continue
+				}
+				// Never relabel an already open TCP channel after a purpose change.
+				if _, live := active[wire]; live && name != wire {
+					return
+				}
+				if _, pb := active["jt-playback-"+wire]; pb && name == wire {
+					return
 				}
 				ch, ok := active[name]
 				if !ok {
@@ -444,15 +483,16 @@ func (s *Server) handleDatagram(data []byte) {
 			}
 		}
 		remain = next
-		if !s.allow(pkt.StreamName()) {
+		name := s.publication(pkt.StreamName())
+		if name == "" {
 			continue
 		}
-		ch, acqErr := s.hub.touchUDP(pkt.StreamName())
+		ch, acqErr := s.hub.touchUDP(name)
 		if acqErr != nil {
 			nazalog.Errorf("jt1078 udp acquire failed. stream=%s err=%v", pkt.StreamName(), acqErr)
 			return
 		}
-		s.hub.send(pkt.StreamName(), ch, pkt)
+		s.hub.send(name, ch, pkt)
 	}
 }
 

@@ -48,6 +48,7 @@ type flowEngine struct {
 }
 
 type flowRecording struct {
+	BindingRevision string                     `json:"binding_revision,omitempty"`
 	CommittedStream string                     `json:"committed_stream,omitempty"`
 	AppliedStream   string                     `json:"applied_stream,omitempty"`
 	Progress        *storage.RecordingProgress `json:"progress,omitempty"`
@@ -310,6 +311,7 @@ func (h *Handler) buildCameraFlow(r *http.Request, cam *storage.CameraRow, statu
 	if h.db != nil {
 		if binding, err := h.db.GetBindingByCameraID(r.Context(), cam.ID); err == nil && binding != nil {
 			resp.Recording.CommittedStream = binding.StreamID
+			resp.Recording.BindingRevision = binding.Revision
 		}
 		if n, err := h.db.CountPendingMerges(r.Context(), cam.ID); err == nil {
 			resp.Recording.MergePending = n

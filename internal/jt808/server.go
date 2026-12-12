@@ -72,17 +72,18 @@ type commandSender interface {
 }
 
 type Server struct {
-	cfg       Config
-	mu        sync.RWMutex
-	listener  net.Listener
-	sessions  map[string]*session
-	conns     map[net.Conn]struct{}
-	terminals map[string]*Terminal
-	grants    map[string]int
-	controls  sync.Map // per-terminal command serialization
-	sender    commandSender
-	stopped   bool
-	wg        sync.WaitGroup
+	playbackUnavailable bool
+	cfg                 Config
+	mu                  sync.RWMutex
+	listener            net.Listener
+	sessions            map[string]*session
+	conns               map[net.Conn]struct{}
+	terminals           map[string]*Terminal
+	grants              map[string]int
+	controls            sync.Map // per-terminal command serialization
+	sender              commandSender
+	stopped             bool
+	wg                  sync.WaitGroup
 }
 
 type session struct {
@@ -113,6 +114,10 @@ func NewServer(cfg Config) (*Server, error) {
 	s.sender = s
 	return s, nil
 }
+
+// DisablePlayback is configured before Start when the media endpoint cannot
+// separate historical packets from live channels.
+func (s *Server) DisablePlayback() { s.playbackUnavailable = true }
 
 func (s *Server) Start() error {
 	ln, err := net.Listen("tcp", s.cfg.ListenAddr())
@@ -242,6 +247,9 @@ func (s *Server) Play(in PlayInput) (string, error) {
 	body[pos+6] = in.Stream
 	id := StreamID(in.Key, in.Channel)
 	previous := s.grant(grantLive, id)
+	if previous < 0 {
+		return "", fmt.Errorf("%w: channel in use by another media purpose", ErrBadInput)
+	}
 	if err := s.sender.send(in.Key, cmdPlay, body, s.cfg.TimeoutDuration()); err != nil {
 		s.restoreGrant(grantLive, id, previous)
 		return "", fmt.Errorf("send 0x9101: %w", err)

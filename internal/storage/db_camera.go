@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/lalmax-pro/lalmax-nvr/internal/config"
 	"github.com/lalmax-pro/lalmax-nvr/internal/model"
 )
@@ -353,10 +354,13 @@ func (d *DB) setCameraStream(ctx context.Context, cameraID, streamID string, exp
 	}
 
 	if expectedStream != nil || onlyIfUnbound {
-		var current sql.NullString
+		var current, revision sql.NullString
 		var count int
-		if err := tx.QueryRowContext(ctx, `SELECT MIN(stream_id), COUNT(*) FROM stream_bindings WHERE camera_id=?`, cameraID).Scan(&current, &count); err != nil {
+		if err := tx.QueryRowContext(ctx, `SELECT MIN(stream_id), COUNT(*), MIN(binding_revision) FROM stream_bindings WHERE camera_id=?`, cameraID).Scan(&current, &count, &revision); err != nil {
 			return err
+		}
+		if want, ok := ctx.Value(expectedBindingRevision{}).(string); ok && want != revision.String {
+			return ErrCameraStreamBindingChanged
 		}
 		if (onlyIfUnbound && count != 0) || (expectedStream != nil && (count > 1 || current.String != *expectedStream)) {
 			return ErrCameraStreamBindingChanged
@@ -373,6 +377,11 @@ func (d *DB) setCameraStream(ctx context.Context, cameraID, streamID string, exp
 	if _, err := tx.ExecContext(ctx, `DELETE FROM stream_bindings WHERE camera_id = ? AND stream_id <> ?`, cameraID, streamID); err != nil {
 		return err
 	}
+	if extras.StreamID != streamID {
+		if _, err := tx.ExecContext(ctx, "UPDATE stream_bindings SET binding_revision=? WHERE camera_id=? AND stream_id=?", uuid.NewString(), cameraID, streamID); err != nil {
+			return err
+		}
+	}
 	extras.StreamID = streamID
 	buf, err := json.Marshal(extras)
 	if err != nil {
@@ -388,8 +397,8 @@ func claimStreamBinding(ctx context.Context, tx *dialectTx, streamID, cameraID s
 	// A duplicate key locks the existing row but does not transfer ownership.
 	// Read the owner rather than inferring it from RowsAffected: MySQL can
 	// report a no-op duplicate as either zero or one, depending on the DSN.
-	if _, err := tx.ExecContext(ctx, `INSERT INTO stream_bindings (stream_id, camera_id) VALUES (?, ?)
-		ON CONFLICT(stream_id) DO UPDATE SET camera_id=stream_bindings.camera_id`, streamID, cameraID); err != nil {
+	if _, err := tx.ExecContext(ctx, `INSERT INTO stream_bindings (stream_id, camera_id,binding_revision) VALUES (?, ?,?)
+		ON CONFLICT(stream_id) DO UPDATE SET camera_id=stream_bindings.camera_id`, streamID, cameraID, uuid.NewString()); err != nil {
 		return err
 	}
 	query := `SELECT camera_id FROM stream_bindings WHERE stream_id=?`
@@ -423,8 +432,17 @@ func deleteOrphanStreamBindings(ctx context.Context, tx *dialectTx, streamID, ca
 	return err
 }
 
+type expectedBindingRevision struct{}
+
+// WithBindingRevision carries the revision from the same read as the expected
+// owner. Compare it only while holding the camera transaction lock.
+func WithBindingRevision(ctx context.Context, revision string) context.Context {
+	return context.WithValue(ctx, expectedBindingRevision{}, revision)
+}
+
 // StreamBinding represents a binding between a stream and a camera.
 type StreamBinding struct {
+	Revision  string    `json:"binding_revision"`
 	StreamID  string    `json:"stream_id"`
 	CameraID  string    `json:"camera_id"`
 	CreatedAt time.Time `json:"created_at"`
@@ -460,8 +478,8 @@ func (d *DB) UnbindStreamFromCamera(ctx context.Context, streamID string) error 
 func (d *DB) GetStreamBinding(ctx context.Context, streamID string) (*StreamBinding, error) {
 	var b StreamBinding
 	err := d.queryRowContext(ctx,
-		`SELECT stream_id, camera_id, created_at FROM stream_bindings WHERE stream_id = ?;`,
-		streamID).Scan(&b.StreamID, &b.CameraID, &b.CreatedAt)
+		`SELECT stream_id, camera_id, created_at, binding_revision FROM stream_bindings WHERE stream_id = ?;`,
+		streamID).Scan(&b.StreamID, &b.CameraID, &b.CreatedAt, &b.Revision)
 	if err != nil {
 		if err == sql.ErrNoRows {
 			return nil, nil
@@ -474,7 +492,7 @@ func (d *DB) GetStreamBinding(ctx context.Context, streamID string) (*StreamBind
 // ListStreamBindings returns all stream-camera bindings.
 func (d *DB) ListStreamBindings(ctx context.Context) ([]StreamBinding, error) {
 	rows, err := d.queryContext(ctx,
-		`SELECT stream_id, camera_id, created_at FROM stream_bindings ORDER BY created_at DESC;`)
+		`SELECT stream_id, camera_id, created_at, binding_revision FROM stream_bindings ORDER BY created_at DESC;`)
 	if err != nil {
 		return nil, err
 	}
@@ -482,7 +500,7 @@ func (d *DB) ListStreamBindings(ctx context.Context) ([]StreamBinding, error) {
 	var bindings []StreamBinding
 	for rows.Next() {
 		var b StreamBinding
-		if err := rows.Scan(&b.StreamID, &b.CameraID, &b.CreatedAt); err != nil {
+		if err := rows.Scan(&b.StreamID, &b.CameraID, &b.CreatedAt, &b.Revision); err != nil {
 			return nil, err
 		}
 		bindings = append(bindings, b)
@@ -494,8 +512,8 @@ func (d *DB) ListStreamBindings(ctx context.Context) ([]StreamBinding, error) {
 func (d *DB) GetBindingByCameraID(ctx context.Context, cameraID string) (*StreamBinding, error) {
 	var b StreamBinding
 	err := d.queryRowContext(ctx,
-		`SELECT stream_id, camera_id, created_at FROM stream_bindings WHERE camera_id = ?;`,
-		cameraID).Scan(&b.StreamID, &b.CameraID, &b.CreatedAt)
+		`SELECT stream_id, camera_id, created_at, binding_revision FROM stream_bindings WHERE camera_id = ?;`,
+		cameraID).Scan(&b.StreamID, &b.CameraID, &b.CreatedAt, &b.Revision)
 	if err != nil {
 		if err == sql.ErrNoRows {
 			return nil, nil

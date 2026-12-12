@@ -129,7 +129,8 @@ func testGroupRemux(t *testing.T, codec, encoder, paramsFlag, params string) {
 	require.NoError(t, err)
 	store, err := storage.NewManager(dir)
 	require.NoError(t, err)
-	s := &recSession{cameraID: "test", store: store, segDur: time.Hour, audio: true}
+	sink := make(recordingSink, 1)
+	s := &recSession{db: sink, cameraID: "test", streamID: "source", store: store, segDur: time.Hour, audio: true}
 	variedCTS, multiSlice := false, false
 	var firstOffset time.Duration
 	for _, tag := range tags {
@@ -173,6 +174,12 @@ func testGroupRemux(t *testing.T, codec, encoder, paramsFlag, params string) {
 		}
 		return hashes
 	}
+	rec := <-sink
+	require.Equal(t, "source", rec.StreamID)
+	require.Equal(t, "test", rec.CameraID)
+	require.Equal(t, 25, rec.FrameCount)
+	require.InDelta(t, 1, rec.Duration, 0.001)
+	require.Equal(t, time.Second, rec.EndedAt.Sub(rec.StartedAt))
 	expected := videoHashes(input)
 	require.Len(t, expected, 25)
 	require.Equal(t, expected, videoHashes(output), "remux must preserve decoded display order and all slices")
@@ -214,4 +221,27 @@ func TestGroupTimingAudioDescriptionChangeWaitsForKeyframe(t *testing.T) {
 	send(80, base.RtmpSoundFormatG711A<<4, 0xd5)
 	require.Equal(t, "g711", s.audioTrackCodec)
 	s.closeSegment()
+}
+
+func TestIssue259AACMono(t *testing.T) {
+	store, err := storage.NewManager(t.TempDir())
+	require.NoError(t, err)
+	sink := make(recordingSink, 1)
+	s := &recSession{cameraID: "aac", audio: true, audioOnly: true, store: store, db: sink, segDur: time.Hour}
+	send := func(ts uint32, data []byte) {
+		s.apply(base.RtmpMsg{Header: base.RtmpHeader{MsgTypeId: base.RtmpTypeIdAudio, TimestampAbs: ts}, Payload: data})
+	}
+	send(0, []byte{0xaf, 0, 0x11, 0x88})
+	for i := 0; i < 3000; i++ {
+		send(uint32(i*1024*1000/48000), []byte{0xaf, 1, 1, 2, 3})
+	}
+	s.closeSegment()
+	require.NoError(t, s.writeErr)
+	select {
+	case rec := <-sink:
+		require.Equal(t, 3000, rec.FrameCount)
+		require.Equal(t, 64.0, rec.Duration)
+	default:
+		t.Fatal("no audio index")
+	}
 }

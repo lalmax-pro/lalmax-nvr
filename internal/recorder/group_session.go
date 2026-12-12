@@ -26,6 +26,8 @@ const groupGOPLimit = 300
 // recSession is one camera's subscriber queue. OnMsg only enqueues.
 // Disk IO and the write switch run on loop.
 type recSession struct {
+	source       *model.RecordingSource
+	tailKnown    bool
 	lastSound    time.Time
 	obs          *storage.WriterObservation
 	cameraID     string
@@ -48,13 +50,17 @@ type recSession struct {
 	group        subscribeGroup
 	voip         bool
 	hub          *model.StreamHub
+	liveQueue    chan base.RtmpMsg
+	liveLoss     atomic.Bool
 	traceCtx     context.Context
 
-	streamMu  sync.RWMutex
-	liveCodec string
-	liveSPS   []byte
-	livePPS   []byte
-	liveVPS   []byte
+	streamMu        sync.RWMutex
+	liveAudio       string
+	liveAudioConfig []byte
+	liveCodec       string
+	liveSPS         []byte
+	livePPS         []byte
+	liveVPS         []byte
 
 	queue         chan base.RtmpMsg
 	stop          chan struct{}
@@ -79,18 +85,20 @@ type recSession struct {
 	audioTrackConfig []byte
 	aacConfig        []byte
 
-	mux        *muxer.MP4Muxer
-	videoTrack int
-	audioTrack int
-	tempPath   string
-	finalPath  string
-	segStart   time.Time
-	lastDts    time.Duration
-	videoStep  time.Duration
-	aacClock   aacSampleClock
-	hasDts     bool
-	frames     int
-	pendingCut bool
+	mux                          *muxer.MP4Muxer
+	videoTrack                   int
+	audioTrack                   int
+	tempPath                     string
+	finalPath                    string
+	segStart                     time.Time // monotonic rotation timer
+	captureStart, anchor, heldAt time.Time
+	anchorDTS                    time.Duration
+	lastDts                      time.Duration
+	videoStep                    time.Duration
+	aacClock                     aacSampleClock
+	hasDts                       bool
+	frames                       int
+	pendingCut                   bool
 }
 
 func (s *recSession) halt() {
@@ -108,6 +116,7 @@ func (s *recSession) stopped() bool {
 
 func (s *recSession) loop() {
 	defer close(s.done)
+	defer s.obs.Release()
 	defer s.obs.Mark("stopped", "")
 	if s.unsubscribe != nil {
 		defer s.unsubscribe()
@@ -140,6 +149,7 @@ func (s *recSession) handle(msg base.RtmpMsg) {
 	// playable segment, discard the stale GOP and wait for a fresh keyframe
 	// rather than writing undecodable P-frames into a new recording.
 	if s.mediaGap.Swap(false) {
+		s.anchor = time.Time{}
 		s.obs.Mark("gap", "queue_overflow")
 		s.closeSegment()
 		s.videoStep = 0
@@ -158,7 +168,9 @@ func (s *recSession) handle(msg base.RtmpMsg) {
 		}
 		s.awaitKeyframe = false
 	}
-	s.publish(msg)
+	if s.liveQueue == nil {
+		s.publish(msg)
+	}
 	if s.rotate.Swap(false) {
 		s.closeSegment()
 		// Rotation while writing must not replay the GOP that was just
@@ -185,9 +197,54 @@ func (s *recSession) handle(msg base.RtmpMsg) {
 	s.remember(msg)
 }
 
+// liveLoop has no dependency on the segment writer, filesystem or DB.
+func (s *recSession) liveLoop() {
+	waitKey := false
+	for {
+		select {
+		case <-s.stop:
+			return
+		case msg := <-s.liveQueue:
+			if s.liveLoss.Swap(false) {
+				waitKey = true
+			}
+			if waitKey {
+				if _, _, _, _, ok := parseVideoSeq(msg); ok {
+					s.publish(msg)
+					continue
+				}
+				if !isVideoKey(msg) {
+					continue
+				}
+				waitKey = false
+			}
+			s.publish(msg)
+		}
+	}
+}
+
 // publish exposes group-writer frames to live consumers such as browser WebCodecs.
-// It runs on the session loop, so it does not add work to lalmax's subscriber callback.
+// It runs on the live loop, so it does not add work to lalmax's subscriber callback.
 func (s *recSession) publish(msg base.RtmpMsg) {
+	if af, ok := parseAudio(msg); ok {
+		if len(af.config) > 0 {
+			s.streamMu.Lock()
+			s.liveAudio = af.codec
+			s.liveAudioConfig = af.config
+			s.streamMu.Unlock()
+		}
+		if len(af.frame) > 0 && s.hub != nil {
+			switch af.codec {
+			case "aac":
+				s.hub.BroadcastAudio(int64(msg.Dts()), model.AudioAAC, af.frame)
+			case "g711":
+				s.hub.BroadcastAudio(int64(msg.Dts()), model.AudioG711, af.frame)
+			case "opus":
+				s.hub.BroadcastAudio(int64(msg.Dts()), model.AudioOpus, af.frame)
+			}
+		}
+		return
+	}
 	if codec, sps, pps, vps, ok := parseVideoSeq(msg); ok {
 		s.streamMu.Lock()
 		s.liveCodec, s.liveSPS, s.livePPS, s.liveVPS = codec, sps, pps, vps
@@ -219,6 +276,9 @@ func (s *recSession) publish(msg base.RtmpMsg) {
 		key = key || vclKey
 	}
 	if len(au) > 0 {
+		if key {
+			s.obs.Mark("media_ready", "")
+		}
 		s.hub.Broadcast(pts.Milliseconds(), au, key)
 	}
 }
@@ -229,6 +289,10 @@ func (s *recSession) flushHeld() {
 	}
 	if s.audio && s.audioSeq.Header.MsgTypeId != 0 {
 		s.apply(s.audioSeq)
+	}
+	if len(s.gop) > 0 && isVideoKey(s.gop[0]) && !s.heldAt.IsZero() && s.mux == nil {
+		s.anchor, s.anchorDTS = s.heldAt, time.Duration(s.gop[0].Dts())*time.Millisecond
+		s.lastDts = s.anchorDTS
 	}
 	for _, msg := range s.gop {
 		s.apply(msg)
@@ -245,6 +309,7 @@ func (s *recSession) remember(msg base.RtmpMsg) {
 		return
 	}
 	if isVideoKey(msg) {
+		s.heldAt = time.Now()
 		s.gop = []base.RtmpMsg{msg}
 		return
 	}
@@ -258,6 +323,11 @@ func (s *recSession) remember(msg base.RtmpMsg) {
 }
 
 func (s *recSession) apply(msg base.RtmpMsg) {
+	if s.mux != nil && !s.obs.Owns() {
+		s.closeSegment()
+		s.obs.Mark("paused", "superseded")
+		return
+	}
 	if codec, sps, pps, vps, ok := parseVideoSeq(msg); ok {
 		if s.codec != "" && (codec != s.codec || !bytesEqual(s.sps, sps) || !bytesEqual(s.pps, pps) || !bytesEqual(s.vps, vps)) {
 			s.closeSegment()
@@ -300,11 +370,17 @@ func (s *recSession) apply(msg base.RtmpMsg) {
 	nals, dts, pts, key := unit.nals, unit.dts, unit.pts, unit.key
 	// Track the preceding duration from the next DTS, not the next PTS (which
 	// can go backwards with B frames). A DTS reset is a new timeline.
+	if !s.hasDts && !s.anchor.IsZero() {
+		offset := pts - dts
+		dts = extendClock(msg.Dts(), s.lastDts)
+		pts = dts + offset
+	}
 	if s.hasDts {
 		offset := pts - dts
 		dts = extendClock(msg.Dts(), s.lastDts)
 		pts = dts + offset
 		if dts < s.lastDts {
+			s.anchor = time.Time{}
 			s.closeSegment()
 			s.videoStep = 0
 		} else if delta := dts - s.lastDts; delta > 0 {
@@ -313,15 +389,20 @@ func (s *recSession) apply(msg base.RtmpMsg) {
 				slog.Error("group recorder failed to finalize video duration", "camera_id", s.cameraID, "error", err)
 				return
 			}
+			s.tailKnown = true
 			s.videoStep = delta
 		}
 	}
-	if s.mux != nil && s.pendingCut && key {
+	if s.mux != nil && (s.pendingCut || (s.segDur > 0 && dts-s.rawStart >= s.segDur)) && key {
 		s.closeSegment()
 	}
 	if s.mux == nil {
 		if !key {
 			return
+		}
+		if s.anchor.IsZero() || dts < s.anchorDTS {
+			s.anchor = time.Now()
+			s.anchorDTS = dts
 		}
 		s.rawStart = dts
 		if err := s.openSegment(); err != nil {
@@ -336,11 +417,15 @@ func (s *recSession) apply(msg base.RtmpMsg) {
 		return
 	}
 	if s.frames == 0 {
+		if s.liveQueue == nil {
+			s.obs.Mark("media_ready", "")
+		}
 		s.obs.Mark("writing", "")
 	}
 	if s.frames == 0 && s.routeLog != nil {
 		s.routeLog.Info("first video sample written", "state", "writing")
 	}
+	s.tailKnown = false
 	s.hasDts, s.lastDts = true, dts
 	s.frames++
 	if s.mux != nil && !s.pendingCut && time.Since(s.segStart) >= s.segDur {
@@ -426,6 +511,18 @@ func (s *recSession) openSegment() (retErr error) {
 		attribute.String("nvr.recording.format", s.codec),
 	)
 	defer func() { observability.EndBusinessSpan(span, retErr) }()
+	source, e := sourceAtOpen(s.obs, s.db, s.cameraID, s.streamID)
+	if e != nil {
+		return e
+	}
+	if !s.obs.Admit() {
+		s.obs.Mark("paused", "superseded")
+		return errors.New("writer superseded")
+	}
+	s.source = source
+	if source != nil && s.voip {
+		source.Purpose = "voip"
+	}
 	tempPath, finalPath, err := s.store.CreateSegment(s.cameraID, s.codec)
 	if err != nil {
 		return err
@@ -449,6 +546,10 @@ func (s *recSession) openSegment() (retErr error) {
 	s.tempPath = tempPath
 	s.finalPath = finalPath
 	s.segStart = time.Now()
+	s.captureStart = s.segStart
+	if !s.audioOnly && !s.anchor.IsZero() {
+		s.captureStart = s.anchor.Add(s.rawStart - s.anchorDTS)
+	}
 	s.frames = 0
 	s.pendingCut = false
 	s.hasDts = false
@@ -484,7 +585,18 @@ func (s *recSession) closeSegment() {
 	s.audioSamples = 0
 	tempPath := s.tempPath
 	finalPath := s.finalPath
-	start := s.segStart
+	start := s.captureStart
+	if start.IsZero() {
+		start = s.segStart
+	}
+	duration := s.mux.IndexDuration()
+	if s.source != nil {
+		s.source.TrackHash = s.mux.TrackHash()
+		s.source.TailEstimated = !s.audioOnly && !s.tailKnown
+		if !s.audioOnly {
+			s.source.Clock = "mapped_dts"
+		}
+	}
 	codec := s.codec
 	if err := s.mux.Close(); err != nil {
 		finalizeErr = err
@@ -518,6 +630,9 @@ func (s *recSession) closeSegment() {
 		return
 	}
 	rec := segmentMetadata(s.cameraID, streamID, finalPath, model.Format(codec), start, frames)
+	rec.Source = s.source
+	rec.Duration = duration.Seconds()
+	rec.EndedAt = start.Add(duration)
 	if err := commitSegment(baseCtx, s.store, s.db, s.bus, tempPath, rec); err != nil {
 		markCommitError(s.obs, rec.FilePath)
 		finalizeErr = err

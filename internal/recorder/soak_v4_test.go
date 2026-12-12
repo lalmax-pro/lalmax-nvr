@@ -7,10 +7,12 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"testing"
 	"time"
 
+	"github.com/lalmax-pro/lalmax-nvr/internal/model"
 	"github.com/lalmax-pro/lalmax-nvr/internal/storage"
 	"github.com/q191201771/lal/pkg/base"
 	"github.com/stretchr/testify/require"
@@ -31,7 +33,17 @@ func TestLiveExternalV4(t *testing.T) {
 			t.Parallel()
 			store, err := storage.NewManager(t.TempDir())
 			require.NoError(t, err)
-			s := &recSession{cameraID: "fixture", store: store, segDur: min(60, time.Duration(seconds/2)) * time.Second, audio: true, requireAudio: true}
+			db, err := storage.New(filepath.Join(t.TempDir(), "soak.db"))
+			require.NoError(t, err)
+			defer db.Close()
+			setup := context.Background()
+			require.NoError(t, db.Init(setup))
+			require.NoError(t, db.UpsertCamera(setup, "fixture", "fixture", "rtsp", "h264", "", "", "", true, "", "", ""))
+			require.NoError(t, db.SetCameraStream(setup, "fixture", proto))
+			obs := store.BeginWriter("fixture", proto, proto)
+			defer obs.Release()
+			var lastEnd time.Time
+			s := &recSession{obs: obs, db: db, streamID: proto, cameraID: "fixture", store: store, segDur: min(60, time.Duration(seconds/2)) * time.Second, audio: true, requireAudio: true}
 			g := pullGate{s: s, codec: "h264", started: time.Now()}
 			ctx, cancel := context.WithTimeout(context.Background(), time.Duration(seconds+12)*time.Second)
 			defer cancel()
@@ -62,6 +74,22 @@ func TestLiveExternalV4(t *testing.T) {
 				video += val(v.Duration)
 				audio += val(a.Duration)
 				count += int(val(v.Frames))
+				rows, e := db.ListRecordings(ctx, model.RecordingFilter{CameraID: "fixture", StreamID: proto})
+				require.NoError(t, e)
+				require.Len(t, rows, 1)
+				rec := rows[0]
+				require.Equal(t, path, rec.FilePath)
+				require.NotNil(t, rec.Source)
+				require.NotEmpty(t, rec.Source.BindingRevision)
+				require.NotEmpty(t, rec.Source.TrackHash)
+				require.Equal(t, int(val(v.Frames)), rec.FrameCount)
+				require.InDelta(t, val(v.Duration), rec.Duration, 0.001)
+				require.InDelta(t, rec.Duration, rec.EndedAt.Sub(rec.StartedAt).Seconds(), 0.001)
+				if !lastEnd.IsZero() {
+					require.LessOrEqual(t, rec.StartedAt.Sub(lastEnd).Abs(), time.Millisecond)
+				}
+				lastEnd = rec.EndedAt
+				require.NoError(t, db.DeleteRecording(ctx, rec.ID))
 				require.InDelta(t, val(v.Start), val(a.Start), 0.120)
 				require.InDelta(t, val(v.Start)+val(v.Duration), val(a.Start)+val(a.Duration), 0.120)
 				t.Logf("%s frames=%d video=%.6f audio=%.6f drift_ms=%.3f", proto, count, video, audio, (audio-video)*1000)

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"strings"
 	"sync"
 	"time"
 
@@ -48,7 +49,7 @@ type groupFinder interface {
 type lalmaxGroups struct{}
 
 func (lalmaxGroups) Find(streamName string) (subscribeGroup, bool) {
-	ok, group := maxlogic.GetGroupManagerInstance().GetGroupByStreamName(streamName)
+	ok, group := maxlogic.GetGroupManagerInstance().GetGroup(maxlogic.NewStreamKey("live", streamName))
 	if !ok || group == nil {
 		return nil, false
 	}
@@ -57,7 +58,7 @@ func (lalmaxGroups) Find(streamName string) (subscribeGroup, bool) {
 
 func (lalmaxGroups) Each(fn func(streamName string)) {
 	maxlogic.GetGroupManagerInstance().Iterate(func(key maxlogic.StreamKey, _ *maxlogic.Group) bool {
-		if key.StreamName != "" {
+		if key.StreamName != "" && (key.AppName == "" || key.AppName == "live") {
 			fn(key.StreamName)
 		}
 		return true
@@ -326,7 +327,7 @@ func (w *GroupWriter) AttachCameraContext(ctx context.Context, cam config.Camera
 	defer span.End()
 
 	var group subscribeGroup
-	if w.groups != nil && (cam.Protocol == "voip" || w.Accepts(cam)) {
+	if !strings.HasPrefix(streamID, "jt-playback-") && w.groups != nil && (cam.Protocol == "voip" || w.Accepts(cam)) {
 		group, _ = w.groups.Find(streamID)
 	}
 	w.mu.Lock()
@@ -360,6 +361,7 @@ func (w *GroupWriter) AttachCameraContext(ctx context.Context, cam config.Camera
 		voip:         cam.Protocol == "voip",
 		hub:          model.NewStreamHub(),
 		queue:        make(chan base.RtmpMsg, groupQueueSize),
+		liveQueue:    make(chan base.RtmpMsg, 128),
 		stop:         make(chan struct{}),
 		done:         make(chan struct{}),
 	}
@@ -379,6 +381,7 @@ func (w *GroupWriter) AttachCameraContext(ctx context.Context, cam config.Camera
 	}
 	w.sessions[cam.ID] = s
 	w.mu.Unlock()
+	go s.liveLoop()
 	go s.loop()
 	group.AddSubscriber(maxlogic.SubscriberInfo{
 		SubscriberID: s.subID,
@@ -601,6 +604,13 @@ func (r *recSubscriber) OnMsg(msg base.RtmpMsg) {
 		return
 	}
 	cloned := msg.Clone()
+	if r.s.liveQueue != nil {
+		select {
+		case r.s.liveQueue <- cloned:
+		default:
+			r.s.liveLoss.Store(true)
+		}
+	}
 	select {
 	case <-r.s.stop:
 		return
@@ -656,4 +666,17 @@ func (w *GroupWriter) DetachVoIP(id string) {
 	w.mu.Lock()
 	delete(w.desired, id)
 	w.mu.Unlock()
+}
+
+// LiveAudioInfo pairs the description with the exact hub selected by the player.
+func (w *GroupWriter) LiveAudioInfo(id string, hub *model.StreamHub) (string, []byte) {
+	w.mu.Lock()
+	s := w.sessions[id]
+	w.mu.Unlock()
+	if s == nil || s.hub != hub || s.stopped() {
+		return "", nil
+	}
+	s.streamMu.RLock()
+	defer s.streamMu.RUnlock()
+	return s.liveAudio, append([]byte(nil), s.liveAudioConfig...)
 }

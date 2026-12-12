@@ -427,6 +427,12 @@ func (d *DB) Init(ctx context.Context) error {
 	if _, err := d.execContext(ctx, streamBindingsSQL); err != nil {
 		return err
 	}
+	if _, err := d.execContext(ctx, "ALTER TABLE stream_bindings ADD COLUMN binding_revision VARCHAR(36) NOT NULL DEFAULT ''"); err != nil {
+		return err
+	}
+	if _, err := d.execContext(ctx, "ALTER TABLE recordings ADD COLUMN source_snapshot TEXT"); err != nil {
+		return err
+	}
 	_, _ = d.execContext(ctx, "CREATE INDEX IF NOT EXISTS idx_stream_bindings_camera ON stream_bindings(camera_id)")
 	_, _ = d.execContext(ctx, "UPDATE schema_meta SET value='15' WHERE key='schema_version'")
 

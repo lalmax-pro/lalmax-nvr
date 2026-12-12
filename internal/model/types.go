@@ -46,7 +46,8 @@ type Camera struct {
 }
 
 type Recording struct {
-	ID string `json:"id"`
+	Source *RecordingSource `json:"source,omitempty"`
+	ID     string           `json:"id"`
 	// CameraID is the recording owner: the camera that produced it, or the
 	// stream ID when a recording plan records a stream with no device.
 	CameraID string `json:"camera_id"`
@@ -378,4 +379,16 @@ type StreamMetricSample struct {
 	OutKbps      *int64  `json:"out_kbps"`
 	Subscribers  int     `json:"subscribers"` // reported playback sessions
 	UnknownOut   int     `json:"unknown_out"` // playback sessions without a measured rate
+}
+
+// RecordingSource is immutable evidence from the writer, not current camera state.
+type RecordingSource struct {
+	SessionID        string `json:"session_id"`
+	WriterGeneration uint64 `json:"writer_generation"`
+	BindingRevision  string `json:"binding_revision,omitempty"`
+	Purpose          string `json:"purpose"`
+	Route            string `json:"route"`
+	Clock            string `json:"clock"`
+	TrackHash        string `json:"track_hash"`
+	TailEstimated    bool   `json:"tail_estimated"`
 }

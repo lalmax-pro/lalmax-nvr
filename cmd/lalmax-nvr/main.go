@@ -776,6 +776,8 @@ func NewApp(cfg *config.Config, configPath string) (_ *App, errResult error) {
 		}
 		if emb, ok := a.mediaEngine.(*media.EmbeddedLalmax); ok && emb.Server() != nil {
 			emb.SetJT1078Authorizer(a.jt808Svr)
+		} else {
+			a.jt808Svr.DisablePlayback()
 		}
 	}
 

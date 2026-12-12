@@ -40,7 +40,7 @@ func TestMergeHour_AppendsPendingToBucket(t *testing.T) {
 	require.NoError(t, env.db.UpsertCamera(ctx, camID, "Roll", "rtsp", "h264", "rtsp://x", "", "", true, "", "", "", "tcp"))
 
 	p1 := env.insertMergeableRecording(t, "p1", camID, hour.Add(1*time.Minute), hour.Add(90*time.Second))
-	p2 := env.insertMergeableRecording(t, "p2", camID, hour.Add(2*time.Minute), hour.Add(150*time.Second))
+	p2 := env.insertMergeableRecording(t, "p2", camID, hour.Add(90*time.Second), hour.Add(120*time.Second))
 	_ = p1
 	_ = p2
 
@@ -64,7 +64,7 @@ func TestMergeHour_AppendsPendingToBucket(t *testing.T) {
 	payloadEnd := int(infoBefore.MdatOffset + infoBefore.MdatSize)
 	require.Greater(t, payloadEnd, payloadStart)
 
-	env.insertMergeableRecording(t, "p3", camID, hour.Add(4*time.Minute), hour.Add(270*time.Second))
+	env.insertMergeableRecording(t, "p3", camID, hour.Add(120*time.Second), hour.Add(150*time.Second))
 	require.NoError(t, mgr.MergeHour(ctx, camID, hour.Add(5*time.Minute)))
 
 	recs, err = env.db.ListRecordings(ctx, model.RecordingFilter{CameraID: camID})
@@ -90,7 +90,7 @@ func TestMergeHour_SPSChangeOpensNewBucket(t *testing.T) {
 	require.NoError(t, env.db.UpsertCamera(ctx, camID, "SPS", "rtsp", "h264", "rtsp://x", "", "", true, "", "", "", "tcp"))
 
 	env.insertMergeableRecording(t, "a1", camID, hour.Add(1*time.Minute), hour.Add(90*time.Second))
-	env.insertMergeableRecording(t, "a2", camID, hour.Add(2*time.Minute), hour.Add(150*time.Second))
+	env.insertMergeableRecording(t, "a2", camID, hour.Add(90*time.Second), hour.Add(120*time.Second))
 
 	cfg := config.MergeConfig{Enabled: true, MinSegmentsToMerge: 3, BatchLimit: 100}
 	mgr := newTestMergeManager(env.db, env.store, cfg, []config.CameraConfig{{ID: camID, Enabled: true}})
@@ -110,7 +110,7 @@ func TestMergeHour_SPSChangeOpensNewBucket(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, env.db.InsertRecording(ctx, &model.Recording{
 		ID: "b1", CameraID: camID, FilePath: finalPath, Format: model.FormatH264,
-		StartedAt: hour.Add(4 * time.Minute), EndedAt: hour.Add(270 * time.Second),
+		StartedAt: hour.Add(120 * time.Second), EndedAt: hour.Add(150 * time.Second),
 		Duration: 30, FileSize: fi.Size(), FrameCount: 2,
 	}))
 
@@ -130,7 +130,7 @@ func TestRollingCoordinator_DebounceBatches(t *testing.T) {
 	camID := "cam-deb"
 	require.NoError(t, env.db.UpsertCamera(ctx, camID, "Deb", "rtsp", "h264", "rtsp://x", "", "", true, "", "", "", "tcp"))
 	env.insertMergeableRecording(t, "d1", camID, hour.Add(1*time.Minute), hour.Add(90*time.Second))
-	env.insertMergeableRecording(t, "d2", camID, hour.Add(2*time.Minute), hour.Add(150*time.Second))
+	env.insertMergeableRecording(t, "d2", camID, hour.Add(90*time.Second), hour.Add(120*time.Second))
 
 	enabled := true
 	cfg := config.MergeConfig{Enabled: true, RollingEnabled: &enabled, RollingDebounce: "20ms", MinSegmentsToMerge: 3, BatchLimit: 100}
@@ -171,7 +171,7 @@ func TestMergeHour_HonorsWindowSize(t *testing.T) {
 	require.NoError(t, env.db.UpsertCamera(ctx, camID, "Win", "rtsp", "h264", "rtsp://x", "", "", true, "", "", "", "tcp"))
 
 	env.insertMergeableRecording(t, "w1", camID, hour.Add(1*time.Minute), hour.Add(90*time.Second))
-	env.insertMergeableRecording(t, "w2", camID, hour.Add(10*time.Minute), hour.Add(11*time.Minute))
+	env.insertMergeableRecording(t, "w2", camID, hour.Add(90*time.Second), hour.Add(120*time.Second))
 	env.insertMergeableRecording(t, "w3", camID, hour.Add(40*time.Minute), hour.Add(41*time.Minute))
 
 	cfg := config.MergeConfig{Enabled: true, WindowSize: "30m", MinSegmentsToMerge: 2, BatchLimit: 100}
@@ -193,4 +193,25 @@ func TestMergeHour_HonorsWindowSize(t *testing.T) {
 	}
 	require.Equal(t, 1, merged)
 	require.Equal(t, 1, pending)
+}
+
+func TestIssue259MergeGap(t *testing.T) {
+	env := newMergeTestEnv(t)
+	defer env.close(t)
+	ctx := context.Background()
+	base := time.Now().UTC().Truncate(time.Hour).Add(-time.Hour)
+	const id = "gap"
+	require.NoError(t, env.db.UpsertCamera(ctx, id, id, "rtsp", "h264", "rtsp://x", "", "", true, "", "", ""))
+	env.insertMergeableRecording(t, "x", id, base, base.Add(time.Minute))
+	env.insertMergeableRecording(t, "y", id, base.Add(2*time.Minute), base.Add(3*time.Minute))
+	cfg := config.MergeConfig{Enabled: true, MinSegmentsToMerge: 2, BatchLimit: 100, MinSegmentAge: "0s"}
+	m := newTestMergeManager(env.db, env.store, cfg, []config.CameraConfig{{ID: id, Enabled: true}})
+	require.NoError(t, m.MergeHour(ctx, id, base))
+	rows, e := env.db.ListRecordings(ctx, model.RecordingFilter{CameraID: id})
+	require.NoError(t, e)
+	require.Len(t, rows, 2)
+	for _, r := range rows {
+		require.False(t, r.Merged)
+		require.FileExists(t, r.FilePath)
+	}
 }
