@@ -112,7 +112,11 @@ func testGroupRemux(t *testing.T, codec, encoder, paramsFlag, params string) {
 		t.Skipf("real encoded fixture requires %s", encoder)
 	}
 	dir := t.TempDir()
+	// Decode the same encoded packets from an independent container: some
+	// FFmpeg versions return only 23 of 25 pictures for Enhanced FLV HEVC.
+	// Keep FLV as the actual recorder input and check every output picture.
 	input := filepath.Join(dir, "test.flv")
+	reference := filepath.Join(dir, "reference.mp4")
 	run := func(args ...string) []byte {
 		t.Helper()
 		out, err := exec.CommandContext(ctx, ffmpeg, args...).CombinedOutput()
@@ -122,7 +126,8 @@ func testGroupRemux(t *testing.T, codec, encoder, paramsFlag, params string) {
 	out, err := exec.CommandContext(ctx, ffmpeg, "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=192x128:rate=25",
 		"-f", "lavfi", "-i", "sine=frequency=700:sample_rate=44100",
 		"-t", "1", "-c:v", encoder, "-threads", "1", paramsFlag, params,
-		"-bf", "2", "-c:a", "aac", "-f", "flv", input).CombinedOutput()
+		"-bf", "2", "-c:a", "aac", "-flags", "+global_header", "-map", "0:v:0", "-map", "1:a:0",
+		"-f", "tee", "[f=flv]"+input+"|[f=mp4]"+reference).CombinedOutput()
 	if err != nil && codec == "h265" && strings.Contains(string(out), "Video codec hevc not compatible with flv") {
 		t.Skip("this ffmpeg lacks Enhanced FLV HEVC output")
 	}
@@ -217,7 +222,7 @@ func testGroupRemux(t *testing.T, codec, encoder, paramsFlag, params string) {
 	require.Equal(t, 25, rec.FrameCount)
 	require.InDelta(t, 1, rec.Duration, 0.001)
 	require.Equal(t, time.Second, rec.EndedAt.Sub(rec.StartedAt))
-	expected := videoHashes(input)
+	expected := videoHashes(reference)
 	require.Len(t, expected, 25)
 	require.Equal(t, expected, videoHashes(output), "remux must preserve decoded display order and all slices")
 	src := func(context.Context) (media.FrameSubscription, error) { return inputSub, nil }
