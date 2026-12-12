@@ -390,6 +390,17 @@ func adjacent(a, b *model.Recording) bool {
 	}
 	return !a.EndedAt.IsZero() && b.StartedAt.Sub(a.EndedAt).Abs() <= time.Millisecond
 }
+
+// Identity is invariant across a run. Only its last sample determines
+// whether the end time of the replacement was estimated.
+func mergedSource(rs []*model.Recording) *model.RecordingSource {
+	if len(rs) == 0 || rs[0].Source == nil {
+		return nil
+	}
+	src := *rs[0].Source
+	src.TailEstimated = rs[len(rs)-1].Source.TailEstimated
+	return &src
+}
 func runs(rs []*model.Recording) [][]*model.Recording {
 	var out [][]*model.Recording
 	for len(rs) > 0 {
@@ -550,7 +561,7 @@ func (m *MergeManager) writeMergedGroup(ctx context.Context, cameraID, format st
 	mergedRec := &model.Recording{
 		ID:       fmt.Sprintf("%d", time.Now().UnixNano()),
 		CameraID: cameraID,
-		Source:   recordings[0].Source, StreamID: recordings[0].StreamID,
+		Source:   mergedSource(recordings), StreamID: recordings[0].StreamID,
 		GapReason:     recordings[0].GapReason,
 		ReconnectedAt: recordings[0].ReconnectedAt,
 		FilePath:      finalPath,
@@ -827,6 +838,7 @@ func (m *MergeManager) appendOntoBucket(ctx context.Context, cameraID string, bu
 		frames += addInfos[i].SampleCount
 	}
 	updated := *bucket
+	updated.Source = mergedSource(addRecs)
 	updated.EndedAt = end
 	updated.Duration = duration
 	updated.FileSize = fi.Size()

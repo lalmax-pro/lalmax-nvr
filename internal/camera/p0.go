@@ -120,6 +120,7 @@ func (cm *CameraManager) attachAdaptiveGate(cam config.CameraConfig, h264 *recor
 }
 
 func (cm *CameraManager) newH264Recorder(cam config.CameraConfig, cfg recorder.H264Config) model.Recorder {
+	cfg.BindingRevision = cam.BindingRevision
 	cfg.RequireAudio = cm.cfg != nil && cm.cfg.Media.RecordingAudio != "allow_video_only"
 	cm.attachAdaptiveGate(cam, &cfg, nil)
 	cm.attachFrameSource(cam, &cfg, nil)
@@ -127,6 +128,7 @@ func (cm *CameraManager) newH264Recorder(cam config.CameraConfig, cfg recorder.H
 }
 
 func (cm *CameraManager) newH265Recorder(cam config.CameraConfig, cfg recorder.H265Config) model.Recorder {
+	cfg.BindingRevision = cam.BindingRevision
 	cfg.RequireAudio = cm.cfg != nil && cm.cfg.Media.RecordingAudio != "allow_video_only"
 	cm.attachAdaptiveGate(cam, nil, &cfg)
 	cm.attachFrameSource(cam, nil, &cfg)
@@ -139,7 +141,7 @@ func (cm *CameraManager) attachFrameSource(cam config.CameraConfig, h264 *record
 	}
 	streamID := cm.ingestStreamID(cam)
 	src := func(ctx context.Context) (media.FrameSubscription, error) {
-		return cm.mediaEngine.SubscribeFrames(ctx, media.SubscribeFramesRequest{
+		return cm.mediaEngine.SubscribeFrames(ctx, media.SubscribeFramesRequest{VideoAccessUnits: true,
 			StreamID: streamID,
 			AppName:  "live",
 		})

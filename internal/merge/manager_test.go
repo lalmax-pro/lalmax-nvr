@@ -44,7 +44,7 @@ func (e *mergeTestEnv) close(t *testing.T) {
 }
 
 // insertMergeableRecording creates a real MP4 file and inserts a recording into the DB.
-func (e *mergeTestEnv) insertMergeableRecording(t *testing.T, id string, cameraID string, startedAt, endedAt time.Time) string {
+func (e *mergeTestEnv) insertMergeableRecording(t *testing.T, id string, cameraID string, startedAt, endedAt time.Time, source ...*model.RecordingSource) string {
 	t.Helper()
 	ctx := context.Background()
 
@@ -79,6 +79,9 @@ func (e *mergeTestEnv) insertMergeableRecording(t *testing.T, id string, cameraI
 		FileSize:   fi.Size(),
 		FrameCount: 2,
 		Merged:     false,
+	}
+	if len(source) > 0 {
+		rec.Source = source[0]
 	}
 	require.NoError(t, e.db.InsertRecording(ctx, rec))
 

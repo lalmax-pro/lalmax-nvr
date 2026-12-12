@@ -376,12 +376,18 @@ func TestIssue259BurstSnapshot(t *testing.T) {
 		require.Equal(t, 1.0, r.Duration)
 		require.NotNil(t, r.Source)
 		require.Equal(t, b.Revision, r.Source.BindingRevision)
+		require.Equal(t, model.TrackClock{TimebaseHz: 1000, Source: "mapped_dts", Valid: true}, r.Source.VideoClock)
+		require.False(t, r.Source.AudioClock.Valid)
 		require.NotEmpty(t, r.Source.TrackHash)
 		require.FileExists(t, r.FilePath)
 	}
 	require.Equal(t, time.Second, rows[0].StartedAt.Sub(rows[1].StartedAt).Abs())
 	send(50)
 	require.ErrorIs(t, s.writeErr, storage.ErrCameraStreamBindingChanged)
+	require.NoError(t, db.SetCameraStream(ctx, "C", "A"))
+	s.writeErr = nil
+	send(75)
+	require.ErrorIs(t, s.writeErr, storage.ErrCameraStreamBindingChanged, "old session must not adopt new revision")
 }
 
 func TestIssue259PrerollAndWrap(t *testing.T) {

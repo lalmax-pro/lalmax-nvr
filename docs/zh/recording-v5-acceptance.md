@@ -26,3 +26,28 @@
 ## 现场验收前不关闭 Issue
 
 生产库副本、重启与迟到回调、A/B 双计划换绑、共享观看和事件叠加、断流与恢复、归档与检索、真实终端和摄像头、客户端连续播放及外置控制面需另记证据。旧版本长跑仅作对照。
+
+## 按 Issue 的 11 条验收项复核
+
+下表列出可复跑的本地证据。用例名称省略 Test 前缀。v4 和 v5 存在交集，不能把两者相加当成独立场景总数。
+
+| 条目 | 本地验证入口 | 判断标准 |
+| --- | --- | --- |
+| 1.1 绑定和迁移 | CameraStreamExclusiveConcurrentClaim、CameraStreamConditionalUnbindDoesNotUndoRebind、LegacyBatchAtomicReplay、WebDAVConcurrentBinding | 冲突、旧写入和批量失败不能改变已提交的归属 |
+| 1.2 扫描和重试 | Issue259AuditMissedABA、Issue259SchedulerOwnerABA、BindingReconcilerUsesLatestCommittedStream | 流名相同也比较持久版本；旧会话不能在新版本下另起段 |
+| 1.3 归档与补写 | ArchiveRuntimeSerializesIndexPublication、RecordingIntentReplaysExactMetadata、RecordingIntentRejectsStalePayloadAndConcurrentReplay | 提交时读取归档状态，重放不重复 |
+| 2.1 写入权 | Issue259StreamLease、Issue259SchedulerStaleScan、Issue259LatePublisherStop、Issue259JTBurst、AdaptiveRTSPTransitionsUseWholeGOPs | 扫描期间替换的实例不能被旧扫描停止；计划和事件重叠仍为同一写入者 |
+| 2.2 直播与用途 | Issue259LiveWhileIndexBlocked、Issue259LiveLossIndependent、Issue259ExclusivePurpose、Issue259ExternalPlaybackFailsClosed | 慢索引不阻塞直播；缺少可靠隔离时拒绝回放，不承诺同通道并发 |
+| 3.1 视频 | GroupTimingRemuxDecodesRealVideoAndAAC、Issue259HEVCAccessUnit、Issue259AdapterOverflowAndWrap | 组和帧订阅分别写入；逐帧比较显示顺序、保留完整 AU 和有符号 CTS |
+| 3.2 音频 | Issue259FrameAudioClocks、Issue259AudioGapRecovery、StrictAudioAdmission、PullGateRequiredAudio | AAC 累计时钟、两种 G.711、可变 Opus；恢复包不能抹掉断音缺口 |
+| 3.3 时间和索引 | Issue259JTBurst、Issue259BurstSnapshot、Issue259PrerollAndWrap、TestLiveExternalV4（单独运行） | 模拟 JT TCP 终端、SQLite 计划与调度，在线列表和写入开关使用测试适配器；24 小时结果单列 |
+| 4.1 替换与回放 | MergeHour_AppendsPendingToBucket、Issue259MergeGap、Issue259MergeLockRollback、MergeAndAppendPreserveRealBFramesAndAAC、DownloadRecording_Success、LockRecording_BlocksDelete | 首段缺口和末段估算标记分别保留；替换失败保留原件 |
+| 5.1 外置 | verify-engine-matrix.sh、下方控制面测试 | 独立进程、分版本实测，旧版不支持的组合必须明确拒绝 |
+| 5.2 G.726 | G726RTSPArchive、LalmaxG726Relay、G726ContinuousVOD、JTPrivateAudio、GBPrivateAudio | 包归档保存在原件内，不依赖分离旁文件；网页回放不能替代原件验证 |
+
+### 会话与时钟的边界
+
+- 摄像头加载与对账读取 binding_revision；该值不从普通 JSON/YAML 设置写回。帧订阅在第一个队列前标记接收时刻，任一缓冲满时把缺口传给后续帧。source_snapshot 中 video_clock 和 audio_clock 的 timebase_hz 是记录时间基（MP4 为 mdhd，G.726 包用采样时钟），不是声称设备时钟准确；没有有效样本的轨道 valid 为 false。
+- 用 python3 -u scripts/unix/soak-recording-v4.py --control 启动独立回环引擎。再设 V4_ENGINE_ROOT 为旧工作树路径重复一次。脚本启动 RTMP 源，等待真实拉流读到数据，依次停止、重建、模拟迟到清理并最终核对停流。只有 TestExternalRelayControl 明确 PASS 才计入。此用例不是 24 小时长跑。
+- 摄像头自动清理只对已取得会话标识的 lalmax 拉流操作。RTMPPULL 和 RTSPPULL 使用组锁内按会话匹配的 kick_session，失败不降级为按名停止。其他标识仅能先核对再请求，确认响应并记录 conditional_stop_guaranteed=false；不能消除旧引擎在查询和停止之间换会话的风险。显式管理删除不等同于自动回收。
+- 每轮长跑要看三个子测试的终态和外层退出码。进程仍存活不代表三路均正常；任何一路已报错都不能判为通过。

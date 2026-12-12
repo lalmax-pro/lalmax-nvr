@@ -1840,6 +1840,24 @@ func writeTrackEdit(w *mp4.Writer, tr *track, offset uint32) error {
 	return err
 }
 
+// SampleTimescales reports the actual mdhd time bases for populated tracks.
+// A configured track without samples is not evidence of recorded media.
+func (m *MP4Muxer) SampleTimescales() (video, audio uint32) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, t := range m.tracks {
+		if len(t.samples) == 0 {
+			continue
+		}
+		if t.isAudio {
+			audio = trackTimescale(t)
+		} else {
+			video = trackTimescale(t)
+		}
+	}
+	return
+}
+
 // TrackHash fingerprints codec initialization, not packet data or segment length.
 func (m *MP4Muxer) TrackHash() string {
 	m.mu.Lock()

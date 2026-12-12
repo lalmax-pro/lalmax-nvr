@@ -17,6 +17,7 @@ import (
 // A single goroutine owns all generations of one recording task. Transport
 // callbacks can only enqueue into their own generation, never touch the mux.
 type pullRecorder struct {
+	pendingGap     string // owned by the reconnect loop
 	expectedAudio  string
 	allowVideoOnly bool
 	manager        *TaskManager
@@ -75,6 +76,10 @@ func (r *pullRecorder) run(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
+		r.pendingGap = "input_ended"
+		if errors.Is(err, errRequiredAudioStalled) {
+			r.pendingGap = "audio_stalled"
+		}
 		log.Warn("recording gap", "reason", err)
 		if wrote && errors.Is(err, io.EOF) {
 			failures = 0
@@ -95,7 +100,7 @@ func (r *pullRecorder) run(ctx context.Context) {
 }
 func (r *pullRecorder) attempt(ctx context.Context, proto string, log *slog.Logger) (bool, error) {
 	m := r.manager
-	obs := beginWriter(m.store, r.owner.CameraID, r.stream, proto)
+	obs := beginWriter(m.store, r.owner.CameraID, r.stream, proto).ExpectRevision(r.owner.BindingRevision)
 	defer obs.Release()
 	defer func() {
 		if ctx.Err() != nil {
@@ -108,7 +113,7 @@ func (r *pullRecorder) attempt(ctx context.Context, proto string, log *slog.Logg
 	if err != nil || u == nil || u.URL == "" {
 		return false, errors.New("recording endpoint unavailable")
 	}
-	s := &recSession{obs: obs, cameraID: r.owner.CameraID, streamID: r.stream, segDur: m.segmentDur, store: m.store, db: m.db, bus: m.eventBus, traceCtx: ctx, audio: r.owner.AudioEnabled, requireAudio: r.owner.AudioEnabled && !r.allowVideoOnly, routeLog: log}
+	s := &recSession{pendingGap: r.pendingGap, obs: obs, cameraID: r.owner.CameraID, streamID: r.stream, segDur: m.segmentDur, store: m.store, db: m.db, bus: m.eventBus, traceCtx: ctx, audio: r.owner.AudioEnabled, requireAudio: r.owner.AudioEnabled && !r.allowVideoOnly, routeLog: log}
 
 	gate := pullGate{expectedAudio: r.expectedAudio, s: s, codec: r.codec, started: time.Now()}
 	err = consumeInput(ctx, proto, u.URL, func(msg base.RtmpMsg, received time.Time) error {
@@ -128,6 +133,8 @@ func (r *pullRecorder) attempt(ctx context.Context, proto string, log *slog.Logg
 	}
 	return gate.wrote, err
 }
+
+var errRequiredAudioStalled = errors.New("required audio stalled")
 
 type pullGate struct {
 	expectedAudio                 string
@@ -153,7 +160,7 @@ func (g *pullGate) acceptAt(m base.RtmpMsg, now time.Time) error {
 		return errors.New("video stalled")
 	}
 	if s.requireAudio && !g.lastAudio.IsZero() && now.Sub(g.lastAudio) > 3*time.Second {
-		return errors.New("required audio stalled")
+		return errRequiredAudioStalled
 	}
 	switch m.Header.MsgTypeId {
 	case 8:

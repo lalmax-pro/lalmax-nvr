@@ -780,3 +780,20 @@ func TestCovH265_G711AudioTrack(t *testing.T) {
 	require.Len(t, rec.AudioMuxerConfig(), 5)
 	require.NoError(t, rec.Stop())
 }
+
+func TestIssue259HEVCFrameClock(t *testing.T) {
+	r := NewH265Recorder(H265Config{CameraID: "hevc"}, newHXStore(t))
+	r.frameCh = make(chan videoQueuedFrame, 2)
+	sub := newHXSub()
+	nals := [][]byte{testIDR265, testIDR265}
+	sub.ch <- media.MediaFrame{Kind: media.FrameVideo, Codec: "h265", HasDTS: true, DTS: 40 * time.Millisecond, PTS: 0, NALUs: nals}
+	close(sub.ch)
+	var connected bool
+	require.ErrorContains(t, r.consumeVideoFrames(context.Background(), sub, make(chan struct{}, 1), &connected), "ended")
+	require.True(t, connected)
+	require.Len(t, r.frameCh, 1)
+	f := <-r.frameCh
+	require.Equal(t, nals, f.nalus)
+	require.True(t, f.sourceTime)
+	require.Equal(t, -40*time.Millisecond, f.pts-f.dts)
+}

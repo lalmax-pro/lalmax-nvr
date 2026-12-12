@@ -381,14 +381,23 @@ type StreamMetricSample struct {
 	UnknownOut   int     `json:"unknown_out"` // playback sessions without a measured rate
 }
 
+// TrackClock describes recorded media, not the upstream device clock.
+type TrackClock struct {
+	TimebaseHz uint32 `json:"timebase_hz"`
+	Source     string `json:"source"`
+	Valid      bool   `json:"valid"`
+}
+
 // RecordingSource is immutable evidence from the writer, not current camera state.
 type RecordingSource struct {
-	SessionID        string `json:"session_id"`
-	WriterGeneration uint64 `json:"writer_generation"`
-	BindingRevision  string `json:"binding_revision,omitempty"`
-	Purpose          string `json:"purpose"`
-	Route            string `json:"route"`
-	Clock            string `json:"clock"`
-	TrackHash        string `json:"track_hash"`
-	TailEstimated    bool   `json:"tail_estimated"`
+	VideoClock       TrackClock `json:"video_clock"`
+	AudioClock       TrackClock `json:"audio_clock"`
+	SessionID        string     `json:"session_id"`
+	WriterGeneration uint64     `json:"writer_generation"`
+	BindingRevision  string     `json:"binding_revision,omitempty"`
+	Purpose          string     `json:"purpose"`
+	Route            string     `json:"route"`
+	Clock            string     `json:"clock"`
+	TrackHash        string     `json:"track_hash"`
+	TailEstimated    bool       `json:"tail_estimated"`
 }

@@ -11,9 +11,11 @@ import (
 
 	mp4 "github.com/abema/go-mp4"
 	"github.com/lalmax-pro/lalmax-nvr/internal/media"
+	"github.com/lalmax-pro/lalmax-nvr/internal/model"
 	"github.com/lalmax-pro/lalmax-nvr/internal/storage"
 	"github.com/q191201771/lal/pkg/base"
 	"github.com/q191201771/lal/pkg/httpflv"
+	maxlogic "github.com/q191201771/lalmax/logic"
 	"github.com/stretchr/testify/require"
 )
 
@@ -131,6 +133,16 @@ func testGroupRemux(t *testing.T, codec, encoder, paramsFlag, params string) {
 	require.NoError(t, err)
 	sink := make(recordingSink, 1)
 	s := &recSession{db: sink, cameraID: "test", streamID: "source", store: store, segDur: time.Hour, audio: true}
+	// Exercise the separate frame subscription path with the same real payloads.
+	groups := maxlogic.GetGroupManagerInstance()
+	key := maxlogic.NewStreamKey("live", "fixture-"+codec)
+	group, created := groups.GetOrCreateGroup(key, "fixture-"+codec, nil, 1, 256)
+	require.True(t, created)
+	defer func() { group.OnStop(); groups.RemoveGroupIfMatch(key, group) }()
+	adapter, err := (&media.EmbeddedLalmax{}).SubscribeFrames(ctx, media.SubscribeFramesRequest{StreamID: key.StreamName, AppName: "live", VideoAccessUnits: true})
+	require.NoError(t, err)
+	defer adapter.Close()
+	inputSub := &hxSub{ch: make(chan media.MediaFrame, 256), errc: make(chan error)}
 	variedCTS, multiSlice := false, false
 	var firstOffset time.Duration
 	for _, tag := range tags {
@@ -154,7 +166,32 @@ func testGroupRemux(t *testing.T, codec, encoder, paramsFlag, params string) {
 			multiSlice = multiSlice || slices > 1
 		}
 		s.apply(msg)
+		if msg.Header.MsgTypeId != 8 && msg.Header.MsgTypeId != 9 {
+			continue
+		}
+		n := 1
+		if msg.Header.MsgTypeId == 9 {
+			if msg.IsVideoKeySeqHeader() {
+				n = 2
+				if codec == "h265" {
+					n = 3
+				}
+			} else if _, _, ok := media.RTMPVideoTimes(msg); !ok {
+				continue
+			}
+		}
+		adapter.(interface{ OnMsg(base.RtmpMsg) }).OnMsg(msg)
+		for i := 0; i < n; i++ {
+			select {
+			case f := <-adapter.Frames():
+				require.False(t, f.GapBefore)
+				inputSub.ch <- f
+			case <-ctx.Done():
+				t.Fatal("adapter missing media")
+			}
+		}
 	}
+	close(inputSub.ch)
 	require.True(t, variedCTS, "fixture must have presentation reordering")
 	require.True(t, multiSlice, "fixture must have multiple slices per picture")
 	require.Equal(t, 25, s.frames)
@@ -183,6 +220,38 @@ func testGroupRemux(t *testing.T, codec, encoder, paramsFlag, params string) {
 	expected := videoHashes(input)
 	require.Len(t, expected, 25)
 	require.Equal(t, expected, videoHashes(output), "remux must preserve decoded display order and all slices")
+	src := func(context.Context) (media.FrameSubscription, error) { return inputSub, nil }
+	db, err := storage.New(filepath.Join(dir, "frames.db"))
+	require.NoError(t, err)
+	defer db.Close()
+	require.NoError(t, db.Init(ctx))
+	require.NoError(t, db.UpsertCamera(ctx, "frames", "frames", "rtsp", codec, "", "", "", true, "", "", ""))
+	require.NoError(t, db.SetCameraStream(ctx, "frames", key.StreamName))
+	var consume func(context.Context) (error, bool)
+	if codec == "h265" {
+		consume = NewH265Recorder(H265Config{CameraID: "frames", StreamID: key.StreamName, DB: db, FrameSource: src, AudioEnabled: true, RequireAudio: true, RingBufCap: 256}, store).connectAndRecordFrames
+	} else {
+		consume = NewH264Recorder(H264Config{CameraID: "frames", StreamID: key.StreamName, DB: db, FrameSource: src, AudioEnabled: true, RequireAudio: true, RingBufCap: 256}, store).connectAndRecordFrames
+	}
+	end, connected := consume(ctx)
+	require.True(t, connected)
+	require.ErrorContains(t, end, "subscription ended")
+	rows, e := db.ListRecordings(ctx, model.RecordingFilter{CameraID: "frames", StreamID: key.StreamName})
+	require.NoError(t, e)
+	require.Len(t, rows, 1)
+	via := rows[0]
+	require.Equal(t, 25, via.FrameCount)
+	require.InDelta(t, 1, via.Duration, 0.001)
+	require.True(t, via.Source.AudioClock.Valid)
+	require.Equal(t, expected, videoHashes(via.FilePath))
+	hashes := func(name string) string {
+		raw, e := exec.CommandContext(ctx, "ffprobe", "-v", "error", "-select_streams", "a:0", "-show_packets", "-show_data_hash", "sha256", "-show_entries", "packet=data_hash", "-of", "csv=p=0", name).Output()
+		require.NoError(t, e)
+		require.Contains(t, string(raw), "SHA256:")
+		return string(raw)
+	}
+	require.Equal(t, hashes(input), hashes(via.FilePath), "all AAC payloads preserved")
+	run("-v", "error", "-xerror", "-i", via.FilePath, "-map", "0:v:0", "-map", "0:a:0", "-f", "null", "-")
 }
 
 func TestGroupTimingRotationDoesNotReplayWrittenGOP(t *testing.T) {
@@ -244,4 +313,30 @@ func TestIssue259AACMono(t *testing.T) {
 	default:
 		t.Fatal("no audio index")
 	}
+}
+
+func TestIssue259FrameAudioClocks(t *testing.T) {
+	for _, tc := range []struct {
+		rate int
+		asc  []byte
+	}{{44100, []byte{0x12, 0x10}}, {48000, []byte{0x11, 0x90}}} {
+		var a frameAudioState
+		var total time.Duration
+		for i := 0; i < 3000; i++ {
+			if i%100 == 0 {
+				require.Zero(t, a.prepare(media.MediaFrame{Codec: "aac", Data: tc.asc, IsSeqHeader: true}))
+			}
+			total += a.prepare(media.MediaFrame{Codec: "aac", Data: []byte{1}})
+		}
+		require.Equal(t, (3000 * 1024 * time.Second / time.Duration(tc.rate)).Truncate(time.Millisecond), total)
+	}
+	for _, codec := range []string{"g711a", "g711u"} {
+		var a frameAudioState
+		require.Equal(t, 20*time.Millisecond, a.prepare(media.MediaFrame{Codec: codec, Data: make([]byte, 160)}))
+		require.Equal(t, codec == "g711u", a.g711MULaw)
+	}
+	var a frameAudioState
+	require.Zero(t, a.prepare(media.MediaFrame{Codec: "aac", Data: []byte{1}}))
+	require.Equal(t, 2500*time.Microsecond, a.prepare(media.MediaFrame{Codec: "opus", Data: []byte{0x80, 1}}))
+	require.Equal(t, 20*time.Millisecond, a.prepare(media.MediaFrame{Codec: "opus", Data: []byte{0xf8, 1}}))
 }

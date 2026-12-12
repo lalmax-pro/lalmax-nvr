@@ -337,7 +337,8 @@ func listCameraConfigs(ctx context.Context, query func(context.Context, string, 
 	rows, err := query(ctx, `SELECT id, name, protocol, encoding, rtsp_transport, url, username, password, enabled,
 		onvif_endpoint, profile_token, stream_encoding, extras_json,
 		merge_enabled, merge_check_interval, merge_window_size, merge_batch_limit, merge_min_segment_age, merge_min_segments_to_merge, merge_rolling_enabled, merge_rolling_debounce,
-		COALESCE(activation_state,'active'), COALESCE(stable_id,''), manual_recording_paused
+		COALESCE(activation_state,'active'), COALESCE(stable_id,''), manual_recording_paused,
+		COALESCE((SELECT MIN(b.binding_revision) FROM stream_bindings b WHERE b.camera_id=cameras.id),'')
 		FROM cameras `+filter+` ORDER BY id`, args...)
 	if err != nil {
 		return nil, err
@@ -355,7 +356,7 @@ func listCameraConfigs(ctx context.Context, query func(context.Context, string, 
 			&cam.ID, &cam.Name, &cam.Protocol, &cam.Encoding, &cam.RTSPTransport, &cam.URL, &cam.Username, &cam.Password, &cam.Enabled,
 			&cam.ONVIFEndpoint, &cam.ProfileToken, &cam.StreamEncoding, &extrasRaw,
 			&mergeEnabled, &mergeCheckInterval, &mergeWindowSize, &mergeBatchLimit, &mergeMinSegmentAge, &mergeMinSegmentsToMerge, &mergeRollingEnabled, &mergeRollingDebounce,
-			&cam.ActivationState, &cam.StableID, &cam.ManualRecordingPaused,
+			&cam.ActivationState, &cam.StableID, &cam.ManualRecordingPaused, &cam.BindingRevision,
 		); err != nil {
 			return nil, err
 		}
@@ -395,10 +396,10 @@ func (d *DB) GetCameraIngestConfig(ctx context.Context, cameraID string) (*confi
 	cam := config.CameraConfig{ID: cameraID}
 	var raw, boundStream sql.NullString
 	var bindingCount int
-	err := d.queryRowContext(ctx, `SELECT c.protocol, c.extras_json, MIN(b.stream_id), COUNT(b.stream_id)
+	err := d.queryRowContext(ctx, `SELECT c.protocol, c.extras_json, MIN(b.stream_id), COUNT(b.stream_id), COALESCE(MIN(b.binding_revision),'')
 		FROM cameras c LEFT JOIN stream_bindings b ON b.camera_id = c.id
 		WHERE c.id = ? GROUP BY c.id, c.protocol, c.extras_json`, cameraID).
-		Scan(&cam.Protocol, &raw, &boundStream, &bindingCount)
+		Scan(&cam.Protocol, &raw, &boundStream, &bindingCount, &cam.BindingRevision)
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}

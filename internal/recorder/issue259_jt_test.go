@@ -59,9 +59,39 @@ func TestIssue259JTBurst(t *testing.T) {
 	require.NoError(t, e)
 	w := NewGroupWriter(store, db, nil, nil, time.Minute)
 	defer w.Close()
-	w.SetShouldWrite(func(string) bool { return true })
+	w.SetShouldWrite(func(string) bool { return false })
 	w.RequireAudio(true)
 	w.AttachCamera(config.CameraConfig{ID: "C", StreamID: key.StreamName, Protocol: "rtsp", Encoding: "h264", AudioEnabled: true, Enabled: true})
+	// Run the actual scheduler against SQLite; only the online stream list
+	// and the app's camera-to-group wiring are fixture adapters.
+	tasks := NewTaskManager(nil, store, db, nil, nil, time.Minute)
+	defer tasks.StopAll()
+	scheduler := NewRecordingScheduler(db)
+	scheduler.SetTasks(tasks)
+	scheduler.SetAliveStreams(func(context.Context) ([]string, error) { return []string{key.StreamName}, nil })
+	scheduler.SetWriteSwitch(func(_ context.Context, stream string, on bool) (bool, bool) {
+		require.Equal(t, key.StreamName, stream)
+		w.SetStreamWriting("C", stream, on)
+		return true, false
+	})
+	eventActive := false
+	scheduler.SetEventActive(func(id string) bool { return eventActive && id == key.StreamName })
+	check := func(want bool) {
+		require.False(t, scheduler.check(ctx))
+		attached, writing := w.State("C")
+		require.True(t, attached)
+		require.Equal(t, want, writing)
+		require.Empty(t, tasks.RunningIDs())
+	}
+	check(false)
+	require.NoError(t, db.UpsertRecordingPlan(ctx, &storage.RecordingPlan{StreamID: key.StreamName, Mode: storage.RecordingModeContinuous, Enabled: true}))
+	check(true)
+	generation := w.sessions["C"]
+	eventActive = true
+	check(true)
+	require.NoError(t, db.UpsertRecordingPlan(ctx, &storage.RecordingPlan{StreamID: key.StreamName, Mode: storage.RecordingModeEvent, Enabled: true}))
+	check(true)
+	require.Same(t, generation, w.sessions["C"])
 	host := jtFixture{&bridgeRecordingPublisher{group: group, ready: make(chan struct{})}, make(chan struct{})}
 	server := jt.NewServer("127.0.0.1:0", host)
 	go server.Run(ctx)
@@ -100,6 +130,8 @@ func TestIssue259JTBurst(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal("JT publisher did not drain")
 	}
+	eventActive = false
+	check(false)
 	w.Close()
 	rows, e := db.ListRecordings(ctx, model.RecordingFilter{CameraID: "C", StreamID: key.StreamName})
 	require.NoError(t, e)

@@ -1664,16 +1664,20 @@ func (h *Handler) handleCreateStream(w http.ResponseWriter, r *http.Request) {
 		InputMode: inputMode,
 		SourceURL: sourceURL,
 	}
+	var started *media.StreamSession
 	if inputMode == storage.CreatedStreamPull {
-		if _, err := h.startCreatedPull(ctx, created); err != nil {
-			logger.Error("start created pull failed", "stream_id", streamID, "err", err)
+		var startErr error
+		if started, startErr = h.startCreatedPull(ctx, created); startErr != nil {
+			logger.Error("start created pull failed", "stream_id", streamID, "err", startErr)
 			writeError(w, http.StatusBadGateway, "failed to start pull")
 			return
 		}
 	}
 	if err := h.db.InsertCreatedStream(ctx, created); err != nil {
-		if inputMode == storage.CreatedStreamPull {
-			_ = h.mediaEngine.StopPull(ctx, streamID)
+		if started != nil && started.SessionID != "" {
+			if stopErr := media.StopPullSession(ctx, h.mediaEngine, streamID, started.SessionID); stopErr != nil {
+				logger.Warn("created relay rollback failed", "stream_id", streamID, "error", stopErr)
+			}
 		}
 		if storage.IsUniqueViolation(err) {
 			writeError(w, http.StatusConflict, "stream already exists")

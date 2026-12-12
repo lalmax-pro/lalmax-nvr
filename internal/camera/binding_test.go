@@ -151,3 +151,21 @@ func TestBindingAuditRecoversMissedCommitsWhilePaused(t *testing.T) {
 	require.Nil(t, cm.GetRecorder(id))
 	require.Equal(t, 1, kicks)
 }
+
+func TestIssue259AuditMissedABA(t *testing.T) {
+	cm, _, db, _ := newTestManager(t)
+	ctx := context.Background()
+	id, err := cm.AddCamera(ctx, config.CameraConfig{ID: "aba", Protocol: "rtsp", Encoding: "h264", URL: "rtsp://127.0.0.1:1/live", Enabled: true, ActivationState: config.ActivationPending})
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, cm.Stop()) })
+	require.NoError(t, cm.SetCameraStream(ctx, id, "A"))
+	cm.auditBindings(ctx)
+	kicks := 0
+	cm.SetRecordingReconciler(func() { kicks++ })
+	for _, stream := range []string{"B", "A"} {
+		require.NoError(t, db.SetCameraStream(ctx, id, stream))
+	}
+	cm.auditBindings(ctx)
+	cm.auditBindings(ctx)
+	require.Equal(t, 1, kicks, "missed ABA must reconcile exactly once")
+}

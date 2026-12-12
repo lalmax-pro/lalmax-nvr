@@ -149,3 +149,51 @@ func TestSchedulerRetriesPendingWriterHandoff(t *testing.T) {
 	require.False(t, s.check(ctx))
 	require.False(t, tasks.HasWriter(id))
 }
+
+func TestIssue259SchedulerOwnerABA(t *testing.T) {
+	ctx := context.Background()
+	const id = "aba-stream"
+	engine := &stubTaskEngine{info: &media.StreamInfo{StreamID: id, VideoCodec: "h265", Active: true}}
+	s := NewRecordingScheduler(&covStateRepo{desired: map[string]bool{id: true}})
+	s.SetAliveStreams(func(context.Context) ([]string, error) { return []string{id}, nil })
+	tasks := NewTaskManager(engine, nil, nil, nil, nil, time.Second)
+	t.Cleanup(tasks.StopAll)
+	s.SetTasks(tasks)
+	revision := "before"
+	tasks.SetOwnerFunc(func(string) StreamOwner { return StreamOwner{CameraID: "C", BindingRevision: revision} })
+	require.False(t, s.check(ctx))
+	first := tasks.Recorder(id)
+	require.NotNil(t, first)
+	revision = "after"
+	require.False(t, s.check(ctx))
+	current := tasks.Recorder(id)
+	require.NotNil(t, current)
+	require.NotSame(t, first, current)
+	require.False(t, s.check(ctx))
+	require.Same(t, current, tasks.Recorder(id))
+}
+
+func TestIssue259SchedulerStaleScan(t *testing.T) {
+	ctx := context.Background()
+	const id = "same-stream"
+	engine := &stubTaskEngine{info: &media.StreamInfo{StreamID: id, VideoCodec: "h264", Active: true}}
+	s := NewRecordingScheduler(&covStateRepo{desired: map[string]bool{id: true}})
+	tasks := NewTaskManager(engine, nil, nil, nil, nil, time.Second)
+	t.Cleanup(tasks.StopAll)
+	s.SetTasks(tasks)
+	require.NoError(t, tasks.Ensure(ctx, id))
+	var replacement model.Recorder
+	s.SetAliveStreams(func(context.Context) ([]string, error) {
+		require.NoError(t, tasks.Stop(ctx, id, ReasonStreamDown))
+		require.NoError(t, tasks.Ensure(ctx, id))
+		replacement = tasks.Recorder(id)
+		return nil, nil // stale snapshot captured before reconnect
+	})
+	s.check(ctx)
+	require.NotNil(t, replacement)
+	require.NotNil(t, tasks.Recorder(id), "stale scan must not tear down the successor")
+	require.Same(t, replacement, tasks.Recorder(id))
+	s.SetAliveStreams(func(context.Context) ([]string, error) { return nil, nil })
+	s.check(ctx)
+	require.Nil(t, tasks.Recorder(id), "fresh scan must still stop a departed stream")
+}

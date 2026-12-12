@@ -3,6 +3,7 @@ package storage
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"time"
 
@@ -254,8 +255,16 @@ func (d *DB) GrowMergedRecording(ctx context.Context, rec *model.Recording, dele
 	if archived {
 		return fmt.Errorf("merge owner archived")
 	}
-	res, err := tx.ExecContext(ctx, `UPDATE recordings SET ended_at=?, duration=?, file_size=?, frame_count=? WHERE id=? AND COALESCE(locked,0)=0 AND COALESCE(archived,0)=0;`,
-		timeToDB(rec.EndedAt), rec.Duration, rec.FileSize, rec.FrameCount, rec.ID)
+	var snapshot any
+	if rec.Source != nil {
+		raw, e := json.Marshal(rec.Source)
+		if e != nil {
+			return e
+		}
+		snapshot = string(raw)
+	}
+	res, err := tx.ExecContext(ctx, `UPDATE recordings SET ended_at=?, duration=?, file_size=?, frame_count=?,source_snapshot=COALESCE(?,source_snapshot) WHERE id=? AND COALESCE(locked,0)=0 AND COALESCE(archived,0)=0;`,
+		timeToDB(rec.EndedAt), rec.Duration, rec.FileSize, rec.FrameCount, snapshot, rec.ID)
 	if err != nil {
 		return err
 	}

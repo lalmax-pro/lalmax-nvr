@@ -259,8 +259,9 @@ func (cfg MediaConfig) ValidateRTSPAuth() error {
 }
 
 type CameraConfig struct {
-	ID   string `yaml:"id"`
-	Name string `yaml:"name"`
+	BindingRevision string `yaml:"-" json:"-"` // Runtime fence, sourced only from the binding index.
+	ID              string `yaml:"id"`
+	Name            string `yaml:"name"`
 	// StreamID is the lalmax group name when it differs from the camera ID
 	// (promoted push streams, explicit bindings). Empty means camera ID.
 	StreamID             string                 `yaml:"stream_id,omitempty" json:"stream_id,omitempty"`

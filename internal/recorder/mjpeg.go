@@ -26,15 +26,16 @@ var mjpegLogger = slog.Default().With("component", "mjpeg-recorder")
 
 // MJPEGConfig holds configuration for the MJPEG recorder.
 type MJPEGConfig struct {
-	StreamID       string
-	CameraID       string
-	RTSPURL        string
-	SegmentDur     time.Duration
-	SampleInterval int // if >1, only save every Nth frame
-	DB             RecordingDB
-	MaxBackoff     time.Duration // Deprecated: no longer used, tiered backoff is used instead
-	InitBackoff    time.Duration // Deprecated: no longer used, tiered backoff is used instead
-	EventBus       *event.EventBus
+	BindingRevision string
+	StreamID        string
+	CameraID        string
+	RTSPURL         string
+	SegmentDur      time.Duration
+	SampleInterval  int // if >1, only save every Nth frame
+	DB              RecordingDB
+	MaxBackoff      time.Duration // Deprecated: no longer used, tiered backoff is used instead
+	InitBackoff     time.Duration // Deprecated: no longer used, tiered backoff is used instead
+	EventBus        *event.EventBus
 }
 
 // MJPEGRecorder records Motion-JPEG video from an RTSP source.
@@ -264,6 +265,7 @@ func (r *MJPEGRecorder) connectAndRecord(ctx context.Context) (error, bool) {
 	}
 
 	r.begin(r.store, r.cfg.CameraID, r.cfg.StreamID, "rtsp-mjpeg")
+	r.obs.ExpectRevision(r.cfg.BindingRevision)
 	defer r.finish(r.closeCurrentSegment)
 	r.frameCh = make(chan jpegFrame, DefaultRingBufCap)
 	r.dropped.Store(0)

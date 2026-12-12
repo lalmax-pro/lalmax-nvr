@@ -95,7 +95,7 @@ func MergeMJPEGSegments(ctx context.Context, segments []*model.Recording, store 
 	// Step 6: Build the merged recording metadata.
 	merged := &model.Recording{
 		ID:       fmt.Sprintf("%d", time.Now().UnixNano()),
-		CameraID: cameraID, StreamID: segments[0].StreamID, Source: segments[0].Source,
+		CameraID: cameraID, StreamID: segments[0].StreamID, Source: mergedSource(segments),
 		GapReason:     segments[0].GapReason,
 		ReconnectedAt: segments[0].ReconnectedAt,
 		FilePath:      finalPath,

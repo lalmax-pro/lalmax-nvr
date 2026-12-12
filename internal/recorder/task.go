@@ -37,11 +37,12 @@ const (
 
 // StreamOwner describes who a record task writes as.
 type StreamOwner struct {
-	CameraID     string
-	Name         string
-	Encoding     string
-	AudioEnabled bool
-	RTSPURL      string
+	BindingRevision string
+	CameraID        string
+	Name            string
+	Encoding        string
+	AudioEnabled    bool
+	RTSPURL         string
 }
 
 // StreamOwnerFunc resolves a stream to a recording owner. CameraID may equal StreamID for plan-only streams.
@@ -512,6 +513,14 @@ func (m *TaskManager) OnDeviceStopped(ctx context.Context, _, streamID string) {
 	_ = m.Stop(ctx, streamID, ReasonDeviceStopped)
 }
 
+// StopObservedPublisher retires only the task sampled before confirming
+// that its publisher disappeared. A missing task is not a wildcard.
+func (m *TaskManager) StopObservedPublisher(ctx context.Context, streamID string, expected model.Recorder) {
+	if expected != nil {
+		_ = m.stop(ctx, streamID, ReasonStreamDown, expected)
+	}
+}
+
 // OnStreamDown stops recording for a departed publisher.
 func (m *TaskManager) OnStreamDown(ctx context.Context, streamID string) {
 	m.ObservePublisher(ctx, streamID, recording.StreamDown)
@@ -551,18 +560,18 @@ func (m *TaskManager) retireStaleOwner(ctx context.Context, streamID string) (bo
 	if rec == nil || explicit {
 		return false, nil
 	}
-	var ownerID string
+	var ownerID, revision string
 	switch r := rec.(type) {
 	case *pullRecorder:
-		ownerID = r.owner.CameraID
+		ownerID, revision = r.owner.CameraID, r.owner.BindingRevision
 	case *H264Recorder:
-		ownerID = r.cfg.CameraID
+		ownerID, revision = r.cfg.CameraID, r.cfg.BindingRevision
 	case *H265Recorder:
-		ownerID = r.cfg.CameraID
+		ownerID, revision = r.cfg.CameraID, r.cfg.BindingRevision
 	default:
 		return false, nil
 	}
-	if ownerID == m.streamOwner(streamID).CameraID {
+	if current := m.streamOwner(streamID); ownerID == current.CameraID && revision == current.BindingRevision {
 		return false, nil
 	}
 	return true, m.stop(ctx, streamID, ReasonUnbind, rec)
@@ -652,9 +661,9 @@ func (m *TaskManager) newRecorder(ctx context.Context, streamID string) (model.R
 		sid := streamID
 		frameSource = func(ctx context.Context) (media.FrameSubscription, error) {
 			return m.engine.SubscribeFrames(ctx, media.SubscribeFramesRequest{
-				StreamID:        sid,
-				AppName:         "live",
-				H264AccessUnits: encoding == string(model.FormatH264),
+				StreamID:         sid,
+				AppName:          "live",
+				VideoAccessUnits: true,
 			})
 		}
 	}
@@ -683,7 +692,7 @@ func (m *TaskManager) newRecorder(ctx context.Context, streamID string) (model.R
 	}
 	switch encoding {
 	case string(model.FormatH264):
-		return NewH264Recorder(H264Config{RequireAudio: !allowVideoOnly, ExpectedAudio: profile.Audio,
+		return NewH264Recorder(H264Config{BindingRevision: owner.BindingRevision, RequireAudio: !allowVideoOnly, ExpectedAudio: profile.Audio,
 			CameraID:                 owner.CameraID,
 			StreamID:                 streamID,
 			RTSPURL:                  owner.RTSPURL,
@@ -697,7 +706,7 @@ func (m *TaskManager) newRecorder(ctx context.Context, streamID string) (model.R
 			Adaptive:                 gate,
 		}, m.store, m.metrics), nil
 	case string(model.FormatH265):
-		return NewH265Recorder(H265Config{RequireAudio: !allowVideoOnly, ExpectedAudio: profile.Audio,
+		return NewH265Recorder(H265Config{BindingRevision: owner.BindingRevision, RequireAudio: !allowVideoOnly, ExpectedAudio: profile.Audio,
 			CameraID:        owner.CameraID,
 			StreamID:        streamID,
 			RTSPURL:         owner.RTSPURL,

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"maps"
 	"sync"
 	"time"
 
@@ -192,6 +193,11 @@ func (s *RecordingScheduler) check(ctx context.Context) bool {
 	if tasks == nil {
 		return false
 	}
+	// Pin instances before reading plans and publisher state: a stale scan
+	// is never authority to stop a task created during either remote read.
+	tasks.mu.Lock()
+	running := maps.Clone(tasks.tasks)
+	tasks.mu.Unlock()
 	if planner != nil {
 		if err := planner.Refresh(ctx); err != nil {
 			schedLogger.Error("failed to refresh recording plans", "error", err)
@@ -225,7 +231,7 @@ func (s *RecordingScheduler) check(ctx context.Context) bool {
 			}
 		}
 	}
-	running := tasks.RunningIDs()
+
 	span.SetAttributes(
 		attribute.Int("nvr.recording.desired_stream_count", len(desired)),
 		attribute.Int("nvr.media.alive_stream_count", len(aliveSet)),
@@ -236,12 +242,16 @@ func (s *RecordingScheduler) check(ctx context.Context) bool {
 	for id := range aliveSet {
 		streams[id] = false
 	}
-	for _, id := range running {
+	for id := range running {
 		streams[id] = true
 	}
 
 	retry := false
 	for id, taskRunning := range streams {
+		if tasks.Recorder(id) != running[id] {
+			retry = true
+			continue
+		}
 		state := recording.StreamUnknown
 		if aliveKnown {
 			state = recording.StreamDown
@@ -289,8 +299,8 @@ func (s *RecordingScheduler) check(ctx context.Context) bool {
 		case recording.RecordingInactive:
 			reason = ReasonPlanInactive
 		}
-		if reason != "" {
-			if err := tasks.Stop(ctx, id, reason); err != nil {
+		if reason != "" && running[id] != nil {
+			if err := tasks.stop(ctx, id, reason, running[id]); err != nil {
 				schedLogger.Debug("record task stop failed", "stream_id", id, "reason", reason, "error", err)
 			}
 		}

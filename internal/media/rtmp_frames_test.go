@@ -126,3 +126,20 @@ func TestRtmpH264AccessUnitKeepsAllSlices(t *testing.T) {
 	require.Equal(t, [][]byte{first, second}, frames[0].NALUs)
 	require.Len(t, rtmpMsgToFrames(msg), 2)
 }
+
+func TestIssue259HEVCAccessUnit(t *testing.T) {
+	nals := [][]byte{{0x26, 1, 0x80}, {0x26, 1, 0x01}}
+	payload := []byte{0x1c, 1, 0xff, 0xff, 0xd8}
+	for _, n := range nals {
+		payload = binary.BigEndian.AppendUint32(payload, uint32(len(n)))
+		payload = append(payload, n...)
+	}
+	msg := base.RtmpMsg{Header: base.RtmpHeader{MsgTypeId: 9, TimestampAbs: 120}, Payload: payload}
+	frames := rtmpMsgToFramesMode(msg, true)
+	require.Len(t, frames, 1)
+	require.Equal(t, nals, frames[0].NALUs)
+	require.Equal(t, 120*time.Millisecond, frames[0].DTS)
+	require.Equal(t, 80*time.Millisecond, frames[0].PTS)
+	require.True(t, frames[0].IsKey)
+	require.Len(t, rtmpMsgToFrames(msg), 2)
+}

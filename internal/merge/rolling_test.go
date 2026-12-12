@@ -39,8 +39,9 @@ func TestMergeHour_AppendsPendingToBucket(t *testing.T) {
 	camID := "cam-roll"
 	require.NoError(t, env.db.UpsertCamera(ctx, camID, "Roll", "rtsp", "h264", "rtsp://x", "", "", true, "", "", "", "tcp"))
 
-	p1 := env.insertMergeableRecording(t, "p1", camID, hour.Add(1*time.Minute), hour.Add(90*time.Second))
-	p2 := env.insertMergeableRecording(t, "p2", camID, hour.Add(90*time.Second), hour.Add(120*time.Second))
+	src := &model.RecordingSource{SessionID: "original"}
+	p1 := env.insertMergeableRecording(t, "p1", camID, hour.Add(1*time.Minute), hour.Add(90*time.Second), src)
+	p2 := env.insertMergeableRecording(t, "p2", camID, hour.Add(90*time.Second), hour.Add(120*time.Second), &model.RecordingSource{SessionID: "original", TailEstimated: true})
 	_ = p1
 	_ = p2
 	first, err := env.db.GetRecording(ctx, "p1")
@@ -60,6 +61,7 @@ func TestMergeHour_AppendsPendingToBucket(t *testing.T) {
 	require.True(t, recs[0].Merged)
 	require.Equal(t, first.GapReason, recs[0].GapReason)
 	require.True(t, first.ReconnectedAt.Equal(recs[0].ReconnectedAt))
+	require.True(t, recs[0].Source.TailEstimated, "merged tail belongs to p2")
 	bucketID := recs[0].ID
 	bucketPath := recs[0].FilePath
 	infoBefore, err := ParseSegmentTables(bucketPath)
@@ -71,7 +73,7 @@ func TestMergeHour_AppendsPendingToBucket(t *testing.T) {
 	payloadEnd := int(infoBefore.MdatOffset + infoBefore.MdatSize)
 	require.Greater(t, payloadEnd, payloadStart)
 
-	env.insertMergeableRecording(t, "p3", camID, hour.Add(120*time.Second), hour.Add(150*time.Second))
+	env.insertMergeableRecording(t, "p3", camID, hour.Add(120*time.Second), hour.Add(150*time.Second), src)
 	require.NoError(t, mgr.MergeHour(ctx, camID, hour.Add(5*time.Minute)))
 
 	recs, err = env.db.ListRecordings(ctx, model.RecordingFilter{CameraID: camID})
@@ -80,6 +82,7 @@ func TestMergeHour_AppendsPendingToBucket(t *testing.T) {
 	require.True(t, recs[0].Merged)
 	require.Equal(t, first.GapReason, recs[0].GapReason)
 	require.True(t, first.ReconnectedAt.Equal(recs[0].ReconnectedAt))
+	require.False(t, recs[0].Source.TailEstimated, "appended tail belongs to p3")
 	require.Equal(t, bucketID, recs[0].ID)
 	require.Equal(t, bucketPath, recs[0].FilePath)
 	require.Equal(t, 6, recs[0].FrameCount)

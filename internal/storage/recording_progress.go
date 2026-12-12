@@ -37,6 +37,8 @@ type WriterObservation struct {
 	key            recordingKey
 	generation     uint64
 	retired        bool
+	revision       string
+	pinned         bool
 }
 
 func (m *Manager) BeginWriter(camera, stream, route string) *WriterObservation {
@@ -73,6 +75,29 @@ func (m *Manager) BeginWriter(camera, stream, route string) *WriterObservation {
 	}
 	b.pending[stream][o] = struct{}{}
 	return o
+}
+
+// ExpectRevision pins the scheduled owner before any media arrives.
+func (o *WriterObservation) ExpectRevision(revision string) *WriterObservation {
+	if revision != "" {
+		o.CheckRevision(revision)
+	}
+	return o
+}
+
+// CheckRevision pins legacy callers on first open, including an unbound stream.
+// Subsequent opens must never silently adopt another binding generation.
+func (o *WriterObservation) CheckRevision(revision string) bool {
+	if o == nil {
+		return true
+	}
+	o.book.Lock()
+	defer o.book.Unlock()
+	if !o.pinned {
+		o.revision = revision
+		o.pinned = true
+	}
+	return o.revision == revision
 }
 
 // Admit is the packet acceptance point shared by group, pull and RTSP

@@ -38,6 +38,11 @@ func TestCreateCameraWithBindingRollsBackOnBindingWriteFailure(t *testing.T) {
 	stored, err := db.ListCameraConfigs(ctx)
 	require.NoError(t, err)
 	cam.StreamID = "alias"
+	binding, err = db.GetStreamBinding(ctx, "alias")
+	require.NoError(t, err)
+	require.NotNil(t, binding)
+	require.NotEmpty(t, binding.Revision)
+	cam.BindingRevision = binding.Revision
 	require.Equal(t, []config.CameraConfig{cam}, stored)
 	row, err := db.GetCamera(ctx, cam.ID)
 	require.NoError(t, err)

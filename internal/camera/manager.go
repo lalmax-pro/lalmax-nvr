@@ -65,16 +65,17 @@ type CameraUpdate struct {
 const streamRecordingProtocol = "stream"
 
 type CameraManager struct {
-	cfg         *config.Config
-	store       *storage.Manager
-	db          storage.CameraManagerRepository
-	configPath  string
-	recorders   map[string]model.Recorder // camera_id → Recorder
-	metrics     *metrics.Metrics
-	mergeMgr    *merge.MergeManager // segment merge manager (nil = no merge)
-	healthMgr   *health.Manager     // health monitoring (nil when disabled)
-	eventBus    *event.EventBus
-	mediaEngine media.Engine
+	cfg          *config.Config
+	store        *storage.Manager
+	db           storage.CameraManagerRepository
+	configPath   string
+	recorders    map[string]model.Recorder // camera_id → Recorder
+	metrics      *metrics.Metrics
+	mergeMgr     *merge.MergeManager // segment merge manager (nil = no merge)
+	healthMgr    *health.Manager     // health monitoring (nil when disabled)
+	eventBus     *event.EventBus
+	mediaEngine  media.Engine
+	pullSessions sync.Map // [camera,stream] -> session ID; never infer ownership from a stream name
 	// shouldRecordStream reports the plan-driven recording state for a stream.
 	// The bool is false when no plan state is available (fallback to mode).
 	shouldRecordStream func(streamID string) (bool, bool)
@@ -513,7 +514,7 @@ func (cm *CameraManager) createRecorder(cam config.CameraConfig, segDur time.Dur
 		case string(model.FormatMJPEG):
 			logger.Warn("MJPEG recording uses direct camera pull (lalmax does not relay MJPEG)",
 				"camera_id", cam.ID)
-			mjpegCfg := recorder.MJPEGConfig{
+			mjpegCfg := recorder.MJPEGConfig{BindingRevision: cam.BindingRevision,
 				StreamID:       cm.ingestStreamID(cam),
 				CameraID:       cam.ID,
 				RTSPURL:        cam.URL,
@@ -532,7 +533,7 @@ func (cm *CameraManager) createRecorder(cam config.CameraConfig, segDur time.Dur
 		}
 		logger.Warn("HTTP/JPEG recording uses direct camera pull (lalmax does not relay HTTP/JPEG)",
 			"camera_id", cam.ID)
-		httpJpegCfg := recorder.HTTPJPEGConfig{
+		httpJpegCfg := recorder.HTTPJPEGConfig{BindingRevision: cam.BindingRevision,
 			StreamID:   cm.ingestStreamID(cam),
 			CameraID:   cam.ID,
 			URL:        cam.URL,
@@ -1743,6 +1744,9 @@ func (cm *CameraManager) AddCameraWithMetadata(ctx context.Context, cam config.C
 		if err := cm.db.CreateCameraWithBinding(ctx, cam, meta); err != nil {
 			return "", err
 		}
+		if b, e := cm.db.GetBindingByCameraID(ctx, cam.ID); e == nil && b != nil && b.StreamID == config.IngestStreamID(cam) {
+			cam.BindingRevision = b.Revision
+		}
 	}
 
 	cm.mu.Lock()
@@ -2497,8 +2501,9 @@ func (cm *CameraManager) startMediaPullLocked(ctx context.Context, cam config.Ca
 	}
 	// Convert AutoStopNoViewSec from config to duration
 	autoStopNoView := time.Duration(cm.cfg.Streaming.AutoStopNoViewSec) * time.Second
-	_, err = cm.mediaEngine.StartPull(ctx, media.StartPullRequest{
-		StreamID:       cm.ingestStreamID(cam),
+	stream := cm.ingestStreamID(cam)
+	session, err := cm.mediaEngine.StartPull(ctx, media.StartPullRequest{
+		StreamID:       stream,
 		AppName:        "live",
 		SourceURL:      sourceURL,
 		Transport:      cameraRTSPTransport(cam),
@@ -2514,7 +2519,28 @@ func (cm *CameraManager) startMediaPullLocked(ctx context.Context, cam config.Ca
 		}
 		return err
 	}
+	if session != nil && session.SessionID != "" {
+		cm.pullSessions.Store([2]string{cam.ID, stream}, session.SessionID)
+	}
 	return nil
+}
+
+// Legacy relay control is name-only. Verify the session immediately before
+// stopping it, and never claim another camera's relay or a duplicate start.
+func (cm *CameraManager) stopOwnedPull(ctx context.Context, camera, stream string) error {
+	key := [2]string{camera, stream}
+	id, owned := cm.pullSessions.Load(key)
+	if !owned {
+		if _, real := cm.mediaEngine.(media.SessionStopper); real {
+			return nil
+		}
+		return cm.mediaEngine.StopPull(ctx, stream)
+	}
+	err := media.StopPullSession(ctx, cm.mediaEngine, stream, id.(string))
+	if err == nil || media.IsRelayPullNotFound(err) {
+		cm.pullSessions.CompareAndDelete(key, id)
+	}
+	return err
 }
 
 // isDupInStreamError checks if the error is a duplicate in-stream error from lalmax.
@@ -2531,15 +2557,17 @@ func (cm *CameraManager) stopMediaPullLocked(ctx context.Context, cameraID strin
 	}
 	streamID := cameraID
 	if cm.db != nil {
-		if b, err := cm.db.GetBindingByCameraID(ctx, cameraID); err == nil && b != nil && b.StreamID != "" {
+		if b, err := cm.db.GetBindingByCameraID(ctx, cameraID); err != nil {
+			return err
+		} else if b != nil && b.StreamID != "" {
 			streamID = b.StreamID
 		}
 	}
-	if err := cm.mediaEngine.StopPull(ctx, streamID); err != nil && !isMediaStreamNotFound(err) {
+	if err := cm.stopOwnedPull(ctx, cameraID, streamID); err != nil && !isMediaStreamNotFound(err) {
 		return err
 	}
 	if streamID != cameraID {
-		if err := cm.mediaEngine.StopPull(ctx, cameraID); err != nil && !isMediaStreamNotFound(err) {
+		if err := cm.stopOwnedPull(ctx, cameraID, cameraID); err != nil && !isMediaStreamNotFound(err) {
 			return err
 		}
 	}
@@ -2552,7 +2580,7 @@ func (cm *CameraManager) stopMediaPullStreamsLocked(ctx context.Context, streamI
 		return nil
 	}
 	stop := func(id string) error {
-		err := cm.mediaEngine.StopPull(ctx, id)
+		err := cm.stopOwnedPull(ctx, cameraID, id)
 		if media.IsRelayPullNotFound(err) {
 			return nil
 		}
@@ -3067,19 +3095,40 @@ func (cm *CameraManager) handleStreamEvent(ctx context.Context, ev media.Event) 
 		return
 	}
 	defer cm.kickRecording()
-	if tasks := cm.recordTaskManager(); tasks != nil {
-		tasks.ObservePublisher(ctx, ev.StreamID, state)
+	if ev.AppName != "" && ev.AppName != "live" {
+		return
 	}
-
+	tasks := cm.recordTaskManager()
+	task := tasks.Recorder(ev.StreamID)
 	cm.mu.RLock()
+	engine := cm.mediaEngine
+	var local model.Recorder
 	cam := cm.getCameraConfigByStream(ev.StreamID)
 	var camCopy config.CameraConfig
 	var found bool
 	if cam != nil {
 		camCopy = *cam
+		local = cm.recorders[cam.ID]
 		found = true
 	}
 	cm.mu.RUnlock()
+	if state == recording.StreamDown {
+		// Hooks are hints, not teardown commands. Snapshot instances before the
+		// remote read so a concurrent reconnect cannot be stopped by a late event.
+		if engine != nil {
+			probe, cancel := context.WithTimeout(ctx, 2*time.Second)
+			info, err := engine.GetStream(probe, ev.StreamID)
+			cancel()
+			if err != nil || (info != nil && (info.Active || info.Publisher != nil)) {
+				return
+			}
+		}
+		if task != nil {
+			tasks.StopObservedPublisher(ctx, ev.StreamID, task)
+		}
+	} else if tasks != nil {
+		tasks.ObservePublisher(ctx, ev.StreamID, state)
+	}
 	if !found || cm.RecordsViaTask(camCopy) {
 		return
 	}
@@ -3089,8 +3138,26 @@ func (cm *CameraManager) handleStreamEvent(ctx context.Context, ev media.Event) 
 		if camCopy.Protocol == "xiaomi" {
 			return
 		}
-		logger.Info("stream went offline, stopping recorder", "camera_id", camCopy.ID, "stream_id", ev.StreamID, "event", ev.Type)
-		cm.StopCamera(ctx, camCopy.ID)
+		if local == nil {
+			return
+		}
+		unlock := cm.lockCamera(camCopy.ID)
+		defer unlock()
+		cm.mu.RLock()
+		current := cm.getCameraConfigByStream(ev.StreamID)
+		matches := current != nil && current.ID == camCopy.ID && current.BindingRevision == camCopy.BindingRevision && cm.recorders[camCopy.ID] == local
+		cm.mu.RUnlock()
+		if !matches || stopDetachedRecorder(camCopy.ID, local) != nil {
+			return
+		}
+		cm.mu.Lock()
+		if cm.recorders[camCopy.ID] == local {
+			cm.detachRecorderLocked(camCopy.ID)
+			if cm.metrics != nil {
+				cm.metrics.ActiveCameras.Dec()
+			}
+		}
+		cm.mu.Unlock()
 
 	case recording.StreamLive:
 		if camCopy.Protocol == "xiaomi" || !camCopy.Enabled {

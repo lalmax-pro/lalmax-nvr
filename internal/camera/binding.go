@@ -52,26 +52,33 @@ func (cm *CameraManager) setCameraStream(ctx context.Context, cameraID, streamID
 		logger.InfoContext(ctx, "camera binding committed", "state", "committed", "camera_id", cameraID, "stream_id", streamID)
 	}
 
-	cm.publishBindingHeld(ctx, cameraID, streamID)
+	revision := ""
+	if cm.db != nil {
+		if row, e := cm.db.GetBindingByCameraID(ctx, cameraID); e == nil && row != nil && row.StreamID == streamID {
+			revision = row.Revision
+		}
+	}
+	cm.publishBindingHeld(ctx, cameraID, streamID, revision)
 	return nil
 }
 
 // publishBindingHeld is shared by successful commits and missed notifications.
 // The caller holds the camera lifecycle lock. Never write a scan back to SQL.
-func (cm *CameraManager) publishBindingHeld(ctx context.Context, cameraID, streamID string) {
-	if cm.updateBindingHeld(ctx, cameraID, streamID) {
+func (cm *CameraManager) publishBindingHeld(ctx context.Context, cameraID, streamID, revision string) {
+	if cm.updateBindingHeld(ctx, cameraID, streamID, revision) {
 		_ = cm.applyCameraBindingHeld(ctx, cameraID, false)
 	}
 }
 
-func (cm *CameraManager) updateBindingHeld(ctx context.Context, cameraID, streamID string) bool {
+func (cm *CameraManager) updateBindingHeld(ctx context.Context, cameraID, streamID, revision string) bool {
 	cm.mu.Lock()
 	cam := cm.getCameraConfigByID(cameraID)
 	if cam == nil {
 		cm.mu.Unlock()
 		return false
 	}
-	changed := config.IngestStreamID(*cam) != streamID
+	changed := config.IngestStreamID(*cam) != streamID || cam.BindingRevision != revision
+	cam.BindingRevision = revision
 	cam.StreamID = streamID
 	current := *cam
 	writer := cm.groupWriter
@@ -156,11 +163,12 @@ func (cm *CameraManager) applyBoundRecorderHeld(ctx context.Context, cameraID st
 		if desired == nil {
 			return nil
 		}
-		if config.IngestStreamID(*cam) != desired.StreamID {
+		if config.IngestStreamID(*cam) != desired.StreamID || cam.BindingRevision != desired.BindingRevision {
 			if err := cm.db.CheckCameraStreamBinding(ctx, cameraID, desired.StreamID); err != nil {
 				return err
 			}
-			cm.updateBindingHeld(ctx, cameraID, desired.StreamID)
+			cm.updateBindingHeld(ctx, cameraID, desired.StreamID, desired.BindingRevision)
+			cam.BindingRevision = desired.BindingRevision
 			cam.StreamID = desired.StreamID
 		}
 	}
@@ -253,9 +261,9 @@ func (cm *CameraManager) auditBindings(parent context.Context) {
 		return
 	}
 	cm.mu.RLock()
-	active := make(map[string]string, len(cm.cfg.Cameras))
+	active := make(map[string][2]string, len(cm.cfg.Cameras))
 	for _, cam := range cm.cfg.Cameras {
-		active[cam.ID] = config.IngestStreamID(cam)
+		active[cam.ID] = [2]string{config.IngestStreamID(cam), cam.BindingRevision}
 	}
 	cm.mu.RUnlock()
 	for _, row := range rows {
@@ -263,7 +271,7 @@ func (cm *CameraManager) auditBindings(parent context.Context) {
 			return
 		}
 		id := row.CameraID
-		if stream, ok := active[id]; !ok || stream == row.StreamID {
+		if stream, ok := active[id]; !ok || stream == [2]string{row.StreamID, row.Revision} {
 			continue
 		}
 		lk := cm.cameraLock(id)
@@ -288,12 +296,12 @@ func (cm *CameraManager) auditBindingHeld(ctx context.Context, id string) {
 		logger.Warn("camera binding read failed", "camera_id", id, "error", err)
 		return
 	}
-	if desired == nil || desired.StreamID == config.IngestStreamID(*cam) {
+	if desired == nil || (desired.StreamID == config.IngestStreamID(*cam) && desired.BindingRevision == cam.BindingRevision) {
 		return
 	}
 	if err := cm.db.CheckCameraStreamBinding(ctx, id, desired.StreamID); err != nil {
 		logger.Warn("camera binding not confirmed", "camera_id", id, "error", err)
 		return
 	}
-	cm.publishBindingHeld(ctx, id, desired.StreamID)
+	cm.publishBindingHeld(ctx, id, desired.StreamID, desired.BindingRevision)
 }

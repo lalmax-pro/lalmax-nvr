@@ -55,6 +55,17 @@ func admitRTSPAudio(desc *description.Session, required bool, expected, codec st
 	return nil
 }
 
+func (s *recSession) breakAudio(reason string) {
+	s.closeSegment()
+	s.lastSound = time.Time{}
+	s.anchor = time.Time{}
+	s.videoStep = 0
+	s.gop = nil
+	s.flushed = false
+	s.pendingGap = reason
+	s.obs.Mark("gap", reason)
+}
+
 // The subscriber loop owns this gate. While the track is unknown, remember
 // only the bounded pre-roll; the first real packet releases the cached IDR.
 // Private G.726 has its own packet buffer and is checked at finalization.
@@ -62,22 +73,20 @@ func (s *recSession) audioReady(msg base.RtmpMsg, now time.Time) bool {
 	if !s.requireAudio || s.raw != nil || s.audioOnly {
 		return true
 	}
+	if !s.lastSound.IsZero() && now.Sub(s.lastSound) > 3*time.Second {
+		s.breakAudio("audio_stalled")
+	}
 	if msg.Header.MsgTypeId == base.RtmpTypeIdAudio {
 		af, ok := parseAudio(msg)
 		if !ok || (af.codec == "opus" && audioDuration(af) < 2500*time.Microsecond) {
-			s.closeSegment()
-			s.lastSound = time.Time{}
-			s.gop = nil
-			s.obs.Mark("gap", "unsupported_audio")
+			s.breakAudio("unsupported_audio")
 			return false
 		}
 		if af.isConfig {
 			if newAACSampleClock(af.config).rate == 0 {
-				s.closeSegment()
+				s.breakAudio("unsupported_audio_clock")
 				s.audioSeq = base.RtmpMsg{}
-				s.lastSound = time.Time{}
-				s.gop = nil
-				s.obs.Mark("gap", "unsupported_audio_clock")
+				s.aacConfig = nil
 				return false
 			}
 		} else {
@@ -89,12 +98,6 @@ func (s *recSession) audioReady(msg base.RtmpMsg, now time.Time) bool {
 			}
 			s.lastSound = now
 		}
-	}
-	if !s.lastSound.IsZero() && now.Sub(s.lastSound) > 3*time.Second {
-		s.closeSegment()
-		s.lastSound = time.Time{}
-		s.obs.Mark("gap", "audio_stalled")
-		s.gop = nil
 	}
 	if s.lastSound.IsZero() {
 		s.flushed = false

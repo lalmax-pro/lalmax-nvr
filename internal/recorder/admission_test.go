@@ -153,3 +153,29 @@ func TestEmbeddedAudioGate(t *testing.T) {
 	require.Nil(t, s.mux)
 	require.Equal(t, "unsupported_audio", st.RecordingProgress("audio", "s").LastGap)
 }
+
+func TestIssue259AudioGapRecovery(t *testing.T) {
+	s, sink := queueFixture(t)
+	s.audio, s.requireAudio = true, true
+	start := time.Now()
+	feed := func(ms uint32, video bool) {
+		msg := packet(8, ms, []byte{0x70, 1, 2, 3, 4, 5, 6, 7, 8})
+		if video {
+			msg = queueFrame(ms, true)
+		}
+		s.consume(queuedMedia{msg: msg, received: start.Add(time.Duration(ms) * time.Millisecond), writing: true})
+	}
+	feed(0, true)
+	feed(0, false)
+	// No video callback occurs during the interruption. The next audio packet
+	// must not overwrite the prior timestamp before the gap is detected.
+	feed(4000, false)
+	feed(4040, true)
+	feed(4040, false)
+	s.closeSegment()
+	require.Len(t, sink, 2)
+	first, second := <-sink, <-sink
+	require.Less(t, first.Duration, 1.0)
+	require.Equal(t, "audio_stalled", second.GapReason)
+	require.True(t, second.StartedAt.Equal(start.Add(4040*time.Millisecond)))
+}

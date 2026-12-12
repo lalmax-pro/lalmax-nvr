@@ -342,7 +342,7 @@ func (w *GroupWriter) AttachCameraContext(ctx context.Context, cam config.Camera
 	old := w.sessions[cam.ID]
 	w.mu.Unlock()
 	if old != nil {
-		if old.streamID == streamID && old.group == group && !old.stopped() && old.audio == cam.AudioEnabled {
+		if old.streamID == streamID && old.bindingRevision == cam.BindingRevision && old.group == group && !old.stopped() && old.audio == cam.AudioEnabled {
 			return
 		}
 		w.detachHeld(cam.ID)
@@ -351,7 +351,7 @@ func (w *GroupWriter) AttachCameraContext(ctx context.Context, cam config.Camera
 		return
 	}
 	w.nextSubID++
-	s := &recSession{obs: beginWriter(w.store, cam.ID, streamID, "embedded"),
+	s := &recSession{bindingRevision: cam.BindingRevision, obs: beginWriter(w.store, cam.ID, streamID, "embedded").ExpectRevision(cam.BindingRevision),
 		requireAudio: w.requireAudio && cam.AudioEnabled,
 		routeLog:     slog.With("camera_id", cam.ID, "stream_id", streamID, "route", "embedded", "generation", w.nextSubID),
 		cameraID:     cam.ID,

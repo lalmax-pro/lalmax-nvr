@@ -12,6 +12,7 @@ import (
 
 	"github.com/lalmax-pro/lalmax-nvr/internal/event"
 	"github.com/lalmax-pro/lalmax-nvr/internal/model"
+	"github.com/lalmax-pro/lalmax-nvr/internal/muxer"
 	"github.com/lalmax-pro/lalmax-nvr/internal/storage"
 )
 
@@ -101,6 +102,20 @@ func verifyStart(path string) error {
 	return errors.New("no decodable first frame")
 }
 
+func snapshotTracks(src *model.RecordingSource, m *muxer.MP4Muxer, raw bool) {
+	src.TrackHash = m.TrackHash()
+	video, audio := m.SampleTimescales()
+	if video != 0 {
+		src.VideoClock = model.TrackClock{TimebaseHz: video, Source: src.Clock, Valid: true}
+	}
+	if audio != 0 {
+		src.AudioClock = model.TrackClock{TimebaseHz: audio, Source: "sample_table", Valid: true}
+	}
+	if raw {
+		src.AudioClock = model.TrackClock{TimebaseHz: 8000, Source: "g726_packet_samples", Valid: true}
+	}
+}
+
 func sourceAtOpen(obs *storage.WriterObservation, db any, cam, stream string) (*model.RecordingSource, error) {
 	source := obs.Snapshot()
 	if source == nil {
@@ -134,6 +149,9 @@ func sourceAtOpen(obs *storage.WriterObservation, db any, cam, stream string) (*
 				return nil, e
 			}
 			if current == nil && cam == streamIDOrCameraID(stream, cam) {
+				if !obs.CheckRevision("") {
+					return nil, storage.ErrCameraStreamBindingChanged
+				}
 				return source, nil
 			}
 			if current == nil || current.StreamID != streamIDOrCameraID(stream, cam) {
@@ -141,6 +159,9 @@ func sourceAtOpen(obs *storage.WriterObservation, db any, cam, stream string) (*
 			}
 			source.BindingRevision = current.Revision
 		}
+	}
+	if !obs.CheckRevision(source.BindingRevision) {
+		return nil, storage.ErrCameraStreamBindingChanged
 	}
 	return source, nil
 }

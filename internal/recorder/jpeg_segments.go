@@ -69,6 +69,7 @@ func (s *jpegSegments) write(f jpegFrame, store SegmentStore, db RecordingDB, ca
 		if source != nil {
 			source.Clock = "capture"
 			source.TrackHash = track
+			source.VideoClock = model.TrackClock{TimebaseHz: 1000000000, Source: "capture", Valid: true}
 		}
 		if !s.obs.Admit() {
 			return 0, nil

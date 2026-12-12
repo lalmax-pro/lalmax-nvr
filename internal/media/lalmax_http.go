@@ -132,6 +132,62 @@ func (e *LalmaxHTTP) Ready(ctx context.Context) error {
 	var resp lalResp[json.RawMessage]
 	return e.getJSON(ctx, "/api/stat/lal_info", nil, &resp)
 }
+
+// SessionStopper identifies adapters that support guarded cleanup.
+type SessionStopper interface {
+	StopPullSession(context.Context, string, string) error
+}
+
+// StopPullSession is for automatic cleanup, not explicit operator teardown.
+func StopPullSession(ctx context.Context, e Engine, stream, expected string) error {
+	if expected == "" {
+		return nil
+	}
+	if guarded, ok := e.(SessionStopper); ok {
+		return guarded.StopPullSession(ctx, stream, expected)
+	}
+	current, err := e.GetStream(ctx, stream)
+	if err != nil {
+		return err
+	}
+	if current == nil || current.StreamID != stream || current.Publisher == nil || current.Publisher.SessionID != expected {
+		return nil
+	}
+	return e.StopPull(ctx, stream)
+}
+
+func (e *LalmaxHTTP) StopPullSession(ctx context.Context, stream, expected string) error {
+	if expected == "" || stream == "" {
+		return errors.New("missing relay identity")
+	}
+	current, err := e.GetStream(ctx, stream)
+	if err != nil {
+		return err
+	}
+	if current == nil || current.StreamID != stream || current.Publisher == nil || current.Publisher.SessionID != expected {
+		slog.InfoContext(ctx, "skipping cleanup of absent or replaced relay", "stream_id", stream)
+		return nil
+	}
+	// The lal RTMP/RTSP pull implementation compares the session key and
+	// disables retry under the same group lock. Never retry a failed
+	// conditional stop with a name-only request.
+	if strings.HasPrefix(expected, base.UkPreRtmpPullSession) || strings.HasPrefix(expected, base.UkPreRtspPullSession) {
+		var resp lalResp[json.RawMessage]
+		return e.postJSON(ctx, "/api/ctrl/kick_session", nil, map[string]string{"session_id": expected, "stream_name": stream}, &resp)
+	}
+	// Older engines may ignore session_id. Surface this race even on success.
+	slog.WarnContext(ctx, "relay stop prechecked; legacy engine may stop by name", "stream_id", stream, "conditional_stop_guaranteed", false)
+	q := url.Values{"stream_name": {stream}, "session_id": {expected}}
+	var resp lalResp[sessionPayload]
+	if err := e.postJSON(ctx, "/api/ctrl/stop_relay_pull", q, nil, &resp); err != nil {
+		return err
+	}
+	if stopped := firstNonEmpty(resp.Data.SessionID, resp.Data.ID); stopped != expected {
+		return errors.New("relay stop response did not confirm expected session")
+	}
+	return nil
+}
+
 func (e *LalmaxHTTP) StopPull(ctx context.Context, streamID string) (retErr error) {
 	ctx, span := observability.StartBusinessSpan(ctx, "media.relay_pull.stop",
 		attribute.String("nvr.stream.id", streamID),

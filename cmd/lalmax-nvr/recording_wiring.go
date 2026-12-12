@@ -80,7 +80,7 @@ func (a *App) wireRecordTasks() {
 		if cam == nil {
 			return recorder.StreamOwner{CameraID: streamID, Name: streamID, AudioEnabled: true}
 		}
-		return recorder.StreamOwner{
+		return recorder.StreamOwner{BindingRevision: cam.BindingRevision,
 			CameraID:     cam.ID,
 			Name:         cam.Name,
 			Encoding:     cam.Encoding,

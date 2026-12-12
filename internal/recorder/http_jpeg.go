@@ -27,16 +27,17 @@ var httpJpegLogger = slog.Default().With("component", "http-jpeg-recorder")
 
 // HTTPJPEGConfig holds configuration for the HTTP JPEG recorder.
 type HTTPJPEGConfig struct {
-	StreamID    string
-	CameraID    string
-	URL         string
-	SegmentDur  time.Duration
-	Username    string // for basic auth (optional)
-	Password    string // for basic auth (optional)
-	DB          RecordingDB
-	MaxBackoff  time.Duration // Deprecated: no longer used, tiered backoff is used instead
-	InitBackoff time.Duration // Deprecated: no longer used, tiered backoff is used instead
-	EventBus    *event.EventBus
+	BindingRevision string
+	StreamID        string
+	CameraID        string
+	URL             string
+	SegmentDur      time.Duration
+	Username        string // for basic auth (optional)
+	Password        string // for basic auth (optional)
+	DB              RecordingDB
+	MaxBackoff      time.Duration // Deprecated: no longer used, tiered backoff is used instead
+	InitBackoff     time.Duration // Deprecated: no longer used, tiered backoff is used instead
+	EventBus        *event.EventBus
 }
 
 // HTTPJPEGRecorder captures JPEG frames from a continuous MJPEG stream over HTTP.
@@ -311,6 +312,7 @@ func (r *HTTPJPEGRecorder) connectAndStream(ctx context.Context) (error, bool) {
 	r.setStatus(model.StatusRecording)
 	reader := bufio.NewReader(resp.Body)
 	r.begin(r.store, r.cfg.CameraID, r.cfg.StreamID, "http-jpeg")
+	r.obs.ExpectRevision(r.cfg.BindingRevision)
 	defer r.finish(r.closeCurrentSegment)
 	frames := make(chan jpegFrame, DefaultRingBufCap)
 	done := make(chan struct{})

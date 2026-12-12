@@ -242,3 +242,38 @@ func TestHTTPAdapterTypedEventSubscriptions(t *testing.T) {
 	}
 	require.Equal(t, want, types)
 }
+
+func TestIssue259RelaySessionGuard(t *testing.T) {
+	stops := make(chan string, 4)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		id := r.URL.Query().Get("stream_name")
+		switch r.URL.Path {
+		case "/api/stat/group":
+			if id == "offline" {
+				http.Error(w, "unavailable", 503)
+				return
+			}
+			fmt.Fprintf(w, `{"error_code":0,"data":{"stream_name":%q,"pull":{"session_id":"new"}}}`, id)
+		case "/api/ctrl/stop_relay_pull":
+			stops <- r.URL.Query().Get("session_id")
+			if id == "raced" {
+				fmt.Fprint(w, `{"error_code":0,"data":{"session_id":"another"}}`)
+				return
+			}
+			fmt.Fprint(w, `{"error_code":0,"data":{"session_id":"new"}}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	e, err := NewLalmaxHTTP(LalmaxHTTPConfig{BaseURL: srv.URL})
+	require.NoError(t, err)
+	ctx := context.Background()
+	require.NoError(t, StopPullSession(ctx, e, "cam", "old"))
+	require.Error(t, StopPullSession(ctx, e, "offline", "new"))
+	require.Empty(t, stops)
+	require.NoError(t, StopPullSession(ctx, e, "cam", "new"))
+	require.Len(t, stops, 1)
+	require.Equal(t, "new", <-stops)
+	require.ErrorContains(t, StopPullSession(ctx, e, "raced", "new"), "did not confirm")
+}

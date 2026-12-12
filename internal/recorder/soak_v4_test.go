@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/lalmax-pro/lalmax-nvr/internal/media"
 	"github.com/lalmax-pro/lalmax-nvr/internal/model"
 	"github.com/lalmax-pro/lalmax-nvr/internal/storage"
 	"github.com/q191201771/lal/pkg/base"
@@ -85,6 +86,8 @@ func TestLiveExternalV4(t *testing.T) {
 				require.NotNil(t, rec.Source)
 				require.NotEmpty(t, rec.Source.BindingRevision)
 				require.NotEmpty(t, rec.Source.TrackHash)
+				require.Equal(t, model.TrackClock{TimebaseHz: 1000, Source: "mapped_dts", Valid: true}, rec.Source.VideoClock)
+				require.Equal(t, model.TrackClock{TimebaseHz: 1000, Source: "sample_table", Valid: true}, rec.Source.AudioClock)
 				require.Equal(t, int(val(v.Frames)), rec.FrameCount)
 				require.InDelta(t, val(v.Duration), rec.Duration, 0.001)
 				require.InDelta(t, rec.Duration, rec.EndedAt.Sub(rec.StartedAt).Seconds(), 0.001)
@@ -136,4 +139,50 @@ func TestLiveExternalV4(t *testing.T) {
 			require.InDelta(t, video, audio, drift)
 		})
 	}
+}
+
+// TestExternalRelayControl runs only against an isolated loopback engine.
+func TestExternalRelayControl(t *testing.T) {
+	addr := os.Getenv("V5_CONTROL")
+	if addr == "" {
+		t.Skip("run soak-recording-v4.py --control")
+	}
+	fixture := os.Getenv("V5_FIXTURE")
+	require.Regexp(t, "^127[.]0[.]0[.]1:[0-9]+$", addr)
+	require.Regexp(t, "^rtmp://127[.]0[.]0[.]1:[0-9]+/live/fixture$", fixture)
+	e, err := media.NewLalmaxHTTP(media.LalmaxHTTPConfig{BaseURL: "http://" + addr})
+	require.NoError(t, err)
+	ctx, cancel := context.WithTimeout(context.Background(), 16*time.Second)
+	defer cancel()
+	const stream = "relay-control"
+	start := func() string {
+		session, err := e.StartPull(ctx, media.StartPullRequest{StreamID: stream, SourceURL: fixture, AppName: "live"})
+		require.NoError(t, err)
+		require.NotEmpty(t, session.SessionID)
+		return session.SessionID
+	}
+	check := func(expected string) {
+		require.Eventually(t, func() bool {
+			info, err := e.GetStream(ctx, stream)
+			if err != nil {
+				return false
+			}
+			if expected == "" {
+				return info == nil || !info.Active
+			}
+			return info != nil && info.Publisher != nil && info.Publisher.SessionID == expected && info.Publisher.ReadBytesSum > 0
+		}, 3*time.Second, 50*time.Millisecond)
+	}
+	first := start()
+	check(first)
+	require.NoError(t, e.StopPullSession(ctx, stream, first))
+	check("")
+	second := start()
+	require.NotEqual(t, first, second)
+	check(second)
+	require.NoError(t, e.StopPullSession(ctx, stream, first))
+	check(second)
+	require.NoError(t, e.StopPullSession(ctx, stream, second))
+	check("")
+	t.Logf("retired=%s replacement=%s stale cleanup ignored, matching cleanup confirmed", first, second)
 }

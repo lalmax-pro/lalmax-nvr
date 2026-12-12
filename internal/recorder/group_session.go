@@ -38,35 +38,36 @@ func recordQueue(mediaCapacity int) chan queuedMedia {
 // recSession is one camera's subscriber queue. OnMsg only enqueues.
 // Disk IO and the write switch run on loop.
 type recSession struct {
-	source       *model.RecordingSource
-	tailKnown    bool
-	lastSound    time.Time
-	obs          *storage.WriterObservation
-	cameraID     string
-	streamID     string
-	subID        string
-	audio        bool
-	audioOnly    bool
-	requireAudio bool
-	raw          *g726Source
-	unsubscribe  func()
-	rawStart     time.Duration
-	audioSamples int
-	routeLog     *slog.Logger
-	writeErr     error
-	segDur       time.Duration
-	store        segmentStore
-	db           recordingDB
-	bus          *event.EventBus
-	metrics      *metrics.Metrics
-	group        subscribeGroup
-	voip         bool
-	hub          *model.StreamHub
-	liveQueue    chan queuedMedia
-	ingress      sync.Mutex // protects the two producer-side pending loss flags
-	liveLoss     bool
-	received     time.Time // recording loop only
-	traceCtx     context.Context
+	source          *model.RecordingSource
+	tailKnown       bool
+	lastSound       time.Time
+	obs             *storage.WriterObservation
+	bindingRevision string
+	cameraID        string
+	streamID        string
+	subID           string
+	audio           bool
+	audioOnly       bool
+	requireAudio    bool
+	raw             *g726Source
+	unsubscribe     func()
+	rawStart        time.Duration
+	audioSamples    int
+	routeLog        *slog.Logger
+	writeErr        error
+	segDur          time.Duration
+	store           segmentStore
+	db              recordingDB
+	bus             *event.EventBus
+	metrics         *metrics.Metrics
+	group           subscribeGroup
+	voip            bool
+	hub             *model.StreamHub
+	liveQueue       chan queuedMedia
+	ingress         sync.Mutex // protects the two producer-side pending loss flags
+	liveLoss        bool
+	received        time.Time // recording loop only
+	traceCtx        context.Context
 
 	streamMu        sync.RWMutex
 	liveAudio       string
@@ -445,8 +446,10 @@ func (s *recSession) apply(msg base.RtmpMsg) {
 		dts = extendClock(msg.Dts(), s.lastDts)
 		pts = dts + offset
 		if dts < s.lastDts {
-			s.anchor = time.Time{}
 			s.closeSegment()
+			s.anchor = time.Time{}
+			s.pendingGap = "timestamp_regression"
+			s.obs.Mark("gap", s.pendingGap)
 			s.videoStep = 0
 		} else if delta := dts - s.lastDts; delta > 0 {
 			if err := s.mux.SetLastVideoSampleDuration(s.videoTrack, delta); err != nil {
@@ -656,11 +659,12 @@ func (s *recSession) closeSegment() {
 	}
 	duration := s.mux.IndexDuration()
 	if s.source != nil {
-		s.source.TrackHash = s.mux.TrackHash()
+
 		s.source.TailEstimated = !s.audioOnly && !s.tailKnown
 		if !s.audioOnly {
 			s.source.Clock = "mapped_dts"
 		}
+		snapshotTracks(s.source, s.mux, rawPending)
 	}
 	codec := s.codec
 	if err := s.mux.Close(); err != nil {

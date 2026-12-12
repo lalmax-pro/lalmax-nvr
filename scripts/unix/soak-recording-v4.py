@@ -12,7 +12,8 @@ import time
 root = pathlib.Path(__file__).resolve().parents[2]
 relay = "--relay" in sys.argv
 matrix = "--matrix" in sys.argv
-seconds = int(sys.argv[1]) if not (matrix or relay) and len(sys.argv)>1 else 12
+control = "--control" in sys.argv
+seconds = int(sys.argv[1]) if not (matrix or relay or control) and len(sys.argv)>1 else 12
 engine_root = pathlib.Path(os.environ.get("V4_ENGINE_ROOT",root)).resolve()
 print("engine", engine_root, subprocess.check_output(["git","rev-parse","HEAD"],cwd=engine_root,text=True).strip())
 assert 8 <= seconds <= 86400
@@ -68,4 +69,7 @@ with contextlib.ExitStack() as stack:
     pub=start(['ffmpeg','-nostdin','-v','error','-re','-f','lavfi','-i','testsrc2=size=192x128:rate=25','-f','lavfi','-i','sine=frequency=700:sample_rate=48000','-threads','1','-c:v','libx264','-g','25','-bf','2','-sc_threshold','0','-c:a','aac','-t',str(seconds+15),'-f','flv',urls['rtmp']],'publish.log')
     time.sleep(2)
     assert pub.poll() is None
+    if control:
+        subprocess.run(['./probe','-test.v','-test.run','^TestExternalRelayControl$','-test.timeout','20s'],cwd=run,env=dict(os.environ,V5_CONTROL=mx['http_config']['http_listen_addr'],V5_FIXTURE=urls['rtmp']),check=True)
+        sys.exit(0)
     subprocess.run(['./probe','-test.v','-test.parallel','3','-test.run','^TestLiveExternalV4$','-test.timeout',str(seconds+90)+'s'],cwd=run,env=dict(os.environ,V4_URLS=json.dumps(urls),V4_SECONDS=str(seconds)),check=True)
