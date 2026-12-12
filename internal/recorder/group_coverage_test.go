@@ -401,7 +401,7 @@ func TestCovRecSubscriber_QueueAndStop(t *testing.T) {
 
 	s := &recSession{
 		cameraID: "cam1",
-		queue:    make(chan base.RtmpMsg, 1),
+		queue:    recordQueue(1),
 		stop:     make(chan struct{}),
 		done:     make(chan struct{}),
 		metrics:  metrics.NewMetrics(),
@@ -413,7 +413,7 @@ func TestCovRecSubscriber_QueueAndStop(t *testing.T) {
 	for i := 0; i < 1100; i++ {
 		sub.OnMsg(rtmpVideo(40, 0, base.RtmpAvcPacketTypeNalu, false, naluAVCC([]byte{0x41, 0x9a})))
 	}
-	require.True(t, s.mediaGap.Load())
+	require.True(t, s.mediaGap)
 	require.Greater(t, s.queueDrops.Load(), uint64(1024))
 
 	// A stopped session drops messages without queuing.

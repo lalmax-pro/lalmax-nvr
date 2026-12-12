@@ -23,6 +23,18 @@ import (
 
 const groupGOPLimit = 300
 
+type queuedMedia struct {
+	msg       base.RtmpMsg
+	received  time.Time
+	gapBefore bool
+	writing   bool // intent when accepted, not when disk catches up
+	pause     bool
+}
+
+func recordQueue(mediaCapacity int) chan queuedMedia {
+	return make(chan queuedMedia, mediaCapacity+1) // one reserved pause marker
+}
+
 // recSession is one camera's subscriber queue. OnMsg only enqueues.
 // Disk IO and the write switch run on loop.
 type recSession struct {
@@ -50,8 +62,10 @@ type recSession struct {
 	group        subscribeGroup
 	voip         bool
 	hub          *model.StreamHub
-	liveQueue    chan base.RtmpMsg
-	liveLoss     atomic.Bool
+	liveQueue    chan queuedMedia
+	ingress      sync.Mutex // protects the two producer-side pending loss flags
+	liveLoss     bool
+	received     time.Time // recording loop only
 	traceCtx     context.Context
 
 	streamMu        sync.RWMutex
@@ -62,14 +76,15 @@ type recSession struct {
 	livePPS         []byte
 	liveVPS         []byte
 
-	queue         chan base.RtmpMsg
+	queue         chan queuedMedia
 	stop          chan struct{}
 	done          chan struct{}
 	once          sync.Once
 	writing       atomic.Bool
 	queueDrops    atomic.Uint64
-	mediaGap      atomic.Bool
+	mediaGap      bool
 	awaitKeyframe bool
+	pendingGap    string // carried by the first published segment after loss
 	rotate        atomic.Bool
 
 	flushed  bool
@@ -128,7 +143,7 @@ func (s *recSession) loop() {
 			s.closeSegment()
 			return
 		case msg := <-s.queue:
-			s.handle(msg)
+			s.consume(msg)
 		}
 	}
 }
@@ -137,7 +152,7 @@ func (s *recSession) drain() {
 	for {
 		select {
 		case msg := <-s.queue:
-			s.handle(msg)
+			s.consume(msg)
 		default:
 			return
 		}
@@ -145,16 +160,31 @@ func (s *recSession) drain() {
 }
 
 func (s *recSession) handle(msg base.RtmpMsg) {
+	s.consume(queuedMedia{msg: msg, received: time.Now(), writing: s.writing.Load()})
+}
+
+func (s *recSession) consume(packet queuedMedia) {
+	if packet.pause {
+		s.pauseRecording()
+		if !s.writing.Load() {
+			s.obs.Mark("paused", "")
+		}
+		return
+	}
+	msg := packet.msg
+	s.received = packet.received
 	// A full ingress queue creates an unknown media gap. Finalize the previous
 	// playable segment, discard the stale GOP and wait for a fresh keyframe
 	// rather than writing undecodable P-frames into a new recording.
-	if s.mediaGap.Swap(false) {
+	if packet.gapBefore {
+		s.lastSound = time.Time{}
 		s.anchor = time.Time{}
 		s.obs.Mark("gap", "queue_overflow")
 		s.closeSegment()
+		s.pendingGap = "queue_overflow"
 		s.videoStep = 0
 		s.gop = nil
-		s.flushed = true
+		s.flushed = false
 		s.awaitKeyframe = !s.audioOnly
 	}
 	if s.awaitKeyframe {
@@ -163,7 +193,11 @@ func (s *recSession) handle(msg base.RtmpMsg) {
 			s.remember(msg)
 			return
 		}
-		if !isVideoKey(msg) {
+		if af, ok := parseAudio(msg); ok && af.isConfig {
+			s.remember(msg)
+			return
+		}
+		if !randomAccess(s.codec, msg) {
 			return
 		}
 		s.awaitKeyframe = false
@@ -177,24 +211,33 @@ func (s *recSession) handle(msg base.RtmpMsg) {
 		// finalized into the old segment. The next keyframe starts the new one.
 		s.flushed = true
 	}
-	if !s.writing.Load() {
-		s.lastSound = time.Time{}
-		s.flushed = false
+	if !packet.writing {
+		s.pauseRecording()
 		s.remember(msg)
-		if s.mux != nil {
-			s.closeSegment()
-		}
 		return
 	}
-	if !s.audioReady(msg, time.Now()) {
+	if !s.audioReady(msg, packet.received) {
 		return
 	}
 	if !s.flushed {
 		s.flushHeld()
+		s.gop = nil
 		s.flushed = true
 	}
 	s.apply(msg)
-	s.remember(msg)
+	s.rememberConfig(msg)
+}
+
+func (s *recSession) pauseRecording() {
+	s.closeSegment()
+	s.lastSound = time.Time{}
+	if s.flushed {
+		// A previously written GOP is never eligible for pre-roll.
+		s.gop = nil
+		s.anchor = time.Time{}
+		s.videoStep = 0
+	}
+	s.flushed = false
 }
 
 // liveLoop has no dependency on the segment writer, filesystem or DB.
@@ -204,16 +247,17 @@ func (s *recSession) liveLoop() {
 		select {
 		case <-s.stop:
 			return
-		case msg := <-s.liveQueue:
-			if s.liveLoss.Swap(false) {
-				waitKey = true
+		case packet := <-s.liveQueue:
+			msg := packet.msg
+			if packet.gapBefore {
+				waitKey = !s.audioOnly
 			}
 			if waitKey {
 				if _, _, _, _, ok := parseVideoSeq(msg); ok {
 					s.publish(msg)
 					continue
 				}
-				if !isVideoKey(msg) {
+				if !randomAccess(s.liveCodec, msg) {
 					continue
 				}
 				waitKey = false
@@ -299,17 +343,38 @@ func (s *recSession) flushHeld() {
 	}
 }
 
-func (s *recSession) remember(msg base.RtmpMsg) {
+func randomAccess(codec string, msg base.RtmpMsg) bool {
+	if !isVideoKey(msg) {
+		return false
+	}
+	unit, ok := decodeUnit(codec, msg)
+	return ok && unit.key
+}
+
+func (s *recSession) captureTime() time.Time {
+	if !s.received.IsZero() {
+		return s.received
+	}
+	return time.Now()
+}
+
+func (s *recSession) rememberConfig(msg base.RtmpMsg) bool {
 	if msg.Header.MsgTypeId == base.RtmpTypeIdVideo && len(msg.Payload) >= 5 && msg.IsVideoKeySeqHeader() {
 		s.videoSeq = msg
-		return
+		return true
 	}
 	if af, ok := parseAudio(msg); ok && af.isConfig {
 		s.audioSeq = msg
+		return true
+	}
+	return false
+}
+func (s *recSession) remember(msg base.RtmpMsg) {
+	if s.rememberConfig(msg) {
 		return
 	}
 	if isVideoKey(msg) {
-		s.heldAt = time.Now()
+		s.heldAt = s.captureTime()
 		s.gop = []base.RtmpMsg{msg}
 		return
 	}
@@ -401,7 +466,7 @@ func (s *recSession) apply(msg base.RtmpMsg) {
 			return
 		}
 		if s.anchor.IsZero() || dts < s.anchorDTS {
-			s.anchor = time.Now()
+			s.anchor = s.captureTime()
 			s.anchorDTS = dts
 		}
 		s.rawStart = dts
@@ -546,7 +611,7 @@ func (s *recSession) openSegment() (retErr error) {
 	s.tempPath = tempPath
 	s.finalPath = finalPath
 	s.segStart = time.Now()
-	s.captureStart = s.segStart
+	s.captureStart = s.captureTime()
 	if !s.audioOnly && !s.anchor.IsZero() {
 		s.captureStart = s.anchor.Add(s.rawStart - s.anchorDTS)
 	}
@@ -631,6 +696,7 @@ func (s *recSession) closeSegment() {
 	}
 	rec := segmentMetadata(s.cameraID, streamID, finalPath, model.Format(codec), start, frames)
 	rec.Source = s.source
+	rec.GapReason = s.pendingGap
 	rec.Duration = duration.Seconds()
 	rec.EndedAt = start.Add(duration)
 	if err := commitSegment(baseCtx, s.store, s.db, s.bus, tempPath, rec); err != nil {
@@ -638,7 +704,10 @@ func (s *recSession) closeSegment() {
 		finalizeErr = err
 		s.writeErr = err
 		slog.Default().ErrorContext(baseCtx, "group recorder failed to commit segment", "camera_id", s.cameraID, "error", err)
-	} else if s.db != nil {
+		return
+	}
+	s.pendingGap = ""
+	if s.db != nil {
 		s.obs.Mark("indexed", rec.ID)
 		if s.routeLog == nil {
 			return

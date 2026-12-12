@@ -208,10 +208,18 @@ func (w *GroupWriter) SetStreamWriting(cameraID, streamID string, on bool) {
 	defer w.mu.Unlock()
 	w.desired[cameraID] = groupWriteIntent{streamID: streamID, on: on}
 	if s := w.sessions[cameraID]; s != nil && s.streamID == streamID {
+		s.ingress.Lock()
+		defer s.ingress.Unlock()
 		if s.writing.Swap(on) != on {
 			if on {
 				s.obs.Mark("probing", "")
 			} else {
+				// The last slot is reserved for a pause. A completely full
+				// queue therefore already ends in a pause, with no intervening media.
+				select {
+				case s.queue <- queuedMedia{pause: true}:
+				default:
+				}
 				s.obs.Mark("paused", "")
 			}
 		}
@@ -360,8 +368,8 @@ func (w *GroupWriter) AttachCameraContext(ctx context.Context, cam config.Camera
 		group:        group,
 		voip:         cam.Protocol == "voip",
 		hub:          model.NewStreamHub(),
-		queue:        make(chan base.RtmpMsg, groupQueueSize),
-		liveQueue:    make(chan base.RtmpMsg, 128),
+		queue:        recordQueue(groupQueueSize),
+		liveQueue:    make(chan queuedMedia, 128),
 		stop:         make(chan struct{}),
 		done:         make(chan struct{}),
 	}
@@ -603,30 +611,47 @@ func (r *recSubscriber) OnMsg(msg base.RtmpMsg) {
 	if r == nil || r.s == nil || r.s.stopped() {
 		return
 	}
-	cloned := msg.Clone()
+	// Serialize only the nonblocking sends. A drop belongs AFTER every
+	// packet already queued, independently for live and recording.
+	packet := queuedMedia{received: time.Now(), msg: msg.Clone()}
+	r.s.ingress.Lock()
+	if r.s.stopped() {
+		r.s.ingress.Unlock()
+		return
+	}
 	if r.s.liveQueue != nil {
+		packet.gapBefore = r.s.liveLoss
 		select {
-		case r.s.liveQueue <- cloned:
+		case r.s.liveQueue <- packet:
+			r.s.liveLoss = false
 		default:
-			r.s.liveLoss.Store(true)
+			r.s.liveLoss = true
 		}
 	}
-	select {
-	case <-r.s.stop:
+	packet.gapBefore = r.s.mediaGap
+	packet.writing = r.s.writing.Load()
+	// Only producers take ingress. The consumer can only free more space.
+	if len(r.s.queue) < cap(r.s.queue)-1 {
+		r.s.queue <- packet
+		r.s.mediaGap = false
+		r.s.ingress.Unlock()
 		return
-	case r.s.queue <- cloned:
-	default:
-		count := r.s.queueDrops.Add(1)
-		r.s.mediaGap.Store(true)
-		if r.s.metrics != nil && r.s.metrics.RecorderGroupQueueDropsTotal != nil {
-			r.s.metrics.RecorderGroupQueueDropsTotal.WithLabelValues(r.s.cameraID).Inc()
-		}
-		// Log the first overflow and periodic milestones, not every frame on the hot path.
-		if count == 1 || count%1024 == 0 {
-			slog.Warn("recording subscriber queue overflow: media messages dropped",
-				"camera_id", r.s.cameraID, "dropped_total", count,
-				"queue_capacity", cap(r.s.queue))
-		}
+	}
+	r.s.mediaGap = true
+	r.s.ingress.Unlock()
+	count := r.s.queueDrops.Add(1)
+
+	if !packet.gapBefore {
+		r.s.obs.Mark("gap", "queue_overflow")
+	}
+	if r.s.metrics != nil && r.s.metrics.RecorderGroupQueueDropsTotal != nil {
+		r.s.metrics.RecorderGroupQueueDropsTotal.WithLabelValues(r.s.cameraID).Inc()
+	}
+	// Log the first overflow and periodic milestones, not every frame on the hot path.
+	if count == 1 || count%1024 == 0 {
+		slog.Warn("recording subscriber queue overflow: media messages dropped",
+			"camera_id", r.s.cameraID, "dropped_total", count,
+			"queue_capacity", cap(r.s.queue)-1)
 	}
 }
 

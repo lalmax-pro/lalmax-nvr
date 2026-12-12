@@ -43,6 +43,11 @@ func TestMergeHour_AppendsPendingToBucket(t *testing.T) {
 	p2 := env.insertMergeableRecording(t, "p2", camID, hour.Add(90*time.Second), hour.Add(120*time.Second))
 	_ = p1
 	_ = p2
+	first, err := env.db.GetRecording(ctx, "p1")
+	require.NoError(t, err)
+	first.GapReason = "queue_overflow"
+	first.ReconnectedAt = first.StartedAt
+	require.NoError(t, env.db.UpdateRecording(ctx, first))
 
 	cfg := config.MergeConfig{Enabled: true, MinSegmentsToMerge: 3, BatchLimit: 100, MinSegmentAge: "10m"}
 	mgr := newTestMergeManager(env.db, env.store, cfg, []config.CameraConfig{{ID: camID, Enabled: true}})
@@ -53,6 +58,8 @@ func TestMergeHour_AppendsPendingToBucket(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, recs, 1)
 	require.True(t, recs[0].Merged)
+	require.Equal(t, first.GapReason, recs[0].GapReason)
+	require.True(t, first.ReconnectedAt.Equal(recs[0].ReconnectedAt))
 	bucketID := recs[0].ID
 	bucketPath := recs[0].FilePath
 	infoBefore, err := ParseSegmentTables(bucketPath)
@@ -71,6 +78,8 @@ func TestMergeHour_AppendsPendingToBucket(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, recs, 1)
 	require.True(t, recs[0].Merged)
+	require.Equal(t, first.GapReason, recs[0].GapReason)
+	require.True(t, first.ReconnectedAt.Equal(recs[0].ReconnectedAt))
 	require.Equal(t, bucketID, recs[0].ID)
 	require.Equal(t, bucketPath, recs[0].FilePath)
 	require.Equal(t, 6, recs[0].FrameCount)

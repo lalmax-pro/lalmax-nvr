@@ -96,13 +96,15 @@ func MergeMJPEGSegments(ctx context.Context, segments []*model.Recording, store 
 	merged := &model.Recording{
 		ID:       fmt.Sprintf("%d", time.Now().UnixNano()),
 		CameraID: cameraID, StreamID: segments[0].StreamID, Source: segments[0].Source,
-		FilePath:   finalPath,
-		Format:     model.FormatMJPEG,
-		StartedAt:  earliestStarted,
-		EndedAt:    latestEnded,
-		Duration:   totalDuration,
-		FileSize:   totalSize,
-		FrameCount: totalFrameCount,
+		GapReason:     segments[0].GapReason,
+		ReconnectedAt: segments[0].ReconnectedAt,
+		FilePath:      finalPath,
+		Format:        model.FormatMJPEG,
+		StartedAt:     earliestStarted,
+		EndedAt:       latestEnded,
+		Duration:      totalDuration,
+		FileSize:      totalSize,
+		FrameCount:    totalFrameCount,
 	}
 
 	return merged, nil
