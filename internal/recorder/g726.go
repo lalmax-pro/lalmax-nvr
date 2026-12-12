@@ -25,7 +25,7 @@ type g726Source struct {
 	err     error
 }
 
-func setupG726(client *gortsplib.Client, desc *description.Session, paused func() bool) (*g726Source, error) {
+func setupG726(client *gortsplib.Client, desc *description.Session, paused func() bool, alive func()) (*g726Source, error) {
 	var f *format.G726
 	m := desc.FindFormat(&f)
 	if m == nil {
@@ -68,6 +68,9 @@ func setupG726(client *gortsplib.Client, desc *description.Session, paused func(
 			src.segment.Header.Gaps++
 		}
 		src.err = src.segment.Add(p, pkt.Payload)
+		if src.err == nil {
+			alive()
+		}
 		p.Length = uint16(len(pkt.Payload))
 		src.last = p
 		src.seen = true

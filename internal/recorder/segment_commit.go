@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/lalmax-pro/lalmax-nvr/internal/event"
@@ -19,6 +21,11 @@ import (
 func commitSegment(ctx context.Context, store segmentStore, db storage.RecordingIndexer, bus *event.EventBus, temp string, rec *model.Recording) error {
 	if rec.FilePath == "" || temp == "" {
 		return errors.New("segment has no final or temporary path")
+	}
+	if st, ok := store.(*storage.Manager); ok && st.VerifyRecordingStart && (rec.Format == model.FormatH264 || rec.Format == model.FormatH265) {
+		if err := verifyStart(temp); err != nil {
+			return err
+		}
 	}
 	if db == nil {
 		return store.CloseSegment(temp, rec.FilePath)
@@ -62,4 +69,34 @@ func commitSegment(ctx context.Context, store segmentStore, db storage.Recording
 func segmentMetadata(cameraID, streamID, path string, format model.Format, start time.Time, frames int) *model.Recording {
 	end := time.Now()
 	return &model.Recording{ID: fmt.Sprint(end.UnixNano()), CameraID: cameraID, StreamID: streamID, FilePath: path, Format: format, StartedAt: start, EndedAt: end, Duration: end.Sub(start).Seconds(), FrameCount: frames}
+}
+
+func beginWriter(store segmentStore, camera, stream, route string) *storage.WriterObservation {
+	s, _ := store.(*storage.Manager)
+	return s.BeginWriter(camera, streamIDOrCameraID(stream, camera), route)
+}
+func markCommitError(obs *storage.WriterObservation, path string) {
+	if _, err := os.Stat(path); err == nil {
+		obs.Mark("pending_index", "publication_unconfirmed")
+	} else {
+		obs.Mark("gap", "commit_failed")
+	}
+}
+
+// Decode only a closed local video segment. A successful process without a
+// decoded frame (e.g. metadata-only input) is not a successful probe.
+func verifyStart(path string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "ffmpeg", "-nostdin", "-v", "error", "-xerror", "-err_detect", "explode", "-threads", "1", "-protocol_whitelist", "file", "-f", "mov", "-i", path, "-map", "0:v:0", "-frames:v", "1", "-f", "framemd5", "-")
+	out, err := cmd.Output()
+	if err != nil {
+		return fmt.Errorf("first frame decode failed: %w", err)
+	}
+	for _, line := range strings.Split(string(out), "\n") {
+		if strings.HasPrefix(line, "0,") {
+			return nil
+		}
+	}
+	return errors.New("no decodable first frame")
 }

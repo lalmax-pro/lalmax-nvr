@@ -17,6 +17,7 @@ import (
 // A single goroutine owns all generations of one recording task. Transport
 // callbacks can only enqueue into their own generation, never touch the mux.
 type pullRecorder struct {
+	expectedAudio  string
 	allowVideoOnly bool
 	manager        *TaskManager
 	owner          StreamOwner
@@ -67,7 +68,7 @@ func (r *pullRecorder) run(ctx context.Context) {
 		log.Info("recording probing tracks")
 		// Re-probe codec on reconnect: stream metadata may be stale after
 		// a device switches between H.264 and H.265.
-		if gen > 1 {
+		if gen > 1 && r.expectedAudio == "" {
 			r.codec = ""
 		}
 		wrote, err := r.attempt(ctx, proto, log)
@@ -94,13 +95,21 @@ func (r *pullRecorder) run(ctx context.Context) {
 }
 func (r *pullRecorder) attempt(ctx context.Context, proto string, log *slog.Logger) (bool, error) {
 	m := r.manager
+	obs := beginWriter(m.store, r.owner.CameraID, r.stream, proto)
+	defer func() {
+		if ctx.Err() != nil {
+			obs.Mark("stopped", "")
+		} else {
+			obs.Mark("gap", "input_ended")
+		}
+	}()
 	u, err := m.engine.BuildPlayURL(ctx, media.PlayURLRequest{Protocol: proto, StreamID: r.stream, AppName: "live"})
 	if err != nil || u == nil || u.URL == "" {
 		return false, errors.New("recording endpoint unavailable")
 	}
-	s := &recSession{cameraID: r.owner.CameraID, streamID: r.stream, segDur: m.segmentDur, store: m.store, db: m.db, bus: m.eventBus, traceCtx: ctx, audio: r.owner.AudioEnabled, requireAudio: r.owner.AudioEnabled && !r.allowVideoOnly, routeLog: log}
+	s := &recSession{obs: obs, cameraID: r.owner.CameraID, streamID: r.stream, segDur: m.segmentDur, store: m.store, db: m.db, bus: m.eventBus, traceCtx: ctx, audio: r.owner.AudioEnabled, requireAudio: r.owner.AudioEnabled && !r.allowVideoOnly, routeLog: log}
 
-	gate := pullGate{s: s, codec: r.codec, started: time.Now()}
+	gate := pullGate{expectedAudio: r.expectedAudio, s: s, codec: r.codec, started: time.Now()}
 	err = consumeInput(ctx, proto, u.URL, func(msg base.RtmpMsg) error {
 		if err := gate.accept(msg); err != nil {
 			return err
@@ -120,6 +129,7 @@ func (r *pullRecorder) attempt(ctx context.Context, proto string, log *slog.Logg
 }
 
 type pullGate struct {
+	expectedAudio                 string
 	s                             *recSession
 	codec, audio                  string
 	started, lastAudio, lastVideo time.Time
@@ -158,6 +168,16 @@ func (g *pullGate) accept(m base.RtmpMsg) error {
 			}
 			return errors.New("unsupported required audio")
 		}
+		actual := af.codec
+		if actual == "g711" {
+			actual = "pcma"
+			if af.config[0] != 0 {
+				actual = "pcmu"
+			}
+		}
+		if g.expectedAudio != "" && actual != g.expectedAudio {
+			return errors.New("audio does not match recording profile")
+		}
 		if af.codec == "opus" && audioDuration(af) < 2500*time.Microsecond {
 			return errors.New("invalid Opus packet duration")
 		}
@@ -174,10 +194,13 @@ func (g *pullGate) accept(m base.RtmpMsg) error {
 		if af.codec == "aac" && len(s.aacConfig) == 0 {
 			return errors.New("missing AAC configuration")
 		}
-		if g.audio != "" && g.audio != af.codec {
+		if g.audio != "" && g.audio != actual {
 			return errors.New("audio codec changed")
 		}
-		g.audio = af.codec
+		if g.audio == "" && s.mux == nil {
+			s.obs.Mark("waiting_keyframe", "")
+		}
+		g.audio = actual
 		g.lastAudio = now
 	case 9:
 		if codec, sps, pps, vps, ok := parseVideoSeq(m); ok {

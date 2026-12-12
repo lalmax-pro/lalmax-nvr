@@ -19,11 +19,13 @@ import (
 // Manager handles file system storage for camera recordings.
 // It provides atomic writes via a .tmp 闂?rename pattern.
 type Manager struct {
-	rootDir    string
-	metrics    *metrics.Metrics
-	mu         sync.Mutex
-	legacyScan sync.RWMutex // startup legacy scan must not synthesize rows while live commits run
-	indexing   sync.Map     // per-intent reservation shared by recorders and recovery
+	progress             progressBook
+	VerifyRecordingStart bool
+	rootDir              string
+	metrics              *metrics.Metrics
+	mu                   sync.Mutex
+	legacyScan           sync.RWMutex // startup legacy scan must not synthesize rows while live commits run
+	indexing             sync.Map     // per-intent reservation shared by recorders and recovery
 }
 
 // NewManager creates a new storage Manager and ensures the root directory exists.

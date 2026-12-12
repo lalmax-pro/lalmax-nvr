@@ -207,7 +207,13 @@ func (w *GroupWriter) SetStreamWriting(cameraID, streamID string, on bool) {
 	defer w.mu.Unlock()
 	w.desired[cameraID] = groupWriteIntent{streamID: streamID, on: on}
 	if s := w.sessions[cameraID]; s != nil && s.streamID == streamID {
-		s.writing.Store(on)
+		if s.writing.Swap(on) != on {
+			if on {
+				s.obs.Mark("probing", "")
+			} else {
+				s.obs.Mark("paused", "")
+			}
+		}
 	}
 }
 
@@ -336,7 +342,7 @@ func (w *GroupWriter) AttachCameraContext(ctx context.Context, cam config.Camera
 		return
 	}
 	w.nextSubID++
-	s := &recSession{
+	s := &recSession{obs: beginWriter(w.store, cam.ID, streamID, "embedded"),
 		requireAudio: w.requireAudio && cam.AudioEnabled,
 		routeLog:     slog.With("camera_id", cam.ID, "stream_id", streamID, "route", "embedded", "generation", w.nextSubID),
 		cameraID:     cam.ID,

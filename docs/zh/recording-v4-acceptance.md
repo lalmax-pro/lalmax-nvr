@@ -5,16 +5,32 @@
 ## 部署前先读
 
 - 仅外置 `media.mode: http` 的流任务改变默认取源。未配置 `media.recording_route` 等同 `auto`：RTMP → HTTP-FLV → HTTP-fMP4 顺序尝试。可固定为 `rtmp`、`flv`、`fmp4`。不自动回退 RTSP。原先只开放 RTSP 的站点以及外置 adaptive、特殊源时钟任务必须先验证并显式配置 `rtsp`，否则可能停录。直接设备 RTSP 不经该选路。
-- `media.recording_audio` 可设 `required` 或 `allow_video_only`。只对启用音频的外置新入口和内嵌组写入生效。外置新入口默认要求检测到音频；无轨证据不足时不把超时当成原生无声。内嵌组未显式配置时保留原先行为，并记录缺轨告警；required 在段发布前拒绝无音频样本的段。不要把已知无音轨的相机配置成必录音频。直接 RTSP 和显式 RTSP 兼容路径不提供同等准入保证。
+- **升级前逐路核对**：相机启用音频时，默认按 `required` 处理，包含内嵌组、外置任务、直连 RTSP 和旧 ONVIF 委托。没有实际音频样本的段不发布。已确认无音轨的摄像头应关闭该摄像头的音频；若业务允许有声源降为视频，可以显式配置全局 `media.recording_audio: allow_video_only`。这不是根据超时判定“原生无声”。未核实旧站点音频前不要直接上线，否则可能停录。
+- RTSP 区分未声明、声明但不能接收、格式不符。严格模式 12 秒未获得音频，或已有音频后停滞 3 秒，触发重连。单声道 G.711 用协商时钟，AAC 只通过已识别的 LC 时钟。帧队列溢出或 RTP 解码丢失后不跨缺口继续写预测帧。内嵌普通音轨先等实际音频包再释放缓存 GOP；原始 G.726 另有独立缓冲，封段核对。
+- `media.verify_recording_start: true` 在本地 H.264/H.265 临时文件封闭后、发布前用 FFmpeg 严格解码首帧。每次最多 5 秒，解码失败、无帧或程序不存在均不发布，不产生索引意图。默认关闭，需预先验证部署环境的 FFmpeg 与封段吞吐量。未通过的临时文件按现有临时文件清理规则处理。这不是全片无损或源端从未丢包的证明。
 - 外置 RTP 与外部 HTTP 管理 API 不是同一条数据路径。拉流地址由媒体引擎生成，发布前需从 NVR 所在网络验证端口、凭证及媒体轨道。录制器不跟随 HTTP 重定向。
 - 外置故障时关闭本代，发布可用段，重新探测。只写一个代次，网络回调不接触 writer。队列最多 512 包、32 MiB；单包和 fMP4 片段上限 16 MiB。缺少起段或必需轨道的探测上限 12 秒，视频停滞 8 秒，已发现必需音频后停滞 3 秒。慢速流需单独验证。
-- 分别查日志的 committed、binding_applied、media_active（Debug，表示近期视频活动，不是解码证明）、waiting_keyframe、writing、indexed。结合 stream_id、camera_id、generation、route 和 gap 原因。绑定应用不表示录像应用完成；文件存在不表示索引成功。没有改变 HTTP 成功响应。
+- 在已有 `GET /api/cameras/{id}/flow` 查看 `recording.committed_stream`（绑定表）、`applied_stream`（内存配置）、`engine`（媒体活动，不代表客户端解码成功）及 `recording.progress`。后者区分 probing、waiting_keyframe、writing、gap、pending_index、paused、stopped，并单列 route、generation、audio、first_indexed、last_indexed_at、last_gap、gap_at。第一段 ID 只在本代提交索引成功后赋值。最近一次成功时间和缺口可跨代保留。仅为进程内最近观察，最多 4096 个相机/流组合，重启后按数据库实际索引查询；不能替代补索引后的数据库核查。
+
+### 外置媒体合同
+
+~~~yaml
+media:
+  mode: http
+  recording_audio: required
+  verify_recording_start: true
+  recording_profiles:
+    cam-a: {route: auto, video: h264, audio: pcma}
+    cam-b: {route: rtsp, video: h264, audio: G726-32}
+~~~
+
+按实际流 ID 配置，重启生效。档案要求音频启用，优先于全局降级；不同于全局 RTSP 回退。auto 中 AAC 可走三种外置入口，PCMA、PCMU 和 Opus 只探测 RTMP/FLV。RTSP 需显式选择；G726 和 AAL2-G726 只允许有确切 SDP 的同会话 RTSP，方向和码率不匹配时拒绝。档案不使上游自动具备透传能力。不能将模拟 RTSP 源通过当作任一外置 lalmax 版本支持 G.726 的证明。启用前记录实际设备、入口、引擎构建与配置、输出协议、音视频变体和实测证据。未设置档案的流仍动态探测。
 
 ## G.726 原件与衍生件
 
 RTSP 直接设备明确宣告 G726 或 AAL2-G726、8 kHz 单声道、16/24/32/40 kbit/s，且没有优先选用的 AAC 或 G.711 时，H.264/H.265 录像器使用同一会话 RTP 时钟收包。不要猜测 GB PS、JT1078 或不明 SDP 的打包。
 
-内嵌部署还可按**实际流 ID** 显式指定已核实的源格式（需重启，不支持外置模式）。下面是示例，不是设备探测结果：
+内嵌部署还可按**实际流 ID** 显式指定已核实的源格式（需重启；这是进程内 GB/JT 桥，不是外置 RTSP 档案）。下面是示例，不是设备探测结果：
 
 ~~~yaml
 media:
@@ -58,8 +74,8 @@ go test ./...
 | --- | --- | --- |
 | 01 控制 | 应用包依赖、条件写入与回滚 | 历史导入和自动建档的兼容边界 |
 | 02 媒体 | 内嵌组与外置流分离、模拟无人点播 | 真机共享观看时换绑 |
-| 03 选路与计时 | H.264/H.265 + AAC，RTMP / HTTP-FLV / fMP4 / lalmax 转封装；每路 25 帧，逐帧 MD5、AAC 负载 SHA-256、逐轨 DTS 严增、PTS 重排；1 秒样本视频时长偏差 ≤50 ms，双轨时长差 ≤120 ms | 独立进程三入口短测通过；异机链路、代理缓冲、24 小时结果另计 |
-| 04 Codec | G.726 八种组合逐字节及 PCM 长度、跨段导出、模拟 RTSP、v1 缺首段拒绝、v2 第 132 段独立解码、国标 PS/JT1078 模拟源、Chrome 解码；G.711、Opus 专项测试 | 真实设备打包证据、实际管理页面、真实音轨 |
+| 03 选路与计时 | H.264/H.265 + AAC，RTMP / HTTP-FLV / fMP4 / lalmax 转封装；每路 25 帧，逐帧 MD5、AAC 负载 SHA-256；另测 H.264 + PCMA/PCMU 经 RTMP、FLV 的四组原始负载、逐轨 DTS 严增、PTS 重排；1 秒样本视频时长偏差 ≤50 ms，双轨时长差 ≤120 ms | 独立进程三入口短测通过；异机链路、代理缓冲、24 小时结果另计 |
+| 04 Codec | G.726 八种组合逐字节及 PCM 长度、跨段导出、模拟直连及外置 RTSP 各八组、v1 缺首段拒绝、v2 第 132 段独立解码、国标 PS/JT1078 模拟源、Chrome 解码；G.711、Opus 专项测试 | 真实设备打包证据、实际管理页面、真实音轨 |
 | 05 切源 | HTTP 503 后切换、FLV 中途截断后重连、旧归属回收、队列丢帧、残缺起始 slice、PS 丢包后等待参数集与随机访问点 | 完整码流解码不能只靠识别 IDR；需复核问题摄像头原始包 |
 | 06 绑定 | 归档迟到索引、手动暂停、漏通知和重读最新绑定 | 真实设备断电与重新注册 |
 | 07 验收 | 以上脚本和竞态回归 | 生产配置验证通过前不发布 |

@@ -459,6 +459,18 @@ func (m *MP4Muxer) Duration() time.Duration {
 	return m.totalDuration
 }
 
+// HasAudioSamples checks actual samples, not just an SDP or empty track.
+func (m *MP4Muxer) HasAudioSamples() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, t := range m.tracks {
+		if t.isAudio && len(t.samples) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
 // Close finalizes the MP4 file: patch mdat size, then append moov.
 func (m *MP4Muxer) Close() error {
 	m.mu.Lock()

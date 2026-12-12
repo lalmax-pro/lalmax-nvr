@@ -31,6 +31,7 @@ type ONVIFConfig struct {
 	SegmentDur           time.Duration
 	DB                   RecordingDB
 	AudioEnabled         bool
+	RequireAudio         bool
 	FrameWatchdogTimeout time.Duration // default 30s (0 = use constant default)
 	EventBus             *event.EventBus
 }
@@ -290,17 +291,17 @@ func (r *ONVIFRecorder) createDelegate(rtspURL string) model.Recorder {
 	switch encoding {
 	case "H265":
 		cfg := H265Config{
-			CameraID:             r.cfg.CameraID,
-			RTSPURL:              rtspURL,
-			RTSPTransport:        r.cfg.RTSPTransport,
-			Username:             r.cfg.Username,
-			Password:             r.cfg.Password,
-			SegmentDur:           r.cfg.SegmentDur,
-			RingBufCap:           DefaultRingBufCap,
-			MaxBackoff:           DefaultMaxBackoff,
-			InitBackoff:          DefaultInitBackoff,
-			DB:                   r.cfg.DB,
-			AudioEnabled:         r.cfg.AudioEnabled,
+			CameraID:      r.cfg.CameraID,
+			RTSPURL:       rtspURL,
+			RTSPTransport: r.cfg.RTSPTransport,
+			Username:      r.cfg.Username,
+			Password:      r.cfg.Password,
+			SegmentDur:    r.cfg.SegmentDur,
+			RingBufCap:    DefaultRingBufCap,
+			MaxBackoff:    DefaultMaxBackoff,
+			InitBackoff:   DefaultInitBackoff,
+			DB:            r.cfg.DB,
+			AudioEnabled:  r.cfg.AudioEnabled, RequireAudio: r.cfg.RequireAudio,
 			FrameWatchdogTimeout: r.cfg.FrameWatchdogTimeout,
 			EventBus:             r.cfg.EventBus,
 		}
@@ -309,17 +310,17 @@ func (r *ONVIFRecorder) createDelegate(rtspURL string) model.Recorder {
 		return rec
 	default: // H264 or unknown
 		cfg := H264Config{
-			CameraID:             r.cfg.CameraID,
-			RTSPURL:              rtspURL,
-			RTSPTransport:        r.cfg.RTSPTransport,
-			Username:             r.cfg.Username,
-			Password:             r.cfg.Password,
-			SegmentDur:           r.cfg.SegmentDur,
-			RingBufCap:           DefaultRingBufCap,
-			MaxBackoff:           DefaultMaxBackoff,
-			InitBackoff:          DefaultInitBackoff,
-			DB:                   r.cfg.DB,
-			AudioEnabled:         r.cfg.AudioEnabled,
+			CameraID:      r.cfg.CameraID,
+			RTSPURL:       rtspURL,
+			RTSPTransport: r.cfg.RTSPTransport,
+			Username:      r.cfg.Username,
+			Password:      r.cfg.Password,
+			SegmentDur:    r.cfg.SegmentDur,
+			RingBufCap:    DefaultRingBufCap,
+			MaxBackoff:    DefaultMaxBackoff,
+			InitBackoff:   DefaultInitBackoff,
+			DB:            r.cfg.DB,
+			AudioEnabled:  r.cfg.AudioEnabled, RequireAudio: r.cfg.RequireAudio,
 			FrameWatchdogTimeout: r.cfg.FrameWatchdogTimeout,
 			EventBus:             r.cfg.EventBus,
 		}

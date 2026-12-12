@@ -611,7 +611,7 @@ func (cm *CameraManager) createRecorder(cam config.CameraConfig, segDur time.Dur
 			onvifEndpoint = cam.URL
 		}
 		onvifClient := onvif.NewClient(onvifEndpoint, cam.Username, cam.Password)
-		onvifCfg := recorder.ONVIFConfig{
+		onvifCfg := recorder.ONVIFConfig{RequireAudio: cm.cfg != nil && cm.cfg.Media.RecordingAudio != "allow_video_only",
 			CameraID:       cam.ID,
 			ProfileToken:   cam.ProfileToken,
 			StreamEncoding: cam.StreamEncoding,

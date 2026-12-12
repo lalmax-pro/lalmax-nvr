@@ -120,12 +120,14 @@ func (cm *CameraManager) attachAdaptiveGate(cam config.CameraConfig, h264 *recor
 }
 
 func (cm *CameraManager) newH264Recorder(cam config.CameraConfig, cfg recorder.H264Config) model.Recorder {
+	cfg.RequireAudio = cm.cfg != nil && cm.cfg.Media.RecordingAudio != "allow_video_only"
 	cm.attachAdaptiveGate(cam, &cfg, nil)
 	cm.attachFrameSource(cam, &cfg, nil)
 	return recorder.NewH264Recorder(cfg, cm.store, cm.metrics)
 }
 
 func (cm *CameraManager) newH265Recorder(cam config.CameraConfig, cfg recorder.H265Config) model.Recorder {
+	cfg.RequireAudio = cm.cfg != nil && cm.cfg.Media.RecordingAudio != "allow_video_only"
 	cm.attachAdaptiveGate(cam, nil, &cfg)
 	cm.attachFrameSource(cam, nil, &cfg)
 	return recorder.NewH265Recorder(cfg, cm.store, cm.metrics)

@@ -16,6 +16,7 @@ import (
 	"github.com/lalmax-pro/lalmax-nvr/internal/model"
 	"github.com/lalmax-pro/lalmax-nvr/internal/muxer"
 	"github.com/lalmax-pro/lalmax-nvr/internal/observability"
+	"github.com/lalmax-pro/lalmax-nvr/internal/storage"
 	"github.com/q191201771/lal/pkg/base"
 	"go.opentelemetry.io/otel/attribute"
 )
@@ -25,6 +26,8 @@ const groupGOPLimit = 300
 // recSession is one camera's subscriber queue. OnMsg only enqueues.
 // Disk IO and the write switch run on loop.
 type recSession struct {
+	lastSound    time.Time
+	obs          *storage.WriterObservation
 	cameraID     string
 	streamID     string
 	subID        string
@@ -105,6 +108,7 @@ func (s *recSession) stopped() bool {
 
 func (s *recSession) loop() {
 	defer close(s.done)
+	defer s.obs.Mark("stopped", "")
 	if s.unsubscribe != nil {
 		defer s.unsubscribe()
 	}
@@ -136,6 +140,7 @@ func (s *recSession) handle(msg base.RtmpMsg) {
 	// playable segment, discard the stale GOP and wait for a fresh keyframe
 	// rather than writing undecodable P-frames into a new recording.
 	if s.mediaGap.Swap(false) {
+		s.obs.Mark("gap", "queue_overflow")
 		s.closeSegment()
 		s.videoStep = 0
 		s.gop = nil
@@ -161,11 +166,15 @@ func (s *recSession) handle(msg base.RtmpMsg) {
 		s.flushed = true
 	}
 	if !s.writing.Load() {
+		s.lastSound = time.Time{}
 		s.flushed = false
 		s.remember(msg)
 		if s.mux != nil {
 			s.closeSegment()
 		}
+		return
+	}
+	if !s.audioReady(msg, time.Now()) {
 		return
 	}
 	if !s.flushed {
@@ -254,6 +263,9 @@ func (s *recSession) apply(msg base.RtmpMsg) {
 			s.closeSegment()
 			s.videoStep = 0
 		}
+		if s.codec == "" && !s.requireAudio && (s.group == nil || s.writing.Load()) {
+			s.obs.Mark("waiting_keyframe", "")
+		}
 		if s.routeLog != nil && s.codec == "" {
 			s.routeLog.Info("recording waiting for random access", "state", "waiting_keyframe", "codec", codec)
 		}
@@ -323,6 +335,9 @@ func (s *recSession) apply(msg base.RtmpMsg) {
 		slog.Error("group recorder failed to write video", "camera_id", s.cameraID, "error", err)
 		return
 	}
+	if s.frames == 0 {
+		s.obs.Mark("writing", "")
+	}
 	if s.frames == 0 && s.routeLog != nil {
 		s.routeLog.Info("first video sample written", "state", "writing")
 	}
@@ -391,6 +406,9 @@ func (s *recSession) writeAudio(msg base.RtmpMsg, af audioFrame) {
 		s.writeErr = err
 		slog.Error("group recorder failed to write audio", "camera_id", s.cameraID, "error", err)
 	} else {
+		if s.audioSamples == 0 {
+			s.obs.Mark("audio", s.audioTrackCodec)
+		}
 		s.audioSamples++
 	}
 	if s.audioOnly {
@@ -457,6 +475,9 @@ func (s *recSession) closeSegment() {
 		s.audioSamples++
 	}
 	missingAudio := s.requireAudio && s.audioSamples == 0
+	if s.audio && s.audioSamples == 0 && !s.requireAudio {
+		s.obs.Mark("audio", "video_only")
+	}
 	if s.audio && s.audioSamples == 0 && s.routeLog != nil {
 		s.routeLog.Warn("no audio samples in segment", "audio", "unknown", "required", s.requireAudio)
 	}
@@ -474,6 +495,7 @@ func (s *recSession) closeSegment() {
 		return
 	}
 	if rawPending {
+		s.obs.Mark("audio", "g726")
 		if err := s.raw.commit(tempPath, s.rawStart, true); err != nil {
 			finalizeErr = err
 			s.writeErr = err
@@ -485,6 +507,7 @@ func (s *recSession) closeSegment() {
 	}
 	s.resetSegment()
 	if missingAudio {
+		s.obs.Mark("gap", "required_audio_missing")
 		s.writeErr = errors.New("required audio absent from segment")
 		slog.Error("recording rejected", "camera_id", s.cameraID, "reason", s.writeErr)
 		os.Remove(tempPath)
@@ -496,10 +519,15 @@ func (s *recSession) closeSegment() {
 	}
 	rec := segmentMetadata(s.cameraID, streamID, finalPath, model.Format(codec), start, frames)
 	if err := commitSegment(baseCtx, s.store, s.db, s.bus, tempPath, rec); err != nil {
+		markCommitError(s.obs, rec.FilePath)
 		finalizeErr = err
 		s.writeErr = err
 		slog.Default().ErrorContext(baseCtx, "group recorder failed to commit segment", "camera_id", s.cameraID, "error", err)
-	} else if s.routeLog != nil && s.db != nil {
+	} else if s.db != nil {
+		s.obs.Mark("indexed", rec.ID)
+		if s.routeLog == nil {
+			return
+		}
 		s.routeLog.Info("recording published and indexed", "state", "indexed", "recording_id", rec.ID, "frames", frames)
 	}
 

@@ -563,6 +563,7 @@ func NewApp(cfg *config.Config, configPath string) (_ *App, errResult error) {
 
 		return nil, fmt.Errorf("storage: %w", err)
 	}
+	store.VerifyRecordingStart = cfg.Media.VerifyRecordingStart
 	a.store = store
 
 	// Recover a closed recording before crash cleanup can remove its temp file.

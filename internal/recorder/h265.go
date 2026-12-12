@@ -30,6 +30,7 @@ import (
 	"github.com/lalmax-pro/lalmax-nvr/internal/model/nalutil"
 	"github.com/lalmax-pro/lalmax-nvr/internal/muxer"
 	"github.com/lalmax-pro/lalmax-nvr/internal/observability"
+	"github.com/lalmax-pro/lalmax-nvr/internal/storage"
 	"go.opentelemetry.io/otel/attribute"
 )
 
@@ -50,6 +51,8 @@ type H265Config struct {
 	InitBackoff          time.Duration // Deprecated: no longer used, tiered backoff is used instead
 	DB                   RecordingDB
 	AudioEnabled         bool
+	RequireAudio         bool
+	ExpectedAudio        string
 	FrameWatchdogTimeout time.Duration // default 30s (0 = use constant default)
 	EventBus             *event.EventBus
 	Adaptive             *AdaptiveGate
@@ -60,10 +63,12 @@ type H265Config struct {
 
 // H265Recorder records H.265/HEVC video from an RTSP source.
 type H265Recorder struct {
-	rawAudio *g726Source
-	cfg      H265Config
-	store    SegmentStore
-	metrics  *metrics.Metrics
+	obs       *storage.WriterObservation
+	lostVideo bool // owned by the single frame producer
+	rawAudio  *g726Source
+	cfg       H265Config
+	store     SegmentStore
+	metrics   *metrics.Metrics
 
 	mu      sync.Mutex
 	status  model.RecorderStatus
@@ -355,6 +360,14 @@ func (r *H265Recorder) connectAndRecord(ctx context.Context) (error, bool) {
 }
 
 func (r *H265Recorder) connectAndRecordFrames(ctx context.Context) (error, bool) {
+	r.obs = beginWriter(r.store, r.cfg.CameraID, r.cfg.StreamID, "frames")
+	defer func() {
+		if ctx.Err() != nil {
+			r.obs.Mark("stopped", "")
+		} else {
+			r.obs.Mark("gap", "input_ended")
+		}
+	}()
 	attrs := r.connectionSpanAttributes("frames")
 	var sub media.FrameSubscription
 	ctx, err := observability.RunBusinessOperation(ctx, "recorder.frames.subscribe", func(opCtx context.Context) error {
@@ -369,9 +382,11 @@ func (r *H265Recorder) connectAndRecordFrames(ctx context.Context) (error, bool)
 
 	h265Logger.Info("recording via in-process lalmax frames", "camera_id", r.cfg.CameraID)
 
+	r.obs.Mark("waiting_keyframe", "")
 	frameAlive := make(chan struct{}, 1)
 	r.frameCh = make(chan videoQueuedFrame, r.cfg.RingBufCap)
 	r.dropped.Store(0)
+	r.lostVideo = false
 	writerDone := make(chan struct{})
 	go r.writeFrames(writerDone)
 
@@ -457,8 +472,10 @@ func (r *H265Recorder) consumeVideoFrames(ctx context.Context, sub media.FrameSu
 				r.Hub.Broadcast(frame.PTS.Milliseconds(), [][]byte{nalu}, frame.IsKey || nalutil.IsKeyframeNALU(nalu, true))
 			}
 			select {
-			case r.frameCh <- videoQueuedFrame{nalus: [][]byte{frame.Data[4:]}}:
+			case r.frameCh <- videoQueuedFrame{nalus: [][]byte{frame.Data[4:]}, discontinuity: r.lostVideo}:
+				r.lostVideo = false
 			default:
+				r.lostVideo = true
 				d := r.dropped.Add(1)
 				if r.metrics != nil {
 					r.metrics.RecorderRingBufferDropsTotal.WithLabelValues(r.cfg.CameraID).Inc()
@@ -533,6 +550,14 @@ func (r *H265Recorder) writeAudioSample(data []byte, dur, sourcePTS time.Duratio
 }
 
 func (r *H265Recorder) connectAndRecordRTSP(ctx context.Context) (error, bool) {
+	r.obs = beginWriter(r.store, r.cfg.CameraID, r.cfg.StreamID, "rtsp")
+	defer func() {
+		if ctx.Err() != nil {
+			r.obs.Mark("stopped", "")
+		} else {
+			r.obs.Mark("gap", "input_ended")
+		}
+	}()
 	attrs := r.connectionSpanAttributes("rtsp")
 	u, err := base.ParseURL(r.cfg.RTSPURL)
 	if err != nil {
@@ -592,9 +617,18 @@ func (r *H265Recorder) connectAndRecordRTSP(ctx context.Context) (error, bool) {
 	r.mu.Unlock()
 	var g711Forma *format.G711
 	var audioMedi *description.Media
+	audioAlive := make(chan struct{}, 1)
+	noteAudio := func() {
+		select {
+		case audioAlive <- struct{}{}:
+		default:
+		}
+	}
 	if r.cfg.AudioEnabled {
 		// Try AAC first
-		audioMedi = desc.FindFormat(&audioForma)
+		if r.cfg.ExpectedAudio == "" || r.cfg.ExpectedAudio == "aac" {
+			audioMedi = desc.FindFormat(&audioForma)
+		}
 		if audioMedi != nil {
 			ad, err := audioForma.CreateDecoder()
 			if err != nil {
@@ -616,7 +650,7 @@ func (r *H265Recorder) connectAndRecordRTSP(ctx context.Context) (error, bool) {
 			}
 		}
 		// If no AAC, try G.711
-		if audioDec == nil {
+		if audioDec == nil && (r.cfg.ExpectedAudio == "" || r.cfg.ExpectedAudio == "pcma" || r.cfg.ExpectedAudio == "pcmu") {
 			audioMedi = desc.FindFormat(&g711Forma)
 			if audioMedi != nil {
 				dec := &rtplpcm.Decoder{BitDepth: 8, ChannelCount: 1}
@@ -644,7 +678,7 @@ func (r *H265Recorder) connectAndRecordRTSP(ctx context.Context) (error, bool) {
 			}
 		}
 		if audioDec == nil && g711Dec == nil {
-			src, setupErr := setupG726(client, desc, r.paused.Load)
+			src, setupErr := setupG726(client, desc, r.paused.Load, noteAudio)
 			if setupErr != nil {
 				return fmt.Errorf("G.726 SETUP: %w", setupErr), false
 			}
@@ -656,6 +690,9 @@ func (r *H265Recorder) connectAndRecordRTSP(ctx context.Context) (error, bool) {
 			} else {
 				h265Logger.Warn("no supported audio format found in stream", "camera_id", r.cfg.CameraID)
 			}
+		}
+		if err := admitRTSPAudio(desc, r.cfg.RequireAudio, r.cfg.ExpectedAudio, r.audioCodec, r.audioMuxerConfig, r.rawAudio, g711Forma, audioForma); err != nil {
+			return err, false
 		}
 	}
 
@@ -670,16 +707,18 @@ func (r *H265Recorder) connectAndRecordRTSP(ctx context.Context) (error, bool) {
 		r.pps = append([]byte(nil), forma.PPS...)
 	}
 
+	r.obs.Mark("waiting_keyframe", "")
 	frameAlive := make(chan struct{}, 1)
 	r.frameCh = make(chan videoQueuedFrame, r.cfg.RingBufCap)
 	r.dropped.Store(0)
+	r.lostVideo = false
 	r.sourceFrameStep = 0
 	writerDone := make(chan struct{})
 	go r.writeFrames(writerDone)
 
 	aacClock := newAACSampleClock(r.audioMuxerConfig)
-	timedRTSP := r.rawAudio != nil || r.cfg.rtspSourceClock &&
-		(r.audioCodec == "" || (audioDec != nil && aacClock.rate == audioForma.ClockRate()))
+	timedRTSP := r.rawAudio != nil || (r.cfg.rtspSourceClock || (r.cfg.RequireAudio && r.cfg.AudioEnabled)) &&
+		(r.audioCodec == "" || g711Dec != nil || (audioDec != nil && aacClock.rate == audioForma.ClockRate()))
 	clock := rtspVideoClock{hevc: true, sps: r.sps, pps: r.pps}
 	client.OnPacketRTP(medi, forma, func(pkt *rtp.Packet) {
 		// A fragmented IDR ends on a continuation packet. Prime the shared
@@ -689,6 +728,9 @@ func (r *H265Recorder) connectAndRecordRTSP(ctx context.Context) (error, bool) {
 		}
 		au, err := rtpDec.Decode(pkt)
 		if err != nil {
+			if err != rtph265.ErrMorePacketsNeeded {
+				r.lostVideo = true
+			}
 			if err != rtph265.ErrNonStartingPacketAndNoPrevious && err != rtph265.ErrMorePacketsNeeded {
 				h265Logger.Error("RTP decode error", "camera_id", r.cfg.CameraID, "error", err)
 			}
@@ -717,9 +759,12 @@ func (r *H265Recorder) connectAndRecordRTSP(ctx context.Context) (error, bool) {
 		if timedRTSP && !clock.timeFrame(&frame, client, medi, pkt, forma.ClockRate(), h265Logger, r.cfg.CameraID) {
 			return
 		}
+		frame.discontinuity = frame.discontinuity || r.lostVideo
 		select {
 		case r.frameCh <- frame:
+			r.lostVideo = false
 		default:
+			r.lostVideo = true
 			d := r.dropped.Add(1)
 			if r.metrics != nil {
 				r.metrics.RecorderRingBufferDropsTotal.WithLabelValues(r.cfg.CameraID).Inc()
@@ -747,6 +792,9 @@ func (r *H265Recorder) connectAndRecordRTSP(ctx context.Context) (error, bool) {
 				packetPTS, hasPTS = client.PacketPTS(audioMedi, pkt)
 			}
 			for i, aacData := range aus {
+				if len(aacData) > 0 && (!timedRTSP || hasPTS) {
+					noteAudio()
+				}
 				if r.Hub != nil {
 					r.Hub.BroadcastAudio(int64(pkt.Timestamp), model.AudioAAC, aacData)
 				}
@@ -783,6 +831,15 @@ func (r *H265Recorder) connectAndRecordRTSP(ctx context.Context) (error, bool) {
 			}
 			if r.Hub != nil {
 				r.Hub.BroadcastAudio(int64(pkt.Timestamp), model.AudioG711, data)
+			}
+			if len(data) > 0 {
+				noteAudio()
+			}
+			if timedRTSP {
+				if pts, ok := client.PacketPTS(audioMedi, pkt); ok {
+					r.writeAudioSample(data, rtpTime(int64(len(data)), g711Forma.SampleRate), rtpTime(pts, g711Forma.SampleRate))
+				}
+				return
 			}
 			r.mu.Lock()
 			m := r.muxer
@@ -821,6 +878,7 @@ func (r *H265Recorder) connectAndRecordRTSP(ctx context.Context) (error, bool) {
 		return err
 	}, attrs...)
 	if err != nil {
+		client.Close()
 		close(r.frameCh)
 		<-writerDone
 		return fmt.Errorf("PLAY: %w", err), false
@@ -835,29 +893,11 @@ func (r *H265Recorder) connectAndRecordRTSP(ctx context.Context) (error, bool) {
 	// The watchdog closes the connection if no frame arrives within the timeout.
 	stopWatchdog := make(chan struct{})
 	watchdogDone := make(chan struct{})
-	go func() {
-		defer close(watchdogDone)
-		watchdog := time.NewTimer(r.cfg.FrameWatchdogTimeout)
-		defer watchdog.Stop()
-		for {
-			select {
-			case <-frameAlive:
-				if !watchdog.Stop() {
-					<-watchdog.C
-				}
-				watchdog.Reset(r.cfg.FrameWatchdogTimeout)
-			case <-watchdog.C:
-				h265Logger.Warn("frame watchdog timeout, closing connection",
-					"camera_id", r.cfg.CameraID, "timeout", r.cfg.FrameWatchdogTimeout)
-				client.Close()
-				return
-			case <-stopWatchdog:
-				return
-			case <-ctx.Done():
-				return
-			}
-		}
-	}()
+	go watchRTSP(ctx, r.cfg.FrameWatchdogTimeout, frameAlive, audioAlive, stopWatchdog, watchdogDone, r.cfg.AudioEnabled && r.cfg.RequireAudio, r.paused.Load, func(reason string) {
+		r.obs.Mark("gap", reason)
+		h265Logger.Warn("RTSP track watchdog timeout", "camera_id", r.cfg.CameraID, "reason", reason)
+		client.Close()
+	})
 
 	select {
 	case err := <-errCh:
@@ -890,6 +930,12 @@ func (r *H265Recorder) writeFrames(done chan struct{}) {
 	fullGOP := false
 	dropLeadingRASL := false
 	for queued := range r.frameCh {
+		if queued.discontinuity {
+			r.closeCurrentSegment()
+			r.obs.Mark("gap", "video_discontinuity")
+			r.sourceFrameStep = 0
+			fullGOP = false
+		}
 		paused := r.paused.Load()
 		var picture [][]byte
 		var randomAccess, rasl, trailing bool
@@ -955,11 +1001,6 @@ func (r *H265Recorder) writeFrames(done chan struct{}) {
 		}
 		if r.vps == nil || r.sps == nil || r.pps == nil {
 			continue
-		}
-		if queued.discontinuity {
-			r.closeCurrentSegment()
-			r.sourceFrameStep = 0
-			fullGOP = false
 		}
 
 		rotateMode := false
@@ -1065,6 +1106,9 @@ func (r *H265Recorder) writeFrames(done chan struct{}) {
 			h265Logger.Error("failed to write sample", "camera_id", r.cfg.CameraID, "error", err)
 			continue
 		}
+		if r.frameCount == 0 {
+			r.obs.Mark("writing", "")
+		}
 		r.frameCount++
 		if !r.pendingRotate && time.Since(r.segStart) >= r.cfg.SegmentDur {
 			r.pendingRotate = true
@@ -1109,6 +1153,15 @@ func (r *H265Recorder) closeCurrentSegmentLocked() {
 		return
 	}
 
+	if r.cfg.AudioEnabled && r.rawAudio == nil && !r.muxer.HasAudioSamples() {
+		h265Logger.Warn("segment missing audio", "camera_id", r.cfg.CameraID, "required", r.cfg.RequireAudio, "state", "missing_audio")
+		if r.cfg.RequireAudio {
+			r.obs.Mark("gap", "required_audio_missing")
+			finalizeErr = fmt.Errorf("required audio missing")
+			os.Remove(r.curTempPath)
+			return
+		}
+	}
 	if err := r.rawAudio.commit(r.curTempPath, r.segmentSourceStart, r.segmentUsesSourceTime); err != nil {
 		finalizeErr = err
 		h265Logger.ErrorContext(baseCtx, "incomplete G.726 recording, not publishing", "camera_id", r.cfg.CameraID, "error", err)
@@ -1120,12 +1173,23 @@ func (r *H265Recorder) closeCurrentSegmentLocked() {
 		rec.ReconnectedAt = r.reconnectTime
 		rec.GapReason = r.gapReason
 	}
+	if r.rawAudio != nil {
+		r.obs.Mark("audio", "g726")
+	} else if r.muxer.HasAudioSamples() {
+		r.obs.Mark("audio", r.audioCodec)
+	} else if r.cfg.AudioEnabled {
+		r.obs.Mark("audio", "video_only")
+	}
 	if err := commitSegment(baseCtx, r.store, r.cfg.DB, r.cfg.EventBus, r.curTempPath, rec); err != nil {
+		markCommitError(r.obs, rec.FilePath)
 		finalizeErr = err
 		h265Logger.ErrorContext(baseCtx, "failed to commit recording segment", "camera_id", r.cfg.CameraID, "error", err)
 		return
 	}
 
+	if r.cfg.DB != nil {
+		r.obs.Mark("indexed", rec.ID)
+	}
 	// Publish RecorderReconnected event if this was the first segment after recovery.
 	if r.hasPendingReconnect && r.cfg.EventBus != nil && r.cfg.DB != nil {
 		downtime := r.reconnectTime.Sub(r.disconnectedAt)

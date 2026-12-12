@@ -34,102 +34,113 @@ func TestExternalRecordingMatrix(t *testing.T) {
 	for _, tc := range []struct{ protocol, codec, encoder, rate string }{
 		{"rtmp", "h265", "libx265", "48000"}, {"flv", "h265", "libx265", "44100"}, {"lalmax", "h265", "libx265", "44100"}, {"lalmax", "h264", "libx264", "44100"}, {"rtmp", "h264", "libx264", "48000"}, {"flv", "h264", "libx264", "44100"}, {"fmp4", "h264", "libx264", "48000"}, {"fmp4", "h265", "libx265", "44100"},
 	} {
-		t.Run(tc.protocol+tc.codec, func(t *testing.T) {
-			ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
-			defer cancel()
-			dir := t.TempDir()
-			run := func(args ...string) string {
-				t.Helper()
-				out, err := exec.CommandContext(ctx, ff, append([]string{"-v", "error", "-xerror"}, args...)...).CombinedOutput()
-				require.NoError(t, err, string(out))
-				return string(out)
-			}
-			input := filepath.Join(dir, "input")
-			args := []string{"-f", "lavfi", "-i", "testsrc2=size=192x128:rate=25", "-f", "lavfi", "-i", "sine=frequency=700:sample_rate=" + tc.rate, "-t", "1", "-c:v", tc.encoder, "-threads", "1", "-bf", "2", "-g", "12", "-c:a", "aac"}
-			if tc.codec == "h265" {
-				args = append(args, "-x265-params", "pools=1:frame-threads=1:slices=2:open-gop=0")
-			} else {
-				args = append(args, "-x264-params", "slices=2:open-gop=0")
-			}
-			if tc.protocol != "fmp4" && tc.codec != "h265" {
-				args = append(args, "-f", "flv")
-			} else {
-				args = append(args, "-movflags", "frag_keyframe+empty_moov+default_base_moof", "-f", "mp4")
-			}
-			run(append(args, input)...)
-			data, err := os.ReadFile(input)
-			require.NoError(t, err)
-			if tc.codec == "h265" && tc.protocol != "fmp4" {
-				data = enhancedFixture(t, data)
-			}
-			if tc.protocol == "lalmax" {
-				sink := &fragmentSink{t: t}
-				remux := fm.NewRtmp2Fmp4Remuxer(sink)
-				err = readFLV(bytes.NewReader(data), func(m base.RtmpMsg) error {
-					if m.Header.MsgTypeId == 9 && m.Payload[1] == 2 {
-						return nil
-					}
-					remux.FeedRtmpMessage(m)
-					return nil
-				})
-				require.ErrorIs(t, err, io.EOF)
-				remux.FlushLastSegment()
-				data = sink.Bytes()
-				tc.protocol = "fmp4"
-			}
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				for len(data) > 0 {
-					n := min(len(data), 1024)
-					_, _ = w.Write(data[:n])
-					data = data[n:]
-					w.(http.Flusher).Flush()
+		audios := []string{"aac"}
+		if (tc.protocol == "rtmp" || tc.protocol == "flv") && tc.codec == "h264" {
+			audios = append(audios, "pcma", "pcmu")
+		}
+		for _, audio := range audios {
+			t.Run(tc.protocol+tc.codec+audio, func(t *testing.T) {
+				ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+				defer cancel()
+				dir := t.TempDir()
+				run := func(args ...string) string {
+					t.Helper()
+					out, err := exec.CommandContext(ctx, ff, append([]string{"-v", "error", "-xerror"}, args...)...).CombinedOutput()
+					require.NoError(t, err, string(out))
+					return string(out)
 				}
-			}))
-			defer srv.Close()
-			store, err := storage.NewManager(dir)
-			require.NoError(t, err)
-			s := &recSession{cameraID: "cam", store: store, segDur: time.Hour, audio: true, requireAudio: true}
-			gate := pullGate{s: s, codec: tc.codec, started: time.Now()}
-			url := srv.URL
-			if tc.protocol == "rtmp" {
-				ln, err := net.Listen("tcp", "127.0.0.1:0")
+				input := filepath.Join(dir, "input")
+				args := []string{"-f", "lavfi", "-i", "testsrc2=size=192x128:rate=25", "-f", "lavfi", "-i", "sine=frequency=700:sample_rate=" + tc.rate, "-t", "1", "-c:v", tc.encoder, "-threads", "1", "-bf", "2", "-g", "12", "-c:a", "aac"}
+				if audio != "aac" {
+					args[len(args)-1] = map[string]string{"pcma": "pcm_alaw", "pcmu": "pcm_mulaw"}[audio]
+					args = append(args, "-ar", "8000", "-ac", "1")
+				}
+				if tc.codec == "h265" {
+					args = append(args, "-x265-params", "pools=1:frame-threads=1:slices=2:open-gop=0")
+				} else {
+					args = append(args, "-x264-params", "slices=2:open-gop=0")
+				}
+				if tc.protocol != "fmp4" && tc.codec != "h265" {
+					args = append(args, "-f", "flv")
+				} else {
+					args = append(args, "-movflags", "frag_keyframe+empty_moov+default_base_moof", "-f", "mp4")
+				}
+				run(append(args, input)...)
+				data, err := os.ReadFile(input)
 				require.NoError(t, err)
-				defer ln.Close()
-				go func() {
-					conn, err := ln.Accept()
-					if err != nil {
-						return
-					}
-					defer conn.Close()
-					session := rtmp.NewServerSession(fixtureObserver{data}, conn)
-					_ = session.RunLoop()
-				}()
-				url = "rtmp://" + ln.Addr().String() + "/live/cam"
-			}
-			err = consumeInput(ctx, tc.protocol, url, gate.accept)
-			require.ErrorIs(t, err, io.EOF)
-			require.Equal(t, 25, s.frames)
-			require.Positive(t, s.audioSamples)
-			path := s.finalPath
-			s.closeSegment()
-			require.NoError(t, s.writeErr)
-			run("-i", path, "-map", "0:v", "-map", "0:a", "-f", "null", "-")
-			hashes := func(file string) []string {
-				var out []string
-				for _, line := range strings.Split(run("-i", file, "-map", "0:v", "-fps_mode", "passthrough", "-f", "framemd5", "-"), "\n") {
-					if strings.HasPrefix(line, "0,") {
-						out = append(out, line[strings.LastIndex(line, ","):])
-					}
+				if tc.codec == "h265" && tc.protocol != "fmp4" {
+					data = enhancedFixture(t, data)
 				}
-				return out
-			}
-			require.Equal(t, hashes(input), hashes(path))
-			audioHash := func(file string) string {
-				return run("-i", file, "-map", "0:a", "-c:a", "copy", "-f", "hash", "-hash", "sha256", "-")
-			}
-			require.Equal(t, audioHash(input), audioHash(path), "AAC payloads changed")
-			checkTimes(t, path)
-		})
+				if tc.protocol == "lalmax" {
+					sink := &fragmentSink{t: t}
+					remux := fm.NewRtmp2Fmp4Remuxer(sink)
+					err = readFLV(bytes.NewReader(data), func(m base.RtmpMsg) error {
+						if m.Header.MsgTypeId == 9 && m.Payload[1] == 2 {
+							return nil
+						}
+						remux.FeedRtmpMessage(m)
+						return nil
+					})
+					require.ErrorIs(t, err, io.EOF)
+					remux.FlushLastSegment()
+					data = sink.Bytes()
+					tc.protocol = "fmp4"
+				}
+				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					for len(data) > 0 {
+						n := min(len(data), 1024)
+						_, _ = w.Write(data[:n])
+						data = data[n:]
+						w.(http.Flusher).Flush()
+					}
+				}))
+				defer srv.Close()
+				store, err := storage.NewManager(dir)
+				require.NoError(t, err)
+				s := &recSession{cameraID: "cam", store: store, segDur: time.Hour, audio: true, requireAudio: true}
+				store.VerifyRecordingStart = true
+				gate := pullGate{s: s, codec: tc.codec, expectedAudio: audio, started: time.Now()}
+				url := srv.URL
+				if tc.protocol == "rtmp" {
+					ln, err := net.Listen("tcp", "127.0.0.1:0")
+					require.NoError(t, err)
+					defer ln.Close()
+					go func() {
+						conn, err := ln.Accept()
+						if err != nil {
+							return
+						}
+						defer conn.Close()
+						session := rtmp.NewServerSession(fixtureObserver{data}, conn)
+						_ = session.RunLoop()
+					}()
+					url = "rtmp://" + ln.Addr().String() + "/live/cam"
+				}
+				err = consumeInput(ctx, tc.protocol, url, gate.accept)
+				require.ErrorIs(t, err, io.EOF)
+				require.Equal(t, 25, s.frames)
+				require.Positive(t, s.audioSamples)
+				path := s.finalPath
+				s.closeSegment()
+				require.NoError(t, s.writeErr)
+				run("-i", path, "-map", "0:v", "-map", "0:a", "-f", "null", "-")
+				hashes := func(file string) []string {
+					var out []string
+					for _, line := range strings.Split(run("-i", file, "-map", "0:v", "-fps_mode", "passthrough", "-f", "framemd5", "-"), "\n") {
+						if strings.HasPrefix(line, "0,") {
+							out = append(out, line[strings.LastIndex(line, ","):])
+						}
+					}
+					return out
+				}
+				require.Equal(t, hashes(input), hashes(path))
+				audioHash := func(file string) string {
+					return run("-i", file, "-map", "0:a", "-c:a", "copy", "-f", "hash", "-hash", "sha256", "-")
+				}
+				require.Equal(t, audioHash(input), audioHash(path), "audio payloads changed")
+				checkTimes(t, path)
+			})
+		}
 	}
 }
 func TestPullGateRequiredAudio(t *testing.T) {

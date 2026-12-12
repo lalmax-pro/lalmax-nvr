@@ -152,11 +152,42 @@ type DatabaseTargetConfig struct {
 	DSN    string `yaml:"dsn,omitempty"`
 }
 
+// RecordingProfile pins the tested media contract for a specific external stream.
+type RecordingProfile struct {
+	Route string `yaml:"route"`
+	Video string `yaml:"video"`
+	Audio string `yaml:"audio"`
+}
+
+func (p RecordingProfile) Valid() bool {
+	if p.Video != "h264" && p.Video != "h265" {
+		return false
+	}
+	switch p.Route {
+	case "auto", "rtmp", "flv", "fmp4", "rtsp":
+	default:
+		return false
+	}
+	switch p.Audio {
+	case "aac":
+		return true
+	case "pcma", "pcmu":
+		return p.Route != "fmp4"
+	case "opus":
+		return p.Route != "fmp4" && p.Route != "rtsp"
+	default:
+		_, ok := recordaudio.Parse("gb96:" + p.Audio)
+		return ok && p.Route == "rtsp"
+	}
+}
+
 type MediaConfig struct {
-	G726Sources    map[string]string `yaml:"g726_sources,omitempty"`
-	RecordingAudio string            `yaml:"recording_audio,omitempty"`
-	RecordingRoute string            `yaml:"recording_route,omitempty"`
-	Mode           string            `yaml:"mode"`
+	VerifyRecordingStart bool                        `yaml:"verify_recording_start,omitempty"`
+	RecordingProfiles    map[string]RecordingProfile `yaml:"recording_profiles,omitempty"`
+	G726Sources          map[string]string           `yaml:"g726_sources,omitempty"`
+	RecordingAudio       string                      `yaml:"recording_audio,omitempty"`
+	RecordingRoute       string                      `yaml:"recording_route,omitempty"`
+	Mode                 string                      `yaml:"mode"`
 	// HTTPPlayAuthEnabled controls NVR account authentication for direct embedded
 	// lalmax HTTP playback routes (WHEP/HLS/fMP4). Default true.
 	// Publishing and control APIs use separate authentication policies.
@@ -962,6 +993,11 @@ func Validate(cfg *Config) error {
 		return fmt.Errorf("storage.segment_duration invalid: %w", err)
 	} else if dur < time.Second || dur > 30*time.Minute {
 		return fmt.Errorf("storage.segment_duration must be between 1s and 30m, got %s", cfg.Storage.SegmentDuration)
+	}
+	for stream, p := range cfg.Media.RecordingProfiles {
+		if cfg.Media.Mode != "http" || strings.TrimSpace(stream) == "" || !p.Valid() {
+			return fmt.Errorf("invalid external recording profile for %q", stream)
+		}
 	}
 	for stream, profile := range cfg.Media.G726Sources {
 		if _, ok := recordaudio.Parse(profile); !ok || strings.TrimSpace(stream) == "" || cfg.Media.Mode == "http" {

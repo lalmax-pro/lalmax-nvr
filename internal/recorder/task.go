@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/lalmax-pro/lalmax-nvr/internal/application/recording"
+	"github.com/lalmax-pro/lalmax-nvr/internal/config"
 	"github.com/lalmax-pro/lalmax-nvr/internal/event"
 	"github.com/lalmax-pro/lalmax-nvr/internal/media"
 	"github.com/lalmax-pro/lalmax-nvr/internal/metrics"
@@ -51,6 +52,7 @@ type StreamOwnerFunc func(streamID string) StreamOwner
 type TaskManager struct {
 	recordingRoute string
 	allowVideoOnly bool
+	profiles       map[string]config.RecordingProfile
 	engine         media.Engine
 	store          SegmentStore
 	db             RecordingDB
@@ -576,6 +578,12 @@ func (m *TaskManager) streamOwner(streamID string) StreamOwner {
 	return owner
 }
 
+func (m *TaskManager) SetRecordingProfiles(profiles map[string]config.RecordingProfile) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.profiles = profiles
+}
+
 // SetRecordingRoute selects external recording transports before tasks start.
 func (m *TaskManager) SetRecordingRoute(route string, allowVideoOnly bool) {
 	m.mu.Lock()
@@ -588,6 +596,7 @@ func (m *TaskManager) newRecorder(ctx context.Context, streamID string) (model.R
 	owner := m.streamOwner(streamID)
 	m.mu.Lock()
 	route := m.recordingRoute
+	profile, pinned := m.profiles[streamID]
 	allowVideoOnly := m.allowVideoOnly
 	playURL := m.playURL
 	modeFn := m.planMode
@@ -646,23 +655,29 @@ func (m *TaskManager) newRecorder(ctx context.Context, streamID string) (model.R
 
 	// External transport selection is explicit. Never fall through to RTSP on a failed probe.
 	_, external := m.engine.(*media.LalmaxHTTP)
+	if pinned {
+		if !external || !profile.Valid() || !owner.AudioEnabled || profile.Video != encoding {
+			return nil, errors.New("stream does not match recording profile")
+		}
+		route = profile.Route
+		allowVideoOnly = false
+	}
+	if external {
+		frameSource = nil
+	}
 	if external && route != "rtsp" {
 		if gate != nil || preserveSourceTime {
 			return nil, errors.New("adaptive or source-clock recording needs an explicitly validated RTSP route")
 		}
-		routes := []string{"rtmp", "flv", "fmp4"}
-		switch route {
-		case "", "auto":
-		case "rtmp", "flv", "fmp4":
-			routes = []string{route}
-		default:
-			return nil, errors.New("unknown recording route")
+		routes, err := candidateRoutes(route, profile.Audio)
+		if err != nil {
+			return nil, err
 		}
-		return &pullRecorder{manager: m, allowVideoOnly: allowVideoOnly, owner: owner, stream: streamID, codec: encoding, routes: routes}, nil
+		return &pullRecorder{expectedAudio: profile.Audio, manager: m, allowVideoOnly: allowVideoOnly, owner: owner, stream: streamID, codec: encoding, routes: routes}, nil
 	}
 	switch encoding {
 	case string(model.FormatH264):
-		return NewH264Recorder(H264Config{
+		return NewH264Recorder(H264Config{RequireAudio: !allowVideoOnly, ExpectedAudio: profile.Audio,
 			CameraID:                 owner.CameraID,
 			StreamID:                 streamID,
 			RTSPURL:                  owner.RTSPURL,
@@ -676,7 +691,7 @@ func (m *TaskManager) newRecorder(ctx context.Context, streamID string) (model.R
 			Adaptive:                 gate,
 		}, m.store, m.metrics), nil
 	case string(model.FormatH265):
-		return NewH265Recorder(H265Config{
+		return NewH265Recorder(H265Config{RequireAudio: !allowVideoOnly, ExpectedAudio: profile.Audio,
 			CameraID:        owner.CameraID,
 			StreamID:        streamID,
 			RTSPURL:         owner.RTSPURL,
