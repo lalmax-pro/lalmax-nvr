@@ -144,9 +144,9 @@ G.711 covers both A-law (PCMA) and µ-law (PCMU). Audio codecs not listed for a 
 - **Recording Playback**: 24h timeline, hour zoom, single-file player, or **continuous VOD** (HLS fMP4 across a day, seek across gaps)
 - **Live View**: WebCodecs, fMP4, WebRTC, HTTP-FLV, WS-FLV, HLS, LL-HLS, copyable **RTSP** (`:15544`) and **RTMP** (`:11935`)
 - **RTMP / SRT / WHIP Ingest**: Accept pushed streams from cameras or encoders (WHIP: `http://host:12090/webrtc/whip?streamid={id}`)
-- **JT1078 ingest (experimental)**: embedded lalmax accepts JT/T 1078 on TCP/UDP `:1078` as `{sim}_{channel}` (H.264/H.265, AAC/G.711). Optional JT808 signaling covers registration, live play, playback, resource query, FTP upload, PTZ, and talk downlink; once enabled, only granted channels may publish. See [configuration](docs/en/configuration.md)
+- **JT1078 ingest**: embedded lalmax accepts JT/T 1078 on TCP/UDP `:1078` as `{sim}_{channel}` (H.264/H.265, AAC/G.711). Optional JT808 signaling covers registration, live play, playback, resource query, FTP upload, PTZ, and talk downlink; once enabled, only granted channels may publish. See [configuration](docs/en/configuration.md)
 
-  > **Experimental feature**: JT1078/JT808 has only been validated with simulated terminals and automated tests. It has not been tested with real vehicle devices; device compatibility and operational stability still require validation.
+  > **Interoperability scope**: JT808 signaling and JT1078 live media, playback and talk were verified against [WuSim v0.2.0](https://github.com/xiaowu-iot/wusim/releases/tag/v0.2.0). See the [interop matrix and test command](docs/en/jtt-interoperability.md). This does not certify physical terminals or every codec and control path.
 
 - **Segment Merge**: Periodic backfill plus **rolling merge** into the current UTC hour file
 - **ONVIF**: WS-Discovery / Hello, PTZ, imaging, stream URI, encoding detect, IP self-heal, optional sub-stream

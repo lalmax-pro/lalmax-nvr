@@ -243,7 +243,7 @@ func TestStartFailsOnOccupiedHTTPAndClosesDatabase(t *testing.T) {
 	cfg.Server.Listen = occupied.Addr().String()
 	app, err := NewApp(cfg, cfgPath)
 	require.NoError(t, err)
-	require.ErrorContains(t, app.Start(), "listen for HTTP")
+	require.ErrorContains(t, app.Start(), "listen HTTP")
 	_, err = app.db.ListTranscodeOutputIDs(context.Background())
 	require.ErrorContains(t, err, "database is closed")
 	require.NoError(t, app.Stop())
@@ -279,6 +279,7 @@ func TestStartFailsWhenJT808PortIsBusy(t *testing.T) {
 	t.Cleanup(func() { occupied.Close() })
 
 	cfg, cfgPath := testConfig(t)
+	cfg.Server.Listen = "127.0.0.1:0"
 	useHTTPMedia(cfg)
 	cfg.JT808.Enabled = true
 	cfg.JT808.Port = occupied.Addr().(*net.TCPAddr).Port
@@ -299,6 +300,7 @@ func TestStartFailsWhenJT808PortIsBusy(t *testing.T) {
 
 func TestStartFailsOnInvalidVoIPConfig(t *testing.T) {
 	cfg, cfgPath := testConfig(t)
+	cfg.Server.Listen = "127.0.0.1:0"
 	useHTTPMedia(cfg)
 	cfg.VoIP.Enable = true
 	cfg.VoIP.SipListenAddr = "not-an-address"

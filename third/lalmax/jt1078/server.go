@@ -496,6 +496,9 @@ func publish(host customizePubHost, session logic.ICustomizePubSessionContext, n
 		if pt == base.AvPacketPtAvc || pt == base.AvPacketPtHevc {
 			data = ensureAnnexB(data)
 		}
+		if pt == base.AvPacketPtG711A || pt == base.AvPacketPtG711U {
+			data = rawG711(data)
+		}
 		if pt == base.AvPacketPtAac && !sawADTS && isADTS(data) {
 			sawADTS = true
 			session.WithOption(func(option *base.AvPacketStreamOption) {
@@ -594,6 +597,16 @@ func hasAnnexBStart(data []byte) bool {
 		return true
 	}
 	return len(data) >= 3 && data[0] == 0 && data[1] == 0 && data[2] == 1
+}
+
+// Some terminals (including WuSim) prepend the HiSilicon audio envelope
+// 00 01 <payload length in 16-bit words> 00. LAL expects bare G.711 samples.
+// Require the whole signature and exact length; leave ordinary payloads alone.
+func rawG711(data []byte) []byte {
+	if len(data) > 4 && data[0] == 0 && data[1] == 1 && data[3] == 0 && int(data[2])*2 == len(data)-4 {
+		return data[4:]
+	}
+	return data
 }
 
 func isADTS(data []byte) bool {

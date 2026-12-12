@@ -1,5 +1,7 @@
 # NVR-01 系统架构规范
 
+录像收尾、索引恢复以及启动与热更新的回滚约定，见[录像与服务生命周期](../recording-lifecycle.md)。
+
 ## 1. 目的与范围
 
 本文规定 lalmax-nvr 当前代码中的进程边界、核心对象、媒体与录像数据流、模块职责和默认端口。设备级操作见对应专题；录像内部调用细节见[录制流程](recording-flow.md)。
@@ -101,7 +103,7 @@ flowchart TB
 | RTMP / SRT / WHIP | 编码器建立发布会话 | 编码器主动推流 | 必须按协议配置发布认证 |
 | SIP VoIP | 终端注册/呼入，或 NVR 经 PBX 外呼 | RTP/SRTP 桥接为 NVR 流 | 与 GB28181 对讲是不同服务 |
 | 小米 | 云认证和厂商传输 | NVR 获取帧后注入媒体引擎 | 社区驱动，型号能力有差异 |
-| JT1078 / JT808 | 可选 JT808 信令 | 终端经 TCP/UDP 推送 JT1078 | 实验性；真实终端验证有限 |
+| JT1078 / JT808 | 可选 JT808 信令 | 终端经 TCP/UDP 推送 JT1078 | 经模拟器互通；真机兼容性需单独验证 |
 | IPTV | M3U 导入与探测 | 浏览器代理或 NVR 服务端 HLS 拉流 | 两种播放路径不得混淆 |
 | Emby | Emby API | NVR 获取 HLS 并发布为实时流 | 片尾下线或按配置循环 |
 
@@ -166,7 +168,7 @@ sequenceDiagram
 | `18080/tcp` | HTTP | lal HLS-TS、HTTP-FLV 等 | 媒体引擎配置生效时 |
 | `11935/tcp` | RTMP | RTMP 推流 | `rtmp.enabled=true` |
 | `19000/udp` | SRT | SRT 推流 | `srt.enabled=true` |
-| `1078/tcp,udp` | JT1078 | 车载媒体接收 | embedded 生成配置默认开启；实验性 |
+| `1078/tcp,udp` | JT1078 | 车载媒体接收 | embedded 生成配置默认开启 |
 | `808/tcp` | JT808 | 车载终端信令 | `jt808.enabled=true` |
 | `5060/tcp,udp` | SIP | GB28181 信令 | `gb28181.enabled=true` |
 | `5070/udp` | SIP | VoIP 默认 UDP 监听 | `voip.enabled=true` |
@@ -196,7 +198,8 @@ sequenceDiagram
 
 ## 10. 成熟度与非承诺
 
-- JT1078/JT808 和 SFU 属于实验能力；不得把模拟器或自动化测试描述为所有真实设备均已兼容。
+- JT1078/JT808 的模拟器和自动化验证范围见[验收记录](jtt-interoperability.md)，不得推定全部真机兼容。
+- SFU 仍为实验能力。
 - 实时转码默认关闭，依赖运行机上的 FFmpeg/GStreamer 能力和显式任务配置。
 - 浏览器能否播放 H.265、音频或特定 WebRTC 组合还取决于浏览器与终端能力。
 - 当前实现限制应写在对应专题中；历史设计稿中的目标、路线图或性能数字不构成当前保证。

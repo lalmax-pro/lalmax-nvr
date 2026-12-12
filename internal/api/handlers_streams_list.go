@@ -298,10 +298,11 @@ func (h *Handler) streamSummaryFromMediaInfo(
 }
 
 func (h *Handler) applyGB28181PlayingState(item *streamSummary) {
-	if h.gb28181Svr == nil || item == nil {
+	gbStatus := h.gbStatusSnapshot()
+	if gbStatus == nil || item == nil {
 		return
 	}
-	if !h.gb28181Svr.IsStreamPlaying(item.StreamID) {
+	if !gbStatus.IsStreamPlaying(item.StreamID) {
 		return
 	}
 	item.GB28181Playing = true
@@ -1191,7 +1192,8 @@ func (h *Handler) buildIdleStreamSummary(ctx context.Context, streamID string) (
 }
 
 func (h *Handler) buildGB28181IdleStreamSummary(ctx context.Context, streamID string) (streamSummary, bool) {
-	if h.gb28181Svr == nil || !h.gb28181Svr.IsStreamPlaying(streamID) {
+	gbStatus := h.gbStatusSnapshot()
+	if gbStatus == nil || !gbStatus.IsStreamPlaying(streamID) {
 		return streamSummary{}, false
 	}
 	item := streamSummary{

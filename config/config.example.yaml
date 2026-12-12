@@ -351,7 +351,7 @@ webdav:
 #   standard_version: "2016"             # GB28181 standard version: 2016 or 2022
 #   whep_on_demand_enabled: false          # Opt-in: direct WHEP URL starts offline-media registered GB28181 channel via INVITE
 
-# Experimental JT1078/JT808 support: simulated terminals only; no real-device validation.
+# Tested with WuSim; device-specific compatibility still needs validation.
 # JT/T 808 signaling (disabled by default). Requires the embedded JT1078
 # TCP/UDP receiver in lalmax and a media_ip reachable by the vehicle terminal.
 # jt808:

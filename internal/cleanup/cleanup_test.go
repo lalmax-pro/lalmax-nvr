@@ -498,7 +498,7 @@ func TestRunOnce_FileMissingFromDisk(t *testing.T) {
 	rec := &model.Recording{
 		ID:        "no-file",
 		CameraID:  "cam1",
-		FilePath:  "/nonexistent.mp4",
+		FilePath:  filepath.Join(env.store.RootDir(), "nonexistent.mp4"),
 		Format:    model.FormatH264,
 		StartedAt: now.Add(-48 * time.Hour),
 		EndedAt:   now.Add(-47 * time.Hour),
@@ -645,7 +645,7 @@ func TestRunOnce_HealthRetentionCleanup_Disabled(t *testing.T) {
 }
 
 // TestOrphanCleanup_TimelapseSurvives verifies that timelapse MP4 files registered
-// in the recordings table survive orphanFileCleanup, while true orphans are deleted.
+// in the recordings table survive orphanFileCleanup, and unindexed media is retained for recovery.
 func TestOrphanCleanup_TimelapseSurvives(t *testing.T) {
 	t.Parallel()
 	env := newTestEnv(t)
@@ -664,7 +664,7 @@ func TestOrphanCleanup_TimelapseSurvives(t *testing.T) {
 	// 1. Create a registered timelapse recording (should survive)
 	env.insertTimelapseRecording(t, "tl-rec-1", "cam1", "cam1_20260101_120000_timelapse.mp4", now.Add(-1*time.Hour))
 
-	// 2. Create an orphan MP4 file (should be deleted by orphan cleanup)
+	// 2. Create an orphan MP4 file (must be retained for recovery)
 	orphanPath := filepath.Join(camDir, "cam1_20260101_130000_orphan.mp4")
 	require.NoError(t, os.WriteFile(orphanPath, []byte("orphan-data"), 0644))
 	// Set mtime > 1 hour ago so it passes the age check
@@ -687,9 +687,9 @@ func TestOrphanCleanup_TimelapseSurvives(t *testing.T) {
 	require.NotNil(t, got)
 	require.Equal(t, model.Format("timelapse"), got.Format)
 
-	// Verify: orphan file was deleted
+	// Verify: an unindexed file stays available for recovery
 	_, err = os.Stat(orphanPath)
-	require.True(t, os.IsNotExist(err), "orphan file should be deleted")
+	require.NoError(t, err, "unindexed recording must be retained")
 }
 
 // TestTimeBasedCleanup_TimelapseExpired verifies that expired timelapse recordings
@@ -791,7 +791,7 @@ func TestOrphanCleanupUsesEncodedCameraDirectoryAndPrefix(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 1, cm.cleanOrphansForCamera(ctx, cameraID))
 	_, err = os.Stat(orphan)
-	require.True(t, os.IsNotExist(err), "encoded orphan recording must be reclaimed")
+	require.NoError(t, err, "encoded unindexed recording must be retained")
 	_, err = os.Stat(registered)
 	require.NoError(t, err, "registered recording must survive cleanup")
 	_, err = os.Stat(other)

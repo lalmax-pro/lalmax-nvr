@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
-	"time"
 
 	"github.com/lalmax-pro/lalmax-nvr/internal/emby"
 	"github.com/lalmax-pro/lalmax-nvr/internal/iptv"
@@ -86,46 +85,4 @@ func (a *App) wireLibrarySources(ctx context.Context) {
 	if err := a.embySvc.Recover(ctx); err != nil {
 		slog.Warn("Emby publication recovery failed", "error", err)
 	}
-}
-
-// rollbackAssembly only closes resources that can be acquired by NewApp.
-// The shutdown path owns running workers once Start is reached.
-func (a *App) rollbackAssembly() {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	if a.transcodeManager != nil {
-		_ = a.transcodeManager.Close(ctx)
-	}
-	if a.sfuRuntime != nil {
-		_ = a.sfuRuntime.Close(ctx)
-	}
-	if a.groupWriter != nil {
-		a.groupWriter.Close()
-	}
-	if a.otelProvider != nil {
-		_ = a.otelProvider.Shutdown(ctx)
-	}
-	if a.gb28181Svr != nil {
-		a.gb28181Svr.Stop()
-	}
-	if a.relayMgr != nil {
-		a.relayMgr.Stop()
-	}
-	if a.mediaEngine != nil {
-		_ = a.mediaEngine.Shutdown(ctx)
-	}
-	a.closeRemoteLogger()
-	if a.db != nil {
-		_ = a.db.Close()
-	}
-}
-
-func (a *App) closeRemoteLogger() {
-	if a.remoteLogHandler == nil {
-		return
-	}
-	if a.installedLogger != nil && slog.Default() == a.installedLogger {
-		slog.SetDefault(a.originalLogger)
-	}
-	a.remoteLogHandler.Close()
 }

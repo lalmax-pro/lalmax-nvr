@@ -146,7 +146,7 @@ func TestRestartGB28181DisabledAndEmptyID(t *testing.T) {
 
 	hook.SetEnabled(true)
 	enabled := true
-	require.NoError(t, app.RestartGB28181(context.Background(), &config.GB28181Config{Enabled: &enabled}))
+	require.ErrorContains(t, app.RestartGB28181(context.Background(), &config.GB28181Config{Enabled: &enabled}), "gb28181.id")
 	require.Nil(t, app.CurrentGB28181Server())
 
 	err := app.RestartGB28181(context.Background(), &config.GB28181Config{
@@ -156,7 +156,7 @@ func TestRestartGB28181DisabledAndEmptyID(t *testing.T) {
 		MediaIP:  "192.0.2.10",
 		Port:     5060,
 	})
-	require.ErrorContains(t, err, "gb28181 config")
+	require.ErrorContains(t, err, "gb28181.id")
 	require.Nil(t, app.CurrentGB28181Server())
 
 	err = app.RestartGB28181(context.Background(), &config.GB28181Config{

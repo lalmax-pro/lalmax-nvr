@@ -122,6 +122,7 @@ func (h *Handler) startStreamMetricsSampler(ctx context.Context) {
 
 // sampleStreamMetrics records one data point for every active stream.
 func (h *Handler) sampleStreamMetrics(ctx context.Context) {
+	gbStatus := h.gbStatusSnapshot()
 	sampleCtx, cancel := context.WithTimeout(ctx, streamMetricInterval)
 	defer cancel()
 
@@ -138,8 +139,8 @@ func (h *Handler) sampleStreamMetrics(ctx context.Context) {
 			continue
 		}
 		isActive := s.Active
-		if !isActive && h.gb28181Svr != nil {
-			isActive = h.gb28181Svr.IsStreamPlaying(s.StreamID)
+		if !isActive && gbStatus != nil {
+			isActive = gbStatus.IsStreamPlaying(s.StreamID)
 		}
 		if !isActive {
 			continue

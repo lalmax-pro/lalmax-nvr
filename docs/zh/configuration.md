@@ -254,11 +254,11 @@ whip:
 
 GB28181 是设备 REGISTER、平台 INVITE、设备推 PS/RTP，不是 NVR 拉设备 RTSP。操作见[GB28181 指南](gb28181-guide.md)。
 
-### JT1078 / JT808（实验性）
+### JT1078 / JT808
 
 `jt808` 默认关闭。主要字段为 `port=808`、`media_ip`、`auth_code`、`media_tcp_port=1078`、`media_udp_port=1078`、`transport=tcp`、`timeout=3s` 及可选 FTP 覆盖。
 
-JT1078 媒体监听位于生成的 lalmax 配置的 `jt1078_config`，embedded 默认 TCP/UDP `:1078`。流名为 `{sim}_{channel}`，发布受精确白名单或 JT808 授权控制。当前仅有模拟器/自动化验证，不得承诺真实车载终端兼容性；详细字段见[完整示例](../../config/config.example.yaml)。
+JT1078 媒体监听位于生成的 lalmax 配置的 `jt1078_config`，embedded 默认 TCP/UDP `:1078`。流名为 `{sim}_{channel}`，发布受精确白名单或 JT808 授权控制。联调覆盖见[验收记录](jtt-interoperability.md)，不代表全部真机兼容；详细字段见[完整示例](../../config/config.example.yaml)。
 
 ## 8. 集成模块
 
