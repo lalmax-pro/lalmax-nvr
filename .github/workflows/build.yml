@@ -3,6 +3,11 @@ name: Build
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - 'README.md'
+      - 'README.zh.md'
+      - 'docs/**'
+      - 'site/**'
     tags:
       - 'v*'
       - 'V*'
@@ -10,6 +15,11 @@ on:
     types: [published]
   pull_request:
     branches: [main]
+    paths-ignore:
+      - 'README.md'
+      - 'README.zh.md'
+      - 'docs/**'
+      - 'site/**'
   workflow_dispatch:
     inputs:
       build_binaries:
