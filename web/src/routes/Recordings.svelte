@@ -7,7 +7,7 @@
   import { showToast } from '$lib/toast';
   import { t } from '$lib/i18n';
   import { loadGBChannelNames, cameraDisplayName, type ChannelNames } from '$lib/gb-channel-names';
-  import { wallMsToHour, wallMsToMediaOffset, mediaOffsetToWallMs, vodClips, dayStartFromISO } from '$lib/playback';
+  import { wallMsToHour, dayStartFromISO } from '$lib/playback';
   import { Trash2, Download, ChevronLeft, ChevronRight, Calendar, AlertCircle, Play, Search, Video, Lock, Unlock } from 'lucide-svelte';
   import Timeline from '$lib/components/Timeline.svelte';
   import InlinePlayer from '$lib/components/InlinePlayer.svelte';
@@ -29,7 +29,7 @@
   let selectedRecording = $state<Recording | null>(null);
   let deleteConfirm = $state<Recording | null>(null);
   let continuousPlay = $state(false);
-  let vodSeekMs = $state(0);
+  let vodWallMs = $state<number>();
   let cameraQuery = $state('');
   let formatFilter = $state('');
   let mergedFilter = $state('');
@@ -285,17 +285,14 @@
     const wallMs = startMs + offsetSec * 1000;
     playheadHour = wallMsToHour(wallMs, dayStartFromISO(selectedDate));
     if (continuousPlay) {
-      const mapped = wallMsToMediaOffset(vodClips(recordings), wallMs);
-      vodSeekMs = mapped?.mediaMs || 0;
+      vodWallMs = wallMs;
     } else {
       inlineSeekSec = offsetSec;
     }
   }
 
-  function handleVodTime(mediaMs: number) {
-    const clips = vodClips(recordings);
-    if (!clips.length || !Number.isFinite(mediaMs)) return;
-    playheadHour = wallMsToHour(mediaOffsetToWallMs(clips, mediaMs), dayStartFromISO(selectedDate));
+  function handleVodTime(wallMs: number) {
+    playheadHour = wallMsToHour(wallMs, dayStartFromISO(selectedDate));
   }
 
   function handleInlineTime(offsetSec: number) {
@@ -441,6 +438,7 @@
 
   $effect(() => {
     const _ = [selectedCameraId, selectedDate, scope];
+    vodWallMs = undefined;
     if (selectedCameraId) {
       loadRecordings();
     }
@@ -614,9 +612,9 @@
           {scope}
           start={dayRange.start}
           end={dayRange.end}
-          seekToMs={vodSeekMs}
+          seekWallMs={vodWallMs}
           {playbackRate}
-          onTime={handleVodTime}
+          onWallTime={handleVodTime}
           embedded
         />
       {:else if selectedRecording}

@@ -273,54 +273,45 @@ func (m *MergeManager) MergeCamera(ctx context.Context, cameraID string) error {
 	return nil
 }
 
+// MergeArchivedCamera runs after the visibility transaction. Never fall
+// back to active rows if a restore races this final pass.
+func (m *MergeManager) MergeArchivedCamera(ctx context.Context, cameraID string) error {
+	db, ok := m.db.(interface {
+		ListArchivedCameraMergeWindows(context.Context, string, time.Duration, time.Duration) ([]storage.MergeWindow, error)
+		ListArchivedMergeableSegments(context.Context, string, time.Time, time.Time) ([]*model.Recording, error)
+	})
+	if !ok {
+		return errors.New("archive merge queries unavailable")
+	}
+	cfg := config.ResolveMergeConfig(m.getGlobalCfg(), m.getCameraCfg(cameraID))
+	if !cfg.Enabled {
+		return nil
+	}
+	age, err := time.ParseDuration(cfg.MinSegmentAge)
+	if err != nil {
+		age = 10 * time.Minute
+	}
+	unlock := m.lockCamera(cameraID)
+	defer unlock()
+	windows, err := db.ListArchivedCameraMergeWindows(ctx, cameraID, age, cfg.WindowSizeDuration())
+	if err != nil {
+		return err
+	}
+	m.mergeWindows(ctx, cameraID, cfg, windows, db.ListArchivedMergeableSegments)
+	return ctx.Err()
+}
+
 // processCamera handles all merge windows for a single camera.
 // cfg is the effective merge config for this camera (resolved from global + per-camera override).
 func (m *MergeManager) processCamera(ctx context.Context, cameraID string, minAge time.Duration, cfg config.MergeConfig) (merged, segments int, freed int64, err error) {
 	unlock := m.lockCamera(cameraID)
 	defer unlock()
-	remainingLimit := cfg.BatchLimit
-	budget := m.loadDiskBudget()
 	windows, err := m.db.ListCameraMergeWindows(ctx, cameraID, minAge, cfg.WindowSizeDuration())
 	if err != nil {
 		return 0, 0, 0, fmt.Errorf("list merge windows: %w", err)
 	}
 
-	for _, win := range windows {
-		if ctx.Err() != nil {
-			break
-		}
-		if win.SegmentCount < cfg.MinSegmentsToMerge {
-			continue
-		}
-
-		recs, err := m.db.ListMergeableSegments(ctx, cameraID, win.StartTime, win.EndTime)
-		if err != nil {
-			logger.Warn("failed to list mergeable segments", "camera_id", cameraID, "error", err)
-			continue
-		}
-		if len(recs) < cfg.MinSegmentsToMerge {
-			continue
-		}
-
-		// Group by format.
-		byFormat := groupByFormat(recs)
-		for format, formatRecs := range byFormat {
-			if remainingLimit > 0 && len(formatRecs) > remainingLimit {
-				formatRecs = formatRecs[:remainingLimit]
-			}
-			g, s, f := m.mergeFormatGroup(ctx, cameraID, format, formatRecs, cfg, budget)
-			merged += g
-			segments += s
-			freed += f
-			if remainingLimit > 0 {
-				remainingLimit -= s
-			}
-			if remainingLimit == 0 {
-				break
-			}
-		}
-	}
-
+	merged, segments, freed = m.mergeWindows(ctx, cameraID, cfg, windows, m.db.ListMergeableSegments)
 	// Mark singleton pending segments as merged — they're window-boundary orphans
 	// that will never be merged because their window has only 1 segment.
 	singletons, err := m.db.ListSingletonPendingRecordings(ctx, cameraID, minAge, cfg.WindowSizeDuration())
@@ -339,6 +330,47 @@ func (m *MergeManager) processCamera(ctx context.Context, cameraID string, minAg
 	}
 
 	return merged, segments, freed, nil
+}
+
+func (m *MergeManager) mergeWindows(ctx context.Context, cameraID string, cfg config.MergeConfig, windows []storage.MergeWindow, list func(context.Context, string, time.Time, time.Time) ([]*model.Recording, error)) (merged, segments int, freed int64) {
+	remainingLimit := cfg.BatchLimit
+	budget := m.loadDiskBudget()
+	for _, win := range windows {
+		if ctx.Err() != nil || (cfg.BatchLimit > 0 && remainingLimit < cfg.MinSegmentsToMerge) {
+			break
+		}
+		if win.SegmentCount < cfg.MinSegmentsToMerge {
+			continue
+		}
+
+		recs, err := list(ctx, cameraID, win.StartTime, win.EndTime)
+		if err != nil {
+			logger.Warn("failed to list mergeable segments", "camera_id", cameraID, "error", err)
+			continue
+		}
+		if len(recs) < cfg.MinSegmentsToMerge {
+			continue
+		}
+
+		// Group by format.
+		byFormat := groupByFormat(recs)
+		for format, formatRecs := range byFormat {
+			batch := cfg
+			batch.BatchLimit = remainingLimit
+			g, s, f := m.mergeFormatGroup(ctx, cameraID, format, formatRecs, batch, budget)
+			merged += g
+			segments += s
+			freed += f
+			if remainingLimit > 0 {
+				remainingLimit -= s
+			}
+			if cfg.BatchLimit > 0 && remainingLimit < cfg.MinSegmentsToMerge {
+				break
+			}
+		}
+	}
+
+	return
 }
 
 // mergeGroupKey returns a key that is identical only for segments that can be
@@ -374,7 +406,7 @@ func mergeKey(rec *model.Recording, info *SegmentInfo) recordingMergeKey {
 // Contiguous ranges may differ by one clock rounding tick, never by a
 // reconnect, a new source generation, or a change of binding or purpose.
 func adjacent(a, b *model.Recording) bool {
-	if a.CameraID != b.CameraID || a.StreamID != b.StreamID || a.Format != b.Format || a.Locked || b.Locked || a.Archived || b.Archived || b.GapReason != "" || !b.ReconnectedAt.IsZero() {
+	if a.CameraID != b.CameraID || a.StreamID != b.StreamID || a.Format != b.Format || a.Locked || b.Locked || a.Archived != b.Archived || b.GapReason != "" || !b.ReconnectedAt.IsZero() {
 		return false
 	}
 	if (a.Source == nil) != (b.Source == nil) {
@@ -419,7 +451,17 @@ func runs(rs []*model.Recording) [][]*model.Recording {
 func (m *MergeManager) mergeFormatGroup(ctx context.Context, cameraID, format string, recs []*model.Recording, cfg config.MergeConfig, budget *diskBudget) (merged, segments int, freed int64) {
 	if groups := runs(recs); len(groups) > 1 {
 		for _, group := range groups {
-			a, b, c := m.mergeFormatGroup(ctx, cameraID, format, group, cfg, budget)
+			if len(group) < cfg.MinSegmentsToMerge {
+				continue
+			}
+			batch := cfg
+			if cfg.BatchLimit > 0 {
+				batch.BatchLimit -= segments
+				if batch.BatchLimit < cfg.MinSegmentsToMerge {
+					break
+				}
+			}
+			a, b, c := m.mergeFormatGroup(ctx, cameraID, format, group, batch, budget)
 			merged += a
 			segments += b
 			freed += c
@@ -428,34 +470,59 @@ func (m *MergeManager) mergeFormatGroup(ctx context.Context, cameraID, format st
 	}
 	// MJPEG segments are directories containing JPEG files — ParseSegment only handles MP4.
 	if format == string(model.FormatMJPEG) {
+		if cfg.BatchLimit > 0 && len(recs) > cfg.BatchLimit {
+			recs = recs[:cfg.BatchLimit]
+		}
 		return m.mergeMJPEGGroup(ctx, cameraID, recs, cfg, budget)
 	}
 
-	// Parse all segments.
-	type parsedRec struct {
-		rec  *model.Recording
-		info *SegmentInfo
-	}
-
-	var parsed []parsedRec
+	// Only charge compatible runs against the batch. Stream the scan so
+	// a long window never needs more than one batch of parsed MP4s.
+	var infos []*SegmentInfo
+	var group []*model.Recording
+	var key recordingMergeKey
 	var parseFailedIDs []string
-	for _, rec := range recs {
-		info, err := ParseSegment(rec.FilePath)
-		if err != nil {
-			logger.Warn("failed to parse segment, marking as failed", "recording_id", rec.ID, "file_path", rec.FilePath, "error", err)
-			parseFailedIDs = append(parseFailedIDs, rec.ID)
-			continue
+	flush := func() {
+		if len(group) > 0 && len(group) >= cfg.MinSegmentsToMerge {
+			if ok, size := m.writeMergedGroup(ctx, cameraID, format, group, infos, budget); ok {
+				merged++
+				segments += len(group)
+				freed += size
+			}
 		}
-		if info.UnsupportedAudio {
-			logger.Warn("merge skipped; retaining segment with unsupported audio", "recording_id", rec.ID)
+		group = nil
+		infos = nil
+	}
+	for _, rec := range recs {
+		if ctx.Err() != nil || (cfg.BatchLimit > 0 && cfg.BatchLimit-segments < cfg.MinSegmentsToMerge) {
+			break
+		}
+		info, err := ParseSegment(rec.FilePath)
+		if err != nil || info.UnsupportedAudio {
+			flush()
+			logger.Warn("merge skipped; retaining unreadable or unsupported segment", "recording_id", rec.ID, "error", err)
 			parseFailedIDs = append(parseFailedIDs, rec.ID)
 			continue
 		}
 		if info.Codec != format {
+			flush()
 			continue
 		}
-		parsed = append(parsed, parsedRec{rec: rec, info: info})
+		next := mergeKey(rec, info)
+		if len(group) > 0 && next != key {
+			flush()
+			if cfg.BatchLimit > 0 && cfg.BatchLimit-segments < cfg.MinSegmentsToMerge {
+				break
+			}
+		}
+		key = next
+		group = append(group, rec)
+		infos = append(infos, info)
+		if cfg.BatchLimit > 0 && segments+len(group) >= cfg.BatchLimit {
+			flush()
+		}
 	}
+	flush()
 
 	// Stop auto-retrying unreadable or unsupported segments; the originals stay indexed.
 	if len(parseFailedIDs) > 0 {
@@ -464,37 +531,6 @@ func (m *MergeManager) mergeFormatGroup(ctx context.Context, cameraID, format st
 		} else {
 			logger.Info("marked skipped segments as merge_status=failed", "count", len(parseFailedIDs))
 		}
-	}
-
-	// Group by full compatibility key so each group is guaranteed mergeable.
-	// Segments that differ in video config (SPS/PPS/VPS), timescale, or audio
-	// (presence/config) fall into separate groups and become separate recordings,
-	// rather than failing the whole batch.
-	groups := make(map[recordingMergeKey][]parsedRec)
-	for _, p := range parsed {
-		groups[mergeKey(p.rec, p.info)] = append(groups[mergeKey(p.rec, p.info)], p)
-	}
-
-	for _, group := range groups {
-		if len(group) < cfg.MinSegmentsToMerge {
-			// Leave them pending so a later segment with the same parameters can join.
-			continue
-		}
-
-		var segmentInfos []*SegmentInfo
-		var recordings []*model.Recording
-		for _, g := range group {
-			segmentInfos = append(segmentInfos, g.info)
-			recordings = append(recordings, g.rec)
-		}
-
-		ok, oldSize := m.writeMergedGroup(ctx, cameraID, format, recordings, segmentInfos, budget)
-		if !ok {
-			continue
-		}
-		merged++
-		segments += len(recordings)
-		freed += oldSize
 	}
 
 	return merged, segments, freed
@@ -561,6 +597,7 @@ func (m *MergeManager) writeMergedGroup(ctx context.Context, cameraID, format st
 	mergedRec := &model.Recording{
 		ID:       fmt.Sprintf("%d", time.Now().UnixNano()),
 		CameraID: cameraID,
+		Archived: recordings[0].Archived,
 		Source:   mergedSource(recordings), StreamID: recordings[0].StreamID,
 		GapReason:     recordings[0].GapReason,
 		ReconnectedAt: recordings[0].ReconnectedAt,
@@ -923,6 +960,7 @@ func (m *MergeManager) mergeMJPEGGroup(ctx context.Context, cameraID string, rec
 
 	// Mark as merged.
 	mergedRec.Merged = true
+	mergedRec.Archived = recs[0].Archived
 
 	// Atomic: insert merged recording + delete old recordings in single transaction.
 	ids := make([]string, len(recs))

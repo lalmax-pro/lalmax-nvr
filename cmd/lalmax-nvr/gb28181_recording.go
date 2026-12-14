@@ -13,12 +13,13 @@ import (
 )
 
 func (a *App) gbRecordingTarget(id string) (gbplay.Target, bool) {
-	want, _ := a.recPlanner.ShouldRecord(id)
-	if !recording.Wanted(want, a.eventActive(id)) {
-		return gbplay.Target{}, false
-	}
 	cam := a.camMgr.CameraByStream(id)
 	if cam == nil || cam.Protocol != string(model.ProtoGB28181) || !cam.Enabled || cam.ActivationState == config.ActivationPending || a.camMgr.RecordingPaused(cam.ID) {
+		return gbplay.Target{}, false
+	}
+	// Resolve demand and destination from the same binding snapshot.
+	want, _ := a.recPlanner.ShouldRecord(id)
+	if !recording.Wanted(want, a.deviceEventActive(id, cam.ID)) {
 		return gbplay.Target{}, false
 	}
 	dev, ch, ok := gbplay.ParseChannelID(cam.ID)

@@ -569,22 +569,33 @@ func (m *TaskManager) ObservePublisher(ctx context.Context, streamID string, sta
 func (m *TaskManager) retireStaleOwner(ctx context.Context, streamID string) (bool, error) {
 	m.mu.Lock()
 	rec, explicit := m.tasks[streamID], m.explicitDerived[streamID]
+	modeFn := m.planMode
 	m.mu.Unlock()
 	if rec == nil || explicit {
 		return false, nil
 	}
 	var ownerID, revision string
+	var adaptive bool
 	switch r := rec.(type) {
 	case *pullRecorder:
 		ownerID, revision = r.owner.CameraID, r.owner.BindingRevision
 	case *H264Recorder:
 		ownerID, revision = r.cfg.CameraID, r.cfg.BindingRevision
+		adaptive = r.cfg.Adaptive != nil
 	case *H265Recorder:
 		ownerID, revision = r.cfg.CameraID, r.cfg.BindingRevision
+		adaptive = r.cfg.Adaptive != nil
 	default:
 		return false, nil
 	}
+	// The gate belongs to the writer, not the upstream publisher. Replace
+	// only the observed writer when the plan crosses the adaptive boundary.
 	if current := m.streamOwner(streamID); ownerID == current.CameraID && revision == current.BindingRevision {
+		if modeFn != nil {
+			if mode, known := modeFn(streamID); known && adaptive != (mode == storage.RecordingModeAdaptive) {
+				return true, m.stop(ctx, streamID, "plan_mode_changed", rec)
+			}
+		}
 		return false, nil
 	}
 	return true, m.stop(ctx, streamID, ReasonUnbind, rec)

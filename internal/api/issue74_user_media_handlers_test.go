@@ -17,9 +17,11 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/lalmax-pro/lalmax-nvr/internal/camera"
 	"github.com/lalmax-pro/lalmax-nvr/internal/config"
 	"github.com/lalmax-pro/lalmax-nvr/internal/jt808"
 	"github.com/lalmax-pro/lalmax-nvr/internal/media"
+	"github.com/lalmax-pro/lalmax-nvr/internal/merge"
 	"github.com/lalmax-pro/lalmax-nvr/internal/middleware"
 	"github.com/lalmax-pro/lalmax-nvr/internal/model"
 	"github.com/lalmax-pro/lalmax-nvr/internal/muxer"
@@ -1614,4 +1616,50 @@ func TestIssue74VODUnsupportedAudioOffersOriginalDownload(t *testing.T) {
 	rr := doRequest(t, h.Routes(), "GET", "/api/recordings/rec-g711/download", nil, "", "")
 	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
 	require.NotEmpty(t, rr.Body.Bytes())
+}
+
+func TestIssue259MidnightPlaylist(t *testing.T) {
+	h, db := um74NewHandler(t)
+	midnight := time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC)
+	dir := t.TempDir()
+	for i, id := range []string{"before", "after", "missing"} {
+		path := filepath.Join(dir, id+".mp4")
+		if id != "missing" {
+			um74WriteSegment(t, path, 2)
+		}
+		um74SeedRecording(t, db, id, "cam", path, model.FormatH264, midnight.Add(time.Duration(2*i-1)*time.Second), 2*time.Second)
+	}
+	rr := doRequest(t, h.Routes(), "GET", "/api/cameras/cam/playback/playlist.m3u8"+um74VODQuery(midnight, midnight.Add(time.Hour)), nil, "", "")
+	require.Equal(t, http.StatusOK, rr.Code)
+	body := rr.Body.String()
+	require.Contains(t, body, "#EXT-X-PROGRAM-DATE-TIME:2026-01-01T23:59:59Z")
+	require.Contains(t, body, "#EXT-X-PROGRAM-DATE-TIME:2026-01-02T00:00:01Z")
+	require.Equal(t, 2, strings.Count(body, "#EXTINF:2.000,"))
+	require.NotContains(t, body, "missing")
+}
+
+func TestIssue259ArchivePass(t *testing.T) {
+	db, store := setupTestDB(t)
+	ctx := context.Background()
+	require.NoError(t, db.UpsertCamera(ctx, "cam", "Test", "rtsp", "", "rtsp://localhost/test", "", "", true, "", "", ""))
+	start := time.Now().UTC().Truncate(time.Hour).Add(-2 * time.Hour)
+	for i := 0; i < 2; i++ {
+		path := filepath.Join(store.RootDir(), strconv.Itoa(i)+".mp4")
+		um74WriteSegment(t, path, 1)
+		um74SeedRecording(t, db, strconv.Itoa(i), "cam", path, model.FormatH264, start.Add(time.Duration(i)*time.Second), time.Second)
+	}
+	cfg := &config.Config{
+		Cameras: []config.CameraConfig{{ID: "cam", Protocol: "rtsp", Encoding: "h264", Enabled: true}},
+		Merge:   config.MergeConfig{Enabled: true, MinSegmentAge: "1m", BatchLimit: 2, MinSegmentsToMerge: 2},
+	}
+	mm := merge.NewMergeManager(db, store, func() config.MergeConfig { return cfg.Merge }, func(string) *config.MergeConfig { return nil }, nil)
+	cm := camera.NewCameraManager(cfg, store, db, "", mm)
+	require.NoError(t, cm.ArchiveCamera(ctx, "cam"))
+	archived := true
+	rows, err := db.ListRecordings(ctx, model.RecordingFilter{CameraID: "cam", Archived: &archived})
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	require.True(t, rows[0].Merged)
+	require.FileExists(t, rows[0].FilePath)
+	require.Equal(t, 2, rows[0].FrameCount)
 }

@@ -36,17 +36,20 @@ func (a *App) aliveRecordingStreams(ctx context.Context) ([]string, error) {
 
 // eventActive reports whether a stream has an open event-recording window.
 func (a *App) eventActive(streamID string) bool {
-	if a.eventMgr == nil {
+	if a.eventMgr == nil || a.camMgr == nil {
 		return false
 	}
+	// Event windows are keyed by device. A stream can be named after
+	// another device that has since moved to a different binding.
+	cam := a.camMgr.CameraByStream(streamID)
+	return cam != nil && a.deviceEventActive(streamID, cam.ID)
+}
+
+func (a *App) deviceEventActive(streamID, cameraID string) bool {
 	if allowed, loaded := a.recPlanner.EventAllowed(streamID); loaded && !allowed {
 		return false
 	}
-	if a.eventMgr.IsActive(streamID) {
-		return true
-	}
-	cam := a.camMgr.CameraByStream(streamID)
-	return cam != nil && a.eventMgr.IsActive(cam.ID)
+	return a.eventMgr != nil && a.eventMgr.IsActive(cameraID)
 }
 
 // wireRecordTasks makes record tasks the writer for lalmax H264/H265 streams.

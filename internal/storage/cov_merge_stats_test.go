@@ -89,10 +89,25 @@ func TestCovMergeWindows(t *testing.T) {
 	windows, err := db.ListCameraMergeWindows(ctx, "cam1", 0, time.Hour)
 	require.NoError(t, err)
 	require.Len(t, windows, 1)
-	require.Equal(t, 3, windows[0].SegmentCount, "the archived pending segment is counted too")
+	require.Equal(t, len(segments), windows[0].SegmentCount, "active window must count only eligible active segments")
 	require.Equal(t, string(model.FormatH264), windows[0].Format)
 	require.False(t, windows[0].StartTime.IsZero())
 	require.False(t, windows[0].EndTime.IsZero())
+
+	// One archived segment cannot borrow active peers in the same bucket.
+	archived, err := db.ListArchivedCameraMergeWindows(ctx, "cam1", 0, time.Hour)
+	require.NoError(t, err)
+	require.Empty(t, archived)
+	covInsertRawRecording(t, db, "seg-archived-b", "cam1", base.Add(6*time.Minute), func(v map[string]any) {
+		v["archived"] = 1
+	})
+	archived, err = db.ListArchivedCameraMergeWindows(ctx, "cam1", 0, time.Hour)
+	require.NoError(t, err)
+	require.Len(t, archived, 1)
+	require.Equal(t, 2, archived[0].SegmentCount)
+	active, err := db.ListCameraMergeWindows(ctx, "cam1", 0, time.Hour)
+	require.NoError(t, err)
+	require.Equal(t, windows, active)
 
 	// A large minimum age excludes every window.
 	stale, err := db.ListCameraMergeWindows(ctx, "cam1", 48*time.Hour, time.Hour)

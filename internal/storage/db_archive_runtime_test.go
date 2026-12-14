@@ -161,3 +161,29 @@ func TestIssue259MergeLockRollback(t *testing.T) {
 	require.NoError(t, e)
 	require.Nil(t, row)
 }
+
+func TestIssue259ArchiveRestoreFence(t *testing.T) {
+	db := newTestDB(t)
+	ctx := context.Background()
+	require.NoError(t, db.UpsertCamera(ctx, "cam", "Test", "rtsp", "", "rtsp://localhost/test", "", "", true, "", "", ""))
+	for _, id := range []string{"one", "two"} {
+		require.NoError(t, db.InsertRecording(ctx, archiveTestRecording(id, "cam")))
+	}
+	_, err := db.ArchiveCameraRuntime(ctx, "cam")
+	require.NoError(t, err)
+	ids := []string{"one", "two"}
+	replacement := archiveTestRecording("new", "cam")
+	replacement.Archived = true
+	require.NoError(t, db.SetRecordingLocked(ctx, "two", true))
+	require.Error(t, db.MergeAndReplaceRecordings(ctx, replacement, ids))
+	require.NoError(t, db.SetRecordingLocked(ctx, "two", false))
+	_, err = db.RestoreCameraRuntime(ctx, "cam")
+	require.NoError(t, err)
+	require.Error(t, db.MergeAndReplaceRecordings(ctx, replacement, ids))
+	for _, id := range ids {
+		rec, err := db.GetRecording(ctx, id)
+		require.NoError(t, err)
+		require.NotNil(t, rec)
+		require.False(t, rec.Archived)
+	}
+}

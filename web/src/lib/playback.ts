@@ -1,11 +1,9 @@
-import type { Recording } from '$lib/api';
-
 export type TimelineClip = {
   id: string;
   started_at: string;
   ended_at: string;
   duration: number;
-  format?: string;
+  mediaStartMs?: number;
 };
 
 export function dayStartFromISO(dateStr: string): Date {
@@ -26,7 +24,8 @@ export function mediaOffsetToWallMs(clips: TimelineClip[], mediaMs: number): num
   let acc = 0;
   for (const clip of clips) {
     const dur = Math.max(0, (clip.duration || 0) * 1000);
-    if (mediaMs <= acc + dur) {
+    acc = clip.mediaStartMs ?? acc;
+    if (mediaMs < acc + dur) {
       return new Date(clip.started_at).getTime() + (mediaMs - acc);
     }
     acc += dur;
@@ -40,9 +39,10 @@ export function wallMsToMediaOffset(clips: TimelineClip[], wallMs: number): { cl
   let nearest: { clip: TimelineClip; offsetSec: number; mediaMs: number; dist: number } | null = null;
   for (const clip of clips) {
     const start = new Date(clip.started_at).getTime();
-    const end = new Date(clip.ended_at).getTime();
-    const durMs = Math.max(0, end - start);
-    if (wallMs >= start && wallMs <= end) {
+    acc = clip.mediaStartMs ?? acc;
+    const durMs = Math.max(0, clip.duration * 1000);
+    const end = start + durMs;
+    if (wallMs >= start && wallMs < end) {
       return { clip, offsetSec: (wallMs - start) / 1000, mediaMs: acc + (wallMs - start) };
     }
     const distStart = Math.abs(wallMs - start);
@@ -58,6 +58,23 @@ export function wallMsToMediaOffset(clips: TimelineClip[], wallMs: number): { cl
   return nearest ? { clip: nearest.clip, offsetSec: nearest.offsetSec, mediaMs: nearest.mediaMs } : null;
 }
 
-export function vodClips(recordings: Recording[]): TimelineClip[] {
-  return recordings.filter(r => r.format === 'h264' || r.format === 'h265' || r.format === 'timelapse');
+// Use the player’s actual VOD timeline, not the independently paginated
+// recording list. Hls.js propagates PROGRAM-DATE-TIME within each recording.
+export function playlistClips(fragments: readonly {
+  start: number;
+  duration: number;
+  programDateTime: number | null;
+}[]): TimelineClip[] {
+  const clips: TimelineClip[] = [];
+  for (const { start, duration, programDateTime } of fragments) {
+    if (programDateTime == null || !Number.isFinite(programDateTime) || duration <= 0) continue;
+    clips.push({
+      id: String(start),
+      mediaStartMs: start * 1000,
+      started_at: new Date(programDateTime).toISOString(),
+      ended_at: new Date(programDateTime + duration * 1000).toISOString(),
+      duration,
+    });
+  }
+  return clips;
 }

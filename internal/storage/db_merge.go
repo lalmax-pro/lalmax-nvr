@@ -34,6 +34,9 @@ func (d *DB) MergeAndReplaceRecordings(ctx context.Context, merged *model.Record
 	if err != nil {
 		return err
 	}
+	if merged.Archived && !archived {
+		return fmt.Errorf("archive merge: camera no longer archived")
+	}
 	recording := *merged
 	recording.Merged = true
 	_, err = insertRecordingIndex(ctx, tx, &recording, archived, false)
@@ -57,9 +60,17 @@ func (d *DB) MergeAndReplaceRecordings(ctx context.Context, merged *model.Record
 // ListMergeableSegments returns recordings for a camera within a time window,
 // excluding merged and incomplete segments.
 func (d *DB) ListMergeableSegments(ctx context.Context, cameraID string, windowStart, windowEnd time.Time) ([]*model.Recording, error) {
+	return d.listMergeableSegments(ctx, cameraID, windowStart, windowEnd, false)
+}
+
+func (d *DB) ListArchivedMergeableSegments(ctx context.Context, cameraID string, windowStart, windowEnd time.Time) ([]*model.Recording, error) {
+	return d.listMergeableSegments(ctx, cameraID, windowStart, windowEnd, true)
+}
+
+func (d *DB) listMergeableSegments(ctx context.Context, cameraID string, windowStart, windowEnd time.Time, archived bool) ([]*model.Recording, error) {
 	rows, err := d.queryContext(ctx,
-		`SELECT `+recordingSelectCols+` FROM recordings WHERE camera_id = ? AND COALESCE(locked,0)=0 AND COALESCE(archived,0)=0 AND merge_status = 'pending' AND ended_at IS NOT NULL AND started_at >= ? AND started_at < ? ORDER BY started_at ASC;`,
-		cameraID, formatTime(windowStart), formatTime(windowEnd))
+		`SELECT `+recordingSelectCols+` FROM recordings WHERE camera_id = ? AND COALESCE(locked,0)=0 AND COALESCE(archived,0)=? AND merge_status = 'pending' AND ended_at IS NOT NULL AND started_at >= ? AND started_at < ? ORDER BY started_at ASC;`,
+		cameraID, boolToDBInt(archived), formatTime(windowStart), formatTime(windowEnd))
 	if err != nil {
 		return nil, err
 	}
@@ -86,10 +97,18 @@ func mergeWindowSeconds(window time.Duration) int64 {
 // ListCameraMergeWindows returns merge windows for a camera with 2+ segments.
 // Windows are UTC epoch buckets of `window` (default 1h). Only includes recordings older than minAge.
 func (d *DB) ListCameraMergeWindows(ctx context.Context, cameraID string, minAge, window time.Duration) ([]MergeWindow, error) {
+	return d.listCameraMergeWindows(ctx, cameraID, minAge, window, false)
+}
+
+func (d *DB) ListArchivedCameraMergeWindows(ctx context.Context, cameraID string, minAge, window time.Duration) ([]MergeWindow, error) {
+	return d.listCameraMergeWindows(ctx, cameraID, minAge, window, true)
+}
+
+func (d *DB) listCameraMergeWindows(ctx context.Context, cameraID string, minAge, window time.Duration, archived bool) ([]MergeWindow, error) {
 	cutoff := time.Now().Add(-minAge).Format(sqliteTimeFormat)
 	secs := mergeWindowSeconds(window)
-	query := `SELECT CAST((CAST(strftime('%s', substr(started_at, 1, 19)) AS INTEGER) / ?) * ? AS BIGINT) as bucket, MIN(started_at), MAX(ended_at), COUNT(*), format FROM recordings WHERE camera_id = ? AND merge_status = 'pending' AND ended_at IS NOT NULL AND ended_at < ? GROUP BY bucket, format HAVING COUNT(*) >= 2 ORDER BY bucket ASC;`
-	rows, err := d.queryContext(ctx, query, secs, secs, cameraID, cutoff)
+	query := `SELECT CAST((CAST(strftime('%s', substr(started_at, 1, 19)) AS INTEGER) / ?) * ? AS BIGINT) as bucket, MIN(started_at), MAX(ended_at), COUNT(*), format FROM recordings WHERE camera_id = ? AND COALESCE(archived,0)=? AND COALESCE(locked,0)=0 AND merge_status = 'pending' AND ended_at IS NOT NULL AND ended_at < ? GROUP BY bucket, format HAVING COUNT(*) >= 2 ORDER BY bucket ASC;`
+	rows, err := d.queryContext(ctx, query, secs, secs, cameraID, boolToDBInt(archived), cutoff)
 	if err != nil {
 		return nil, err
 	}
@@ -334,14 +353,14 @@ func (d *DB) ListSingletonPendingRecordings(ctx context.Context, cameraID string
 	query := `
 		SELECT r.id, r.camera_id, r.file_path, r.format, r.started_at, r.ended_at, r.duration, r.file_size, r.frame_count, r.merged, r.merge_status, r.archived
 		FROM recordings r
-		WHERE r.camera_id = ?
+		WHERE r.camera_id = ? AND COALESCE(r.archived,0)=0 AND COALESCE(r.locked,0)=0
 			AND r.merge_status = 'pending'
 			AND r.ended_at IS NOT NULL
 			AND r.ended_at < ?
 			AND (
 				SELECT COUNT(*)
 				FROM recordings r2
-				WHERE r2.camera_id = r.camera_id
+				WHERE r2.camera_id = r.camera_id AND COALESCE(r2.archived,0)=0
 					AND r2.merge_status = 'pending'
 					AND r2.ended_at IS NOT NULL
 					AND r2.format = r.format

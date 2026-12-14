@@ -827,3 +827,22 @@ func TestReconcileJournal_RestoresWhenSegmentPending(t *testing.T) {
 	_, err = os.Stat(journalPath(path))
 	require.True(t, os.IsNotExist(err))
 }
+
+func TestIssue259MergePrefix(t *testing.T) {
+	e := newMergeTestEnv(t)
+	defer e.close(t)
+	ctx := context.Background()
+	start := time.Now().UTC().Truncate(time.Hour).Add(-2 * time.Hour)
+	for i, off := range []int{0, 1000, 1066, 1132} {
+		at := start.Add(time.Duration(off) * time.Millisecond)
+		e.insertMergeableRecording(t, fmt.Sprint(i), "cam", at, at.Add(66*time.Millisecond))
+	}
+	m := newTestMergeManager(e.db, e.store, config.MergeConfig{Enabled: true, MinSegmentAge: "1m", BatchLimit: 2, MinSegmentsToMerge: 2}, nil)
+	require.NoError(t, m.RunOnce(ctx))
+	require.Equal(t, 2, m.Status().SegmentsMerged)
+	for _, id := range []string{"0", "3"} {
+		r, err := e.db.GetRecording(ctx, id)
+		require.NoError(t, err)
+		require.NotNil(t, r)
+	}
+}

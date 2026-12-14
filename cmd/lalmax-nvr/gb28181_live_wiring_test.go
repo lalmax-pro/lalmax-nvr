@@ -206,3 +206,40 @@ func testGBRecordingKeepalive(t *testing.T, mode string) {
 	require.NoError(t, err)
 	require.NoError(t, <-stopped)
 }
+
+func TestIssue259EventOwner(t *testing.T) {
+	ctx := context.Background()
+	cfg, path := testConfig(t)
+	useHTTPMedia(cfg)
+	app, err := NewApp(cfg, path)
+	require.NoError(t, err)
+	defer app.Stop()
+	defer app.eventMgr.Stop()
+	app.eventMgr.SetControls(nil, nil)
+	app.camMgr.SetRecordingModeSource(app.recPlanner.Mode)
+	a, b := "34020000001320000001:34020000001320000002", "34020000001320000003:34020000001320000004"
+	for i, id := range []string{a, b} {
+		stream := []string{"alpha", a}[i]
+		_, err = app.db.CreateGB28181Camera(ctx, id, id, "")
+		require.NoError(t, err)
+		require.NoError(t, app.db.SetCameraStream(ctx, id, stream))
+		require.NoError(t, app.camMgr.SyncGB28181Camera(ctx, id, stream, false))
+		require.NoError(t, app.db.UpsertRecordingPlan(ctx, &storage.RecordingPlan{StreamID: stream, Enabled: true, Mode: storage.RecordingModeEvent}))
+	}
+	require.NoError(t, app.recPlanner.Refresh(ctx))
+	check := func(first, second bool) {
+		t.Helper()
+		_, x := app.gbRecordingTarget("alpha")
+		_, y := app.gbRecordingTarget(a)
+		require.Equal(t, []bool{first, second}, []bool{x, y})
+	}
+	check(false, false)
+	app.camMgr.HandleActivity(a, "motion")
+	check(true, false)
+	app.camMgr.HandleActivity(b, "motion")
+	check(true, true)
+	app.eventMgr.End(a, "expired")
+	check(false, true)
+	app.eventMgr.End(b, "expired")
+	check(false, false)
+}

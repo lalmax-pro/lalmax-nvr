@@ -1860,8 +1860,8 @@ func (cm *CameraManager) RemoveCamera(ctx context.Context, cameraID string) (ret
 	return nil
 }
 
-// ArchiveCamera archives a camera: stops recorder, merges segments, marks archived in DB,
-// marks all recordings archived, and removes from config YAML.
+// ArchiveCamera commits camera and recording visibility together, stops the
+// writer, merges archived segments and removes the camera from config.
 // The camera row and recordings are preserved in the database.
 // Merge failure is non-blocking (logged but continues).
 func (cm *CameraManager) ArchiveCamera(ctx context.Context, cameraID string) error {
@@ -1916,8 +1916,8 @@ func (cm *CameraManager) archiveCamera(ctx context.Context, cameraID string, rel
 		cm.healthMgr.OnCameraRemoved(cameraID, rec)
 	}
 	if cm.mergeMgr != nil {
-		if err := cm.mergeMgr.MergeCamera(ctx, cameraID); err != nil {
-			logger.Warn("merge before archive failed", "camera_id", cameraID, "error", err)
+		if err := cm.mergeMgr.MergeArchivedCamera(ctx, cameraID); err != nil {
+			logger.Warn("archive merge failed", "camera_id", cameraID, "error", err)
 		}
 	}
 	logger.Info("archived recordings", "camera_id", cameraID, "count", affected)

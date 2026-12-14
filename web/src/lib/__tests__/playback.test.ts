@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { mediaOffsetToWallMs, wallMsToMediaOffset, vodClips } from '../playback';
+import { mediaOffsetToWallMs, wallMsToMediaOffset, playlistClips } from '../playback';
 import type { Recording } from '$lib/api';
 
 const rec = (id: string, start: string, end: string, duration: number, format: Recording['format'] = 'h264'): Recording => ({
@@ -35,11 +35,25 @@ describe('playback wall-clock mapping', () => {
     expect(mapped?.offsetSec).toBe(300);
   });
 
-  it('filters VOD clips', () => {
-    const clips = vodClips([
-      rec('a', '2026-09-02T00:00:00Z', '2026-09-02T00:01:00Z', 60, 'h264'),
-      rec('b', '2026-09-02T00:01:00Z', '2026-09-02T00:02:00Z', 60, 'mjpeg'),
+  it('uses the complete HLS clock across midnight and omitted recordings', () => {
+    const midnight = Date.parse('2026-09-03T00:00:00Z');
+    const clips = playlistClips([
+      { start: 0, duration: 2, programDateTime: midnight - 1000 },
+      { start: 2, duration: 2, programDateTime: midnight + 1000 },
+      // A file skipped by the server contributes wall time but no media time.
+      { start: 4, duration: 1, programDateTime: midnight + 9000 },
     ]);
-    expect(clips.map(c => c.id)).toEqual(['a']);
+    expect(wallMsToMediaOffset(clips, midnight + 1500)?.mediaMs).toBe(2500);
+    expect(mediaOffsetToWallMs(clips, 2500)).toBe(midnight + 1500);
+    expect(mediaOffsetToWallMs(clips, 4000)).toBe(midnight + 9000);
+    expect(wallMsToMediaOffset(clips, midnight + 9500)?.mediaMs).toBe(4500);
+  });
+
+  it('keeps offsets beyond a page and across undated fragments', () => {
+    const clips = playlistClips(Array.from({ length: 1200 }, (_, i) => ({
+      start: i, duration: 1, programDateTime: i === 1 ? null : i * 1000,
+    })));
+    expect(wallMsToMediaOffset(clips, 1199500)?.mediaMs).toBe(1199500);
+    expect(mediaOffsetToWallMs(clips, 1199500)).toBe(1199500);
   });
 });

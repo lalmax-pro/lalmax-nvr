@@ -3,6 +3,7 @@
   import { getVodPlaylistUrl } from '$lib/api';
   import { createHlsConfig } from '$lib/hls-config';
   import { t } from '$lib/i18n';
+  import { playlistClips, wallMsToMediaOffset, mediaOffsetToWallMs, type TimelineClip } from '$lib/playback';
   import type Hls from 'hls.js';
 
   import type { RecordingScope } from '$lib/api/recordings';
@@ -12,18 +13,25 @@
     cameraId: string;
     start: string;
     end: string;
-    seekToMs?: number;
+    seekWallMs?: number;
     embedded?: boolean;
     playbackRate?: number;
-    onTime?: (mediaMs: number) => void;
+    onWallTime?: (wallMs: number) => void;
   }
 
-  let { cameraId, start, end, scope, seekToMs = $bindable(0), embedded = false, playbackRate = 1, onTime }: Props = $props();
+  let { cameraId, start, end, scope, seekWallMs, embedded = false, playbackRate = 1, onWallTime }: Props = $props();
 
   let videoEl: HTMLVideoElement | undefined = $state();
   let hls: Hls | null = null;
   let error = $state('');
-  let lastWall = 0;
+  let clips: TimelineClip[] = [];
+  let lastWall: number | undefined;
+  let generation = 0;
+  function seekWallClock(wallMs?: number) {
+    if (!clips.length) return;
+    pendingSeekMs = wallMs == null ? 0 : wallMsToMediaOffset(clips, wallMs)?.mediaMs ?? 0;
+    applySeek();
+  }
   let pendingSeekMs: number | null = null;
   let sourceReady = false;
   function applySeek() {
@@ -35,25 +43,33 @@
     } catch (err) { console.warn('VOD seek postponed until media becomes seekable', err); }
   }
 
-  async function load() {
+  const playlistUrl = $derived(getVodPlaylistUrl(cameraId, start, end, scope));
+
+  async function load(url: string, restore?: number) {
+    const current = ++generation;
+    destroyHls();
+    sourceReady = false;
+    pendingSeekMs = null;
+    clips = [];
+    lastWall = undefined;
     error = '';
-    const url = getVodPlaylistUrl(cameraId, start, end, scope);
     const HlsMod = await import('hls.js');
+    if (generation !== current) return;
     const HlsCtor = HlsMod.default;
     if (!HlsCtor.isSupported() || !videoEl) {
       error = t('recordings.continuousUnsupported');
       return;
     }
-    destroyHls();
-    sourceReady = false;
-    pendingSeekMs = Number.isFinite(seekToMs) ? Math.max(0, seekToMs) : 0;
     hls = new HlsCtor({
       ...createHlsConfig('hls'),
       liveDurationInfinity: false,
       lowLatencyMode: false,
     });
-    hls.loadSource(url);
-    hls.attachMedia(videoEl);
+    hls.on(HlsCtor.Events.LEVEL_LOADED, (_ev, data) => {
+      if (current !== generation) return;
+      clips = playlistClips(data.details.fragments);
+      seekWallClock(restore ?? seekWallMs);
+    });
     hls.on(HlsCtor.Events.MANIFEST_PARSED, () => {
       sourceReady = true;
       applySeek();
@@ -62,15 +78,13 @@
     hls.on(HlsCtor.Events.ERROR, (_ev, data) => {
       if (!data.fatal) return;
       if (data.details === HlsCtor.ErrorDetails.FRAG_LOAD_ERROR || data.details === HlsCtor.ErrorDetails.FRAG_LOAD_TIMEOUT) {
-        const restore = lastWall;
-        destroyHls();
-        void load().then(() => {
-          seekToMs = restore;
-        });
+        void load(url, lastWall);
         return;
       }
       error = t('recordings.continuousFailed');
     });
+    hls.loadSource(url);
+    hls.attachMedia(videoEl);
   }
 
   function destroyHls() {
@@ -82,31 +96,21 @@
 
   $effect(() => {
     if (!videoEl) return;
-    const _id = cameraId;
-    const _start = start;
-    const _end = end;
-    void load();
+    void load(playlistUrl);
   });
 
   $effect(() => {
-    const ms = seekToMs;
-    if (Number.isFinite(ms) && ms >= 0) {
-      pendingSeekMs = ms;
-      applySeek();
-    }
+    seekWallClock(seekWallMs);
   });
 
   $effect(() => {
     if (videoEl) videoEl.playbackRate = playbackRate;
   });
 
-  onDestroy(() => destroyHls());
-
-  export function seekWallClock(offsetMs: number) {
-    seekToMs = offsetMs;
-    pendingSeekMs = offsetMs;
-    applySeek();
-  }
+  onDestroy(() => {
+    generation++;
+    destroyHls();
+  });
 </script>
 
 <div class="overflow-hidden {embedded ? 'player-fill' : 'card border th-border'}">
@@ -124,8 +128,9 @@
         onloadedmetadata={applySeek}
         oncanplay={applySeek}
         ontimeupdate={() => {
-          lastWall = (videoEl?.currentTime || 0) * 1000;
-          onTime?.(lastWall);
+          if (!clips.length || !sourceReady) return;
+          lastWall = mediaOffsetToWallMs(clips, (videoEl?.currentTime || 0) * 1000);
+          onWallTime?.(lastWall);
         }}
       >
         <track kind="captions" />
