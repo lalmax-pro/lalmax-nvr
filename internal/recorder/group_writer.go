@@ -334,16 +334,22 @@ func (w *GroupWriter) AttachCameraContext(ctx context.Context, cam config.Camera
 	)
 	defer span.End()
 
-	var group subscribeGroup
-	if !strings.HasPrefix(streamID, "jt-playback-") && w.groups != nil && (cam.Protocol == "voip" || w.Accepts(cam)) {
-		group, _ = w.groups.Find(streamID)
-	}
 	w.mu.Lock()
 	old := w.sessions[cam.ID]
 	w.mu.Unlock()
+	accepted := cam.Protocol == "voip" || w.Accepts(cam)
+	var group subscribeGroup
+	if !strings.HasPrefix(streamID, "jt-playback-") && w.groups != nil && (accepted || old != nil && old.canKeepLive(cam)) {
+		group, _ = w.groups.Find(streamID)
+	}
 	var liveHub *model.StreamHub
 	if old != nil {
 		if old.streamID == streamID && old.bindingRevision == cam.BindingRevision && old.group == group && !old.stopped() && old.audio == cam.AudioEnabled {
+			// Adaptive plans transfer disk ownership, not live subscribers.
+			if !accepted {
+				w.SetStreamWriting(cam.ID, streamID, false)
+				return
+			}
 			if !old.obs.Retired() || !w.wantStreamWrite(cam.ID, streamID) {
 				return
 			}
@@ -352,7 +358,7 @@ func (w *GroupWriter) AttachCameraContext(ctx context.Context, cam config.Camera
 		}
 		w.detachHeld(cam.ID)
 	}
-	if group == nil {
+	if group == nil || !accepted {
 		return
 	}
 	w.nextSubID++
@@ -433,6 +439,13 @@ func (w *GroupWriter) detachHeld(cameraID string) {
 	<-s.done
 }
 
+// Only retain an existing live subscription, never start another disk
+// generation for a plan owned by the frame task.
+func (s *recSession) canKeepLive(cam config.CameraConfig) bool {
+	return cam.Enabled && CameraUsesGroupRecording(cam) && cam.ID == s.cameraID &&
+		config.IngestStreamID(cam) == s.streamID && cam.BindingRevision == s.bindingRevision && cam.AudioEnabled == s.audio
+}
+
 // Sync attaches groups that already exist and drops subscribers whose group is gone.
 func (w *GroupWriter) Sync() {
 	w.SyncContext(context.Background())
@@ -465,7 +478,7 @@ func (w *GroupWriter) SyncContext(ctx context.Context) {
 		current := true
 		if !s.voip && hasLookup {
 			cam, ok := w.camera(s.streamID)
-			current = ok && cam.ID == s.cameraID && w.Accepts(cam)
+			current = ok && cam.ID == s.cameraID && config.IngestStreamID(cam) == s.streamID && cam.BindingRevision == s.bindingRevision && (w.Accepts(cam) || s.canKeepLive(cam))
 		}
 		if !present || !current || s.stopped() {
 			w.detachHeld(s.cameraID)
@@ -622,17 +635,18 @@ type recSubscriber struct {
 func (r *recSubscriber) OnReplayStart() { r.replaying = true }
 func (r *recSubscriber) OnReplayStop()  { r.replaying = false }
 
-func (r *recSubscriber) forwardLive(msg base.RtmpMsg) bool {
+func (r *recSubscriber) forwardSample(msg base.RtmpMsg) bool {
 	if !r.continuingLive || !r.replaying {
 		return true
 	}
-	// Initialize the new live decoder state without replaying old samples to
-	// viewers. The disk queue still receives the complete cached GOP.
+	// The cached GOP may already be in the adaptive MP4. There is no
+	// safe sample boundary within it: seed both decoders with headers only
+	// and let the new segment start on the next live random access frame.
 	return len(msg.Payload) >= 5 && msg.IsVideoKeySeqHeader() || len(msg.Payload) >= 2 && msg.IsAacSeqHeader()
 }
 
 func (r *recSubscriber) OnMsg(msg base.RtmpMsg) {
-	if r == nil || r.s == nil || r.s.stopped() {
+	if r == nil || r.s == nil || r.s.stopped() || !r.forwardSample(msg) {
 		return
 	}
 	// Serialize only the nonblocking sends. A drop belongs AFTER every
@@ -643,7 +657,7 @@ func (r *recSubscriber) OnMsg(msg base.RtmpMsg) {
 		r.s.ingress.Unlock()
 		return
 	}
-	if r.s.liveQueue != nil && r.forwardLive(msg) {
+	if r.s.liveQueue != nil {
 		packet.gapBefore = r.s.liveLoss
 		select {
 		case r.s.liveQueue <- packet:

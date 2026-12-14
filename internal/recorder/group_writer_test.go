@@ -1,6 +1,7 @@
 package recorder
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"os"
@@ -586,7 +587,11 @@ func TestIssue259MutedDerived(t *testing.T) {
 	}
 }
 
-func TestIssue259LiveHandoff(t *testing.T) {
+func TestIssue259LiveHandoff(t *testing.T)  { checkLiveHandoff(t, false, false) }
+func TestIssue259AdaptiveScan(t *testing.T) { checkLiveHandoff(t, true, false) }
+func TestIssue259DiskHandoff(t *testing.T)  { checkLiveHandoff(t, false, true) }
+func checkLiveHandoff(t *testing.T, scan, checkDisk bool) {
+
 	ctx := t.Context()
 	tasks, db, store, sub := reviewWriter(t, "source")
 	tasks.SetPlanMode(func(string) (string, bool) { return storage.RecordingModeAdaptive, true })
@@ -598,6 +603,8 @@ func TestIssue259LiveHandoff(t *testing.T) {
 	w.SetLookup(func(string) (config.CameraConfig, bool) {
 		return config.CameraConfig{ID: "source", Protocol: "rtsp", Encoding: "h264", Enabled: true}, true
 	})
+	adaptive := false
+	w.SetAccept(func(config.CameraConfig) bool { return !adaptive })
 	w.Sync()
 	_, _, _, _, hub, _ := w.StreamInfo("source")
 	got := make(chan int64, 16)
@@ -605,8 +612,13 @@ func TestIssue259LiveHandoff(t *testing.T) {
 	seq, err := avc.BuildSeqHeaderFromSpsPps(groupTestSPS, groupTestPPS)
 	require.NoError(t, err)
 	g.OnMsg(base.RtmpMsg{Header: base.RtmpHeader{MsgTypeId: base.RtmpTypeIdVideo}, Payload: seq})
+	marker := []byte{0x65, 0x88, 0x80, 0xba, 0xcd, 0x29}
 	send := func(ms uint32) {
-		g.OnMsg(queueFrame(ms, ms != 2040))
+		msg := queueFrame(ms, ms != 2040)
+		if ms == 2000 && checkDisk {
+			msg = rtmpVideo(ms, 0, base.RtmpAvcPacketTypeNalu, true, naluAVCC(marker))
+		}
+		g.OnMsg(msg)
 		select {
 		case pts := <-got:
 			require.Equal(t, int64(ms), pts)
@@ -615,12 +627,31 @@ func TestIssue259LiveHandoff(t *testing.T) {
 		}
 	}
 	send(0)
+	adaptive = true
 	w.SetWriting("source", false)
 	require.NoError(t, tasks.Ensure(ctx, "source"))
 	send(1000)
 	feedReviewFrames(t, sub, store, "source")
+	if checkDisk {
+		tasks.TriggerAdaptive("source", time.Minute)
+		for _, ms := range []int{2000, 2040, 2080} {
+			nal := marker
+			if ms != 2000 {
+				nal = []byte{0x41, 0x88, 0x80}
+			}
+			sub.ch <- media.MediaFrame{ReceivedAt: time.Now(), Kind: media.FrameVideo, Codec: "h264", IsKey: ms == 2000, PTS: time.Duration(ms) * time.Millisecond, Data: annexB(nal)}
+		}
+		require.Eventually(t, func() bool { return len(sub.ch) == 0 }, time.Second, time.Millisecond)
+	}
 	send(2000)
 	send(2040)
+	if scan {
+		w.Sync()
+		w.Sync()
+		_, _, _, _, current, _ := w.StreamInfo("source")
+		require.Same(t, hub, current)
+	}
+	adaptive = false
 	require.NoError(t, tasks.Stop(ctx, "source", ReasonGroupHandoff))
 	w.SetWriting("source", true)
 	w.Sync()
@@ -629,6 +660,15 @@ func TestIssue259LiveHandoff(t *testing.T) {
 	w.Close()
 	rows, err := db.ListRecordings(ctx, model.RecordingFilter{CameraID: "source", StreamID: "source"})
 	require.NoError(t, err)
+	if checkDisk {
+		counts := map[string]int{}
+		for _, row := range rows {
+			data, e := os.ReadFile(row.FilePath)
+			require.NoError(t, e)
+			counts[row.Source.Route] += bytes.Count(data, naluAVCC(marker))
+		}
+		require.Equal(t, map[string]int{"frames": 1, "embedded": 0}, counts)
+	}
 	for _, row := range rows {
 		if row.Source.WriterGeneration == 3 && row.Source.Route == "embedded" {
 			require.FileExists(t, row.FilePath)

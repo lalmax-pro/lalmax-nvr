@@ -2490,6 +2490,22 @@ func (cm *CameraManager) StopCamera(ctx context.Context, cameraID string) (retEr
 
 func (cm *CameraManager) startMediaPullLocked(ctx context.Context, cam config.CameraConfig) error {
 	if !cm.shouldStartMediaPull(cam) {
+		// RTSP may reuse a live relay without calling StartPull. Verify
+		// ownership again inside the binding lock, as on duplicate start.
+		if cam.Protocol == string(model.ProtoRTSP) && cm.db != nil && cm.mediaEngine != nil {
+			stream := cm.ingestStreamID(cam)
+			defer cm.db.LockRelayStream(stream)()
+			b, err := cm.db.GetStreamBinding(ctx, stream)
+			if err != nil {
+				return err
+			}
+			if b != nil {
+				if b.CameraID != cam.ID {
+					return storage.ErrCameraStreamBindingChanged
+				}
+				_ = cm.transferPullLocked(ctx, cam.ID, stream)
+			}
+		}
 		return nil
 	}
 	sourceURL, err := cm.resolveMediaSourceURL(ctx, cam)
@@ -2542,23 +2558,35 @@ func (cm *CameraManager) startMediaPullLocked(ctx context.Context, cam config.Ca
 
 // transferPullLocked runs under LockRelayStream after confirming the binding.
 // Never adopt an external publisher or a replacement with the same stream name.
-func (cm *CameraManager) transferPullLocked(ctx context.Context, camera, stream string) {
-	current, err := cm.mediaEngine.GetStream(ctx, stream)
-	if err != nil || current == nil || current.StreamID != stream || current.Publisher == nil || current.Publisher.SessionID == "" {
-		return
-	}
-	id := current.Publisher.SessionID
+func (cm *CameraManager) transferPullLocked(ctx context.Context, camera, stream string) error {
 	next := [2]string{camera, stream}
+	var candidates [][2]string
 	cm.pullSessions.Range(func(k, v any) bool {
 		key := k.([2]string)
-		if key[1] != stream || key == next || v != id {
-			return true
+		if key[1] == stream && key != next {
+			candidates = append(candidates, key)
 		}
-		if cm.pullSessions.CompareAndDelete(key, id) {
+		return true
+	})
+	if len(candidates) == 0 {
+		return nil
+	}
+	current, err := cm.mediaEngine.GetStream(ctx, stream)
+	// A failed lookup does not prove that the publisher disappeared. Leave
+	// the original evidence intact for the next start or explicit stop.
+	if err != nil && !media.IsRelayPullNotFound(err) {
+		return err
+	}
+	var id string
+	if err == nil && current != nil && current.StreamID == stream && current.Publisher != nil {
+		id = current.Publisher.SessionID
+	}
+	for _, key := range candidates {
+		if v, ok := cm.pullSessions.LoadAndDelete(key); ok && id != "" && v == id {
 			cm.pullSessions.Store(next, id)
 		}
-		return false
-	})
+	}
+	return nil
 }
 
 func (cm *CameraManager) stopOwnedPull(ctx context.Context, camera, stream string) error {
@@ -2574,8 +2602,12 @@ func (cm *CameraManager) stopOwnedPull(ctx context.Context, camera, stream strin
 			if _, owned := cm.pullSessions.Load(key); owned {
 				cm.transferPullLocked(ctx, b.CameraID, stream)
 			}
-			cm.pullSessions.Delete(key)
 			return nil
+		}
+		if b != nil {
+			if err := cm.transferPullLocked(ctx, camera, stream); err != nil {
+				return err
+			}
 		}
 	}
 	id, owned := cm.pullSessions.Load(key)
