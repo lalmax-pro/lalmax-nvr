@@ -38,6 +38,7 @@ var h265Logger = slog.Default().With("component", "h265-recorder")
 
 // H265Config holds configuration for the H265 recorder.
 type H265Config struct {
+	derived         *storage.DerivedRecordingSource
 	BindingRevision string
 	CameraID        string
 	// StreamID is the lalmax stream being recorded. Empty means CameraID.
@@ -1104,7 +1105,7 @@ func (r *H265Recorder) writeFrames(done chan struct{}) {
 		}
 		if r.muxer == nil {
 			dropLeadingRASL = true
-			source, e := sourceAtOpen(r.obs, r.cfg.DB, r.cfg.CameraID, r.cfg.StreamID)
+			source, e := sourceForTask(r.obs, r.cfg.DB, r.cfg.CameraID, r.cfg.StreamID, r.cfg.derived)
 			if e != nil {
 				r.obs.Mark("gap", "binding_unconfirmed")
 				continue

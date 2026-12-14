@@ -404,6 +404,7 @@ func (s *Server) handleConn(ctx context.Context, conn net.Conn) {
 	history := make([]byte, 0, readBufSize)
 	buf := make([]byte, readBufSize)
 	active := make(map[string]chan Packet)
+	blocked := make(map[string]bool)
 	var lockedPhone int
 	defer func() {
 		for name := range active {
@@ -447,16 +448,25 @@ func (s *Server) handleConn(ctx context.Context, conn net.Conn) {
 					s.hub.setPhoneLen(pkt.Sim, pkt.PhoneLen)
 				}
 				wire := pkt.StreamName()
-				name := s.publication(wire)
-				if name == "" {
+				if blocked[wire] {
 					continue
 				}
-				// Never relabel an already open TCP channel after a purpose change.
-				if _, live := active[wire]; live && name != wire {
-					return
+				name := s.publication(wire)
+				// A purpose change invalidates this wire channel, not its TCP siblings.
+				// Do not let a later reversal revive the old channel on this connection.
+				old := wire
+				if active[wire] == nil {
+					old = "jt-playback-" + wire
 				}
-				if _, pb := active["jt-playback-"+wire]; pb && name == wire {
-					return
+				if active[old] != nil && old != name {
+					blocked[wire] = true
+					delete(active, old)
+					s.hub.clearDownlink(old, conn)
+					s.hub.releaseTCP(old)
+					continue
+				}
+				if name == "" {
+					continue
 				}
 				ch, ok := active[name]
 				if !ok {

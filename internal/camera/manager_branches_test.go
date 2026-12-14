@@ -1670,3 +1670,11 @@ func TestCam2NewCameraManagerMergeOption(t *testing.T) {
 	mgr := NewCameraManager(&config.Config{}, nil, nil, "", mergeMgr)
 	require.Same(t, mergeMgr, mgr.mergeMgr)
 }
+
+func (r *cam2Repo) LockRelayStream(string) func() { return func() {} }
+func (r *cam2Repo) GetStreamBinding(_ context.Context, id string) (*storage.StreamBinding, error) {
+	if r.binding != nil && r.binding.StreamID == id {
+		return r.binding, nil
+	}
+	return nil, nil
+}

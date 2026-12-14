@@ -11,12 +11,14 @@ import (
 	"github.com/lalmax-pro/lalmax-nvr/internal/media"
 	"github.com/lalmax-pro/lalmax-nvr/internal/model"
 	"github.com/lalmax-pro/lalmax-nvr/internal/observability"
+	"github.com/lalmax-pro/lalmax-nvr/internal/storage"
 	"github.com/q191201771/lal/pkg/base"
 )
 
 // A single goroutine owns all generations of one recording task. Transport
 // callbacks can only enqueue into their own generation, never touch the mux.
 type pullRecorder struct {
+	derived        *storage.DerivedRecordingSource
 	pendingGap     string // owned by the reconnect loop
 	expectedAudio  string
 	allowVideoOnly bool
@@ -113,7 +115,7 @@ func (r *pullRecorder) attempt(ctx context.Context, proto string, log *slog.Logg
 	if err != nil || u == nil || u.URL == "" {
 		return false, errors.New("recording endpoint unavailable")
 	}
-	s := &recSession{pendingGap: r.pendingGap, obs: obs, cameraID: r.owner.CameraID, streamID: r.stream, segDur: m.segmentDur, store: m.store, db: m.db, bus: m.eventBus, traceCtx: ctx, audio: r.owner.AudioEnabled, requireAudio: r.owner.AudioEnabled && !r.allowVideoOnly, routeLog: log}
+	s := &recSession{derived: r.derived, pendingGap: r.pendingGap, obs: obs, cameraID: r.owner.CameraID, streamID: r.stream, segDur: m.segmentDur, store: m.store, db: m.db, bus: m.eventBus, traceCtx: ctx, audio: r.owner.AudioEnabled, requireAudio: r.owner.AudioEnabled && !r.allowVideoOnly, routeLog: log}
 
 	gate := pullGate{expectedAudio: r.expectedAudio, s: s, codec: r.codec, started: time.Now()}
 	err = consumeInput(ctx, proto, u.URL, func(msg base.RtmpMsg, received time.Time) error {

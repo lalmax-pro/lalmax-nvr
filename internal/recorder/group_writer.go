@@ -341,9 +341,14 @@ func (w *GroupWriter) AttachCameraContext(ctx context.Context, cam config.Camera
 	w.mu.Lock()
 	old := w.sessions[cam.ID]
 	w.mu.Unlock()
+	var liveHub *model.StreamHub
 	if old != nil {
 		if old.streamID == streamID && old.bindingRevision == cam.BindingRevision && old.group == group && !old.stopped() && old.audio == cam.AudioEnabled {
-			return
+			if !old.obs.Retired() || !w.wantStreamWrite(cam.ID, streamID) {
+				return
+			}
+			// Replace the retired disk generation, retaining existing live subscribers.
+			liveHub = old.hub
 		}
 		w.detachHeld(cam.ID)
 	}
@@ -373,7 +378,11 @@ func (w *GroupWriter) AttachCameraContext(ctx context.Context, cam config.Camera
 		stop:         make(chan struct{}),
 		done:         make(chan struct{}),
 	}
-	s.hub.SetCameraID(cam.ID)
+	if liveHub != nil {
+		s.hub = liveHub
+	} else {
+		s.hub.SetCameraID(cam.ID)
+	}
 	on := w.wantStreamWrite(cam.ID, streamID)
 	w.mu.Lock()
 	guard := w.canWrite

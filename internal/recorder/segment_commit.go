@@ -116,6 +116,55 @@ func snapshotTracks(src *model.RecordingSource, m *muxer.MP4Muxer, raw bool) {
 	}
 }
 
+func readDerived(ctx context.Context, db any, cam, stream string) (storage.DerivedRecordingSource, error) {
+	reader, ok := db.(interface {
+		GetDerivedRecordingSource(context.Context, string) (storage.DerivedRecordingSource, error)
+	})
+	if !ok {
+		return storage.DerivedRecordingSource{}, storage.ErrCameraStreamBindingChanged
+	}
+	row, err := reader.GetDerivedRecordingSource(ctx, stream)
+	if err != nil {
+		return row, err
+	}
+	if row.PhysicalStreamID != stream || row.SourceStreamID != cam || row.JobID == "" || row.Generation == 0 {
+		return row, storage.ErrCameraStreamBindingChanged
+	}
+	return row, nil
+}
+
+// Only explicit tasks may substitute immutable job provenance for a camera binding.
+func sourceForTask(obs *storage.WriterObservation, db any, cam, stream string, pinned *storage.DerivedRecordingSource) (*model.RecordingSource, error) {
+	if pinned == nil {
+		return sourceAtOpen(obs, db, cam, stream)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	current, err := readDerived(ctx, db, cam, stream)
+	if err != nil {
+		return nil, err
+	}
+	if current != *pinned {
+		return nil, storage.ErrCameraStreamBindingChanged
+	}
+	if reader, ok := db.(interface {
+		GetStreamBinding(context.Context, string) (*storage.StreamBinding, error)
+	}); ok {
+		b, err := reader.GetStreamBinding(ctx, stream)
+		if err != nil {
+			return nil, err
+		}
+		if b != nil {
+			return nil, storage.ErrCameraStreamBindingChanged
+		}
+	}
+	source := obs.Snapshot()
+	if source != nil {
+		source.Purpose = "derived"
+	}
+	return source, nil
+}
+
 func sourceAtOpen(obs *storage.WriterObservation, db any, cam, stream string) (*model.RecordingSource, error) {
 	source := obs.Snapshot()
 	if source == nil {

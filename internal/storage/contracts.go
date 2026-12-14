@@ -294,6 +294,8 @@ type GB28181Repository interface {
 // CameraManagerRepository is the composition needed by CameraManager. Keeping
 // the smaller domain contracts above lets other components depend on less.
 type CameraManagerRepository interface {
+	LockRelayStream(string) func()
+	GetStreamBinding(context.Context, string) (*StreamBinding, error)
 	ListStreamBindings(ctx context.Context) ([]StreamBinding, error)
 	SetManualRecordingPaused(ctx context.Context, id string, paused bool) error
 	CreateCameraWithBinding(ctx context.Context, cam config.CameraConfig, meta CameraCreateMetadata) error

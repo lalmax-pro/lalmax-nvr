@@ -137,6 +137,17 @@ func (o *WriterObservation) Admit() bool {
 	b.writers[o.key.stream] = o
 	return true
 }
+
+// Retired distinguishes permanently revoked leases from pending first frames.
+func (o *WriterObservation) Retired() bool {
+	if o == nil {
+		return false
+	}
+	o.book.Lock()
+	defer o.book.Unlock()
+	return o.retired
+}
+
 func (o *WriterObservation) Owns() bool {
 	if o == nil {
 		return true

@@ -326,6 +326,7 @@ func (d *DB) SetCameraStreamIfCurrent(ctx context.Context, cameraID, streamID, e
 }
 
 func (d *DB) setCameraStream(ctx context.Context, cameraID, streamID string, expectedStream *string, onlyIfUnbound bool) error {
+	defer d.LockRelayStream(streamID)()
 	tx, err := d.beginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -450,6 +451,7 @@ type StreamBinding struct {
 
 // BindStreamToCamera creates a binding between a stream and a camera.
 func (d *DB) BindStreamToCamera(ctx context.Context, streamID, cameraID string) error {
+	defer d.LockRelayStream(streamID)()
 	tx, err := d.beginTx(ctx, nil)
 	if err != nil {
 		return err

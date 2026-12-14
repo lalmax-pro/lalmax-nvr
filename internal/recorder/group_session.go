@@ -38,6 +38,7 @@ func recordQueue(mediaCapacity int) chan queuedMedia {
 // recSession is one camera's subscriber queue. OnMsg only enqueues.
 // Disk IO and the write switch run on loop.
 type recSession struct {
+	derived         *storage.DerivedRecordingSource
 	source          *model.RecordingSource
 	tailKnown       bool
 	lastSound       time.Time
@@ -579,7 +580,7 @@ func (s *recSession) openSegment() (retErr error) {
 		attribute.String("nvr.recording.format", s.codec),
 	)
 	defer func() { observability.EndBusinessSpan(span, retErr) }()
-	source, e := sourceAtOpen(s.obs, s.db, s.cameraID, s.streamID)
+	source, e := sourceForTask(s.obs, s.db, s.cameraID, s.streamID, s.derived)
 	if e != nil {
 		return e
 	}

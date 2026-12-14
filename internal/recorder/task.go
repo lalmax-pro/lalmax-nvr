@@ -223,7 +223,19 @@ func (m *TaskManager) ensure(ctx context.Context, streamID string, explicitDeriv
 			}
 			continue
 		}
-		if m.tasks[streamID] != nil {
+		if current := m.tasks[streamID]; current != nil {
+			if explicitDerived && !m.explicitDerived[streamID] && m.db != nil {
+				// A plan writer cannot gain derived provenance by flipping a flag.
+				// Validate before retiring it and fence the exact generation.
+				m.mu.Unlock()
+				if _, err := readDerived(ctx, m.db, m.streamOwner(streamID).CameraID, streamID); err != nil {
+					return err
+				}
+				if err := m.stop(ctx, streamID, "derived_handoff", current); err != nil {
+					return err
+				}
+				continue
+			}
 			if explicitDerived {
 				m.explicitDerived[streamID] = true
 			}
@@ -247,7 +259,7 @@ func (m *TaskManager) ensure(ctx context.Context, streamID string, explicitDeriv
 		return nil
 	}
 
-	rec, err := m.startRecorder(ctx, streamID)
+	rec, err := m.startRecorder(ctx, streamID, explicitDerived)
 	m.mu.Lock()
 	drain := false
 	if err == nil {
@@ -271,8 +283,8 @@ func (m *TaskManager) ensure(ctx context.Context, streamID string, explicitDeriv
 	return err
 }
 
-func (m *TaskManager) startRecorder(ctx context.Context, streamID string) (model.Recorder, error) {
-	rec, err := m.newRecorder(ctx, streamID)
+func (m *TaskManager) startRecorder(ctx context.Context, streamID string, explicit bool) (model.Recorder, error) {
+	rec, err := m.buildRecorder(ctx, streamID, explicit)
 	if err != nil {
 		return nil, err
 	}
@@ -607,7 +619,19 @@ func (m *TaskManager) SetRecordingRoute(engine config.RecordingEngine, route str
 }
 
 func (m *TaskManager) newRecorder(ctx context.Context, streamID string) (model.Recorder, error) {
+	return m.buildRecorder(ctx, streamID, false)
+}
+
+func (m *TaskManager) buildRecorder(ctx context.Context, streamID string, explicit bool) (model.Recorder, error) {
 	owner := m.streamOwner(streamID)
+	var derived *storage.DerivedRecordingSource
+	if explicit && m.db != nil {
+		origin, err := readDerived(ctx, m.db, owner.CameraID, streamID)
+		if err != nil {
+			return nil, err
+		}
+		derived = &origin
+	}
 	m.mu.Lock()
 	engine := m.recordingEngine
 	route := m.recordingRoute
@@ -688,11 +712,11 @@ func (m *TaskManager) newRecorder(ctx context.Context, streamID string) (model.R
 		if len(routes) == 0 {
 			return nil, errors.New("no compatible recording route for engine and tracks")
 		}
-		return &pullRecorder{expectedAudio: profile.Audio, manager: m, allowVideoOnly: allowVideoOnly, owner: owner, stream: streamID, codec: encoding, routes: routes}, nil
+		return &pullRecorder{derived: derived, expectedAudio: profile.Audio, manager: m, allowVideoOnly: allowVideoOnly, owner: owner, stream: streamID, codec: encoding, routes: routes}, nil
 	}
 	switch encoding {
 	case string(model.FormatH264):
-		return NewH264Recorder(H264Config{BindingRevision: owner.BindingRevision, RequireAudio: !allowVideoOnly, ExpectedAudio: profile.Audio,
+		return NewH264Recorder(H264Config{derived: derived, BindingRevision: owner.BindingRevision, RequireAudio: !allowVideoOnly, ExpectedAudio: profile.Audio,
 			CameraID:                 owner.CameraID,
 			StreamID:                 streamID,
 			RTSPURL:                  owner.RTSPURL,
@@ -706,7 +730,7 @@ func (m *TaskManager) newRecorder(ctx context.Context, streamID string) (model.R
 			Adaptive:                 gate,
 		}, m.store, m.metrics), nil
 	case string(model.FormatH265):
-		return NewH265Recorder(H265Config{BindingRevision: owner.BindingRevision, RequireAudio: !allowVideoOnly, ExpectedAudio: profile.Audio,
+		return NewH265Recorder(H265Config{derived: derived, BindingRevision: owner.BindingRevision, RequireAudio: !allowVideoOnly, ExpectedAudio: profile.Audio,
 			CameraID:        owner.CameraID,
 			StreamID:        streamID,
 			RTSPURL:         owner.RTSPURL,

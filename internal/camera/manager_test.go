@@ -1908,3 +1908,34 @@ func TestIssue259LatePublisherStop(t *testing.T) {
 	require.Same(t, rec, cm.recorders["C"])
 	require.Empty(t, e.stopPulls)
 }
+
+type inheritedRelay struct{ stubMediaEngine }
+
+func (e *inheritedRelay) StopPullSession(_ context.Context, stream, session string) error {
+	e.stopPulls = append(e.stopPulls, stream+":"+session)
+	return nil
+}
+
+func TestIssue259InheritedPull(t *testing.T) {
+	ctx := t.Context()
+	cm, _, db, _ := newTestManager(t)
+	engine := &inheritedRelay{}
+	cm.SetMediaEngine(engine)
+	cam := config.CameraConfig{ID: "A", Protocol: "rtmp-pull", URL: "rtmp://127.0.0.1/live/A", Enabled: true}
+	cm.cfg.Cameras = append(cm.cfg.Cameras, cam)
+	for _, id := range []string{"A", "B"} {
+		require.NoError(t, db.UpsertCamera(ctx, id, id, "rtmp-pull", "h264", "", "", "", true, "", "", ""))
+	}
+	require.NoError(t, db.SetCameraStream(ctx, "A", "A"))
+	require.NoError(t, cm.startMediaPullLocked(ctx, cam))
+	require.Len(t, engine.startPulls, 1)
+	require.NoError(t, db.SetCameraStream(ctx, "A", "Y"))
+	require.NoError(t, db.SetCameraStream(ctx, "B", "A"))
+	require.NoError(t, cm.ArchiveCamera(ctx, "A"))
+	b, err := db.GetStreamBinding(ctx, "A")
+	require.NoError(t, err)
+	require.Equal(t, "B", b.CameraID)
+	require.Empty(t, engine.stopPulls)
+	_, owned := cm.pullSessions.Load([2]string{"A", "A"})
+	require.False(t, owned)
+}

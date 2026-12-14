@@ -2502,6 +2502,16 @@ func (cm *CameraManager) startMediaPullLocked(ctx context.Context, cam config.Ca
 	// Convert AutoStopNoViewSec from config to duration
 	autoStopNoView := time.Duration(cm.cfg.Streaming.AutoStopNoViewSec) * time.Second
 	stream := cm.ingestStreamID(cam)
+	if cm.db != nil {
+		defer cm.db.LockRelayStream(stream)()
+		b, e := cm.db.GetStreamBinding(ctx, stream)
+		if e != nil {
+			return e
+		}
+		if b != nil && b.CameraID != cam.ID {
+			return storage.ErrCameraStreamBindingChanged
+		}
+	}
 	session, err := cm.mediaEngine.StartPull(ctx, media.StartPullRequest{
 		StreamID:       stream,
 		AppName:        "live",
@@ -2529,6 +2539,18 @@ func (cm *CameraManager) startMediaPullLocked(ctx context.Context, cam config.Ca
 // stopping it, and never claim another camera's relay or a duplicate start.
 func (cm *CameraManager) stopOwnedPull(ctx context.Context, camera, stream string) error {
 	key := [2]string{camera, stream}
+	if cm.db != nil {
+		defer cm.db.LockRelayStream(stream)()
+		b, err := cm.db.GetStreamBinding(ctx, stream)
+		if err != nil {
+			return err
+		}
+		if b != nil && b.CameraID != camera {
+			// The relay may have been inherited without changing its session ID.
+			cm.pullSessions.Delete(key)
+			return nil
+		}
+	}
 	id, owned := cm.pullSessions.Load(key)
 	if !owned {
 		if _, real := cm.mediaEngine.(media.SessionStopper); real {

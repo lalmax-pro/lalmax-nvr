@@ -64,6 +64,7 @@ type CameraCreateMetadata struct {
 // stream ownership in one transaction. A conflicting claim leaves no camera
 // record behind. Existing camera IDs are never overwritten.
 func (d *DB) CreateCameraWithBinding(ctx context.Context, cam config.CameraConfig, meta CameraCreateMetadata) error {
+	defer d.LockRelayStream(config.IngestStreamID(cam))()
 	tx, err := d.beginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -79,6 +80,7 @@ func (d *DB) CreateCameraWithBinding(ctx context.Context, cam config.CameraConfi
 // ImportLegacyCameras is all-or-nothing. A retry after a failed YAML rewrite
 // may fill a missing index but must never undo a newer bind or revive an archive.
 func (d *DB) ImportLegacyCameras(ctx context.Context, cams []config.CameraConfig) error {
+	defer d.lockAllRelays()()
 	tx, err := d.beginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -211,6 +213,7 @@ func (d *DB) ListCameraConfigs(ctx context.Context) ([]config.CameraConfig, erro
 // CreateGB28181Camera commits the camera and both representations of the stream
 // binding together and clearing conflicting bindings left by deleted cameras.
 func (d *DB) CreateGB28181Camera(ctx context.Context, id, name, url string) (*config.CameraConfig, error) {
+	defer d.LockRelayStream(id)()
 	raw, err := json.Marshal(cameraExtras{StreamID: id})
 	if err != nil {
 		return nil, err
@@ -274,6 +277,7 @@ func (d *DB) CheckCameraStreamBinding(ctx context.Context, cameraID, streamID st
 // RestoreCameraRuntime validates runtime config before changing archive state.
 // The camera and all its recordings are restored in the same transaction.
 func (d *DB) RestoreCameraRuntime(ctx context.Context, id string) (*config.CameraConfig, error) {
+	defer d.lockAllRelays()()
 	tx, err := d.beginTx(ctx, nil)
 	if err != nil {
 		return nil, err

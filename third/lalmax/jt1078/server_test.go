@@ -934,3 +934,65 @@ func TestIssue259UDPGrantABA(t *testing.T) {
 		}
 	}
 }
+
+type channelGrant bool
+
+func (channelGrant) AllowStream(string) bool { return true }
+func (g channelGrant) Publication(name string) string {
+	if g && name == "1003_1" {
+		return "jt-playback-" + name
+	}
+	return name
+}
+func TestIssue259TCPChannelIsolation(t *testing.T) {
+	for _, playback := range []bool{false, true} {
+		host := newFakeHost()
+		s := NewServer(":0", host)
+		s.SetAuthorizer(channelGrant(playback))
+		a, b := net.Pipe()
+		defer b.Close()
+		b.SetDeadline(time.Now().Add(4 * time.Second))
+		done := make(chan struct{})
+		go func() { defer close(done); s.handleConn(context.Background(), a) }()
+		send := func(channel uint8, n byte) {
+			raw := encodePacket(t, Packet{Flag: Flag{V: 2, CC: 1, M: 1, PT: PTG711A}, Sim: "1003", LogicChannel: channel, Seq: uint16(n), DataType: DataTypeA, SubcontractType: SubcontractTypeAtomic, Timestamp: uint64(n) * 20, Body: []byte{n}})
+			if _, err := b.Write(raw); err != nil {
+				t.Fatal(err)
+			}
+		}
+		wait := func(name string, n int) *fakePub {
+			deadline := time.Now().Add(time.Second)
+			for time.Now().Before(deadline) {
+				if p := host.pub(name); p != nil && len(p.snapshot()) == n {
+					return p
+				}
+				time.Sleep(time.Millisecond)
+			}
+			t.Fatalf("missing %d packets for %s", n, name)
+			return nil
+		}
+		old, target := "1003_1", "jt-playback-1003_1"
+		if playback {
+			old, target = target, old
+		}
+		send(1, 1)
+		send(2, 1)
+		first := wait(old, 1)
+		wait("1003_2", 1)
+		s.SetAuthorizer(channelGrant(!playback))
+		send(1, 2)
+		send(1, 3)
+		send(2, 2)
+		wait("1003_2", 2)
+		s.SetAuthorizer(channelGrant(playback))
+		send(1, 4)
+		send(2, 3)
+		wait("1003_2", 3)
+		if host.pub(target) != nil || len(first.snapshot()) != 1 || host.pub(old) != nil {
+			t.Fatal("old channel survived or was relabeled")
+		}
+		b.Close()
+		<-done
+		s.Shutdown()
+	}
+}

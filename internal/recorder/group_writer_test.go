@@ -417,3 +417,128 @@ func TestIssue259PrerollAndWrap(t *testing.T) {
 	require.Equal(t, .08, a.Duration)
 	require.Equal(t, .08, b.Duration)
 }
+
+type reviewFrames struct {
+	*stubTaskEngine
+	sub *hxSub
+}
+
+func (e *reviewFrames) SubscribeFrames(context.Context, media.SubscribeFramesRequest) (media.FrameSubscription, error) {
+	return e.sub, nil
+}
+
+func reviewWriter(t *testing.T, stream string) (*TaskManager, *storage.DB, *storage.Manager, *hxSub) {
+	ctx := t.Context()
+	db, err := storage.New(filepath.Join(t.TempDir(), "review.db"))
+	require.NoError(t, err)
+	t.Cleanup(func() { db.Close() })
+	require.NoError(t, db.Init(ctx))
+	require.NoError(t, db.UpsertCamera(ctx, "source", "source", "rtsp", "h264", "", "", "", true, "", "", ""))
+	require.NoError(t, db.SetCameraStream(ctx, "source", "source"))
+	store, err := storage.NewManager(t.TempDir())
+	require.NoError(t, err)
+	sub := &hxSub{ch: make(chan media.MediaFrame, 64), errc: make(chan error)}
+	engine := &reviewFrames{&stubTaskEngine{info: &media.StreamInfo{StreamID: stream, VideoCodec: "h264", Active: true}}, sub}
+	tasks := NewTaskManager(engine, store, db, nil, nil, time.Hour)
+	t.Cleanup(tasks.StopAll)
+	tasks.SetOwnerFunc(func(string) StreamOwner {
+		return StreamOwner{CameraID: "source", Encoding: "h264", AudioEnabled: stream != "source"}
+	})
+	return tasks, db, store, sub
+}
+
+func feedReviewFrames(t *testing.T, sub *hxSub, store *storage.Manager, stream string) {
+	sub.ch <- media.MediaFrame{ReceivedAt: time.Now(), Kind: media.FrameAudio, Codec: "aac", IsSeqHeader: true, Data: []byte{0x12, 0x10}}
+	for _, nal := range [][]byte{testSPS, testPPS, testIDR} {
+		sub.ch <- media.MediaFrame{ReceivedAt: time.Now(), Kind: media.FrameVideo, Codec: "h264", IsKey: true, Data: annexB(nal)}
+	}
+	for i := 1; i <= 12; i++ {
+		ts := time.Duration(i) * 40 * time.Millisecond
+		sub.ch <- media.MediaFrame{ReceivedAt: time.Now(), Kind: media.FrameAudio, Codec: "aac", PTS: ts, Data: []byte{1, 2, 3}}
+		sub.ch <- media.MediaFrame{ReceivedAt: time.Now(), Kind: media.FrameVideo, Codec: "h264", IsKey: true, PTS: ts, Data: annexB(testIDR)}
+	}
+	require.Eventually(t, func() bool {
+		p := store.RecordingProgress("source", stream)
+		return p != nil && p.Route == "frames" && p.Phase == "writing"
+	}, 3*time.Second, 5*time.Millisecond)
+}
+
+func TestIssue259ExplicitDerivedIndex(t *testing.T) {
+	ctx := t.Context()
+	tasks, db, store, sub := reviewWriter(t, "derived")
+	row := storage.DerivedRecordingSource{PhysicalStreamID: "derived", SourceStreamID: "source", JobID: "job", Generation: 2, ProfileID: "profile", ProfileRevision: 1, VideoCodec: "h264", AudioCodec: "aac"}
+	require.Error(t, tasks.EnsureDerived(ctx, "derived"))
+	require.NoError(t, db.SaveDerivedRecordingSource(ctx, row))
+	before, err := db.GetBindingByCameraID(ctx, "source")
+	require.NoError(t, err)
+	require.NoError(t, tasks.EnsureDerived(ctx, "derived"))
+	feedReviewFrames(t, sub, store, "derived")
+	require.NoError(t, tasks.Stop(ctx, "derived", "stop"))
+	rows, err := db.ListRecordings(ctx, model.RecordingFilter{CameraID: "source", StreamID: "derived"})
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	require.FileExists(t, rows[0].FilePath)
+	require.True(t, rows[0].Source.AudioClock.Valid)
+	require.Equal(t, "derived", rows[0].Source.Purpose)
+	after, err := db.GetBindingByCameraID(ctx, "source")
+	require.NoError(t, err)
+	require.Equal(t, before, after)
+	obs := store.BeginWriter("source", "derived", "frames")
+	defer obs.Release()
+	_, err = sourceAtOpen(obs, db, "source", "derived")
+	require.ErrorIs(t, err, storage.ErrCameraStreamBindingChanged)
+	pinned, err := db.GetDerivedRecordingSource(ctx, "derived")
+	require.NoError(t, err)
+	pinned.Generation++
+	_, err = sourceForTask(obs, db, "source", "derived", &pinned)
+	require.ErrorIs(t, err, storage.ErrCameraStreamBindingChanged)
+	require.NoError(t, tasks.Ensure(ctx, "derived"))
+	plan := tasks.Recorder("derived")
+	require.NoError(t, tasks.EnsureDerived(ctx, "derived"))
+	require.NotSame(t, plan, tasks.Recorder("derived"))
+	require.NotNil(t, tasks.Recorder("derived").(*H264Recorder).cfg.derived)
+}
+
+func TestIssue259RapidWriterReturn(t *testing.T) {
+	ctx := t.Context()
+	tasks, db, store, sub := reviewWriter(t, "source")
+	tasks.SetPlanMode(func(string) (string, bool) { return storage.RecordingModeAdaptive, true })
+	w := NewGroupWriter(store, db, nil, nil, time.Hour)
+	defer w.Close()
+	g := &fakeGroup{}
+	w.groups = singleGroup{name: "source", group: g}
+	cam := config.CameraConfig{ID: "source", Protocol: "rtsp", Encoding: "h264", Enabled: true}
+	w.SetLookup(func(string) (config.CameraConfig, bool) { return cam, true })
+	seq, err := avc.BuildSeqHeaderFromSpsPps(groupTestSPS, groupTestPPS)
+	require.NoError(t, err)
+	feed := func() {
+		g.push(base.RtmpMsg{Header: base.RtmpHeader{MsgTypeId: base.RtmpTypeIdVideo}, Payload: seq})
+		for i := uint32(0); i < 4; i++ {
+			g.push(queueFrame(i*40, true))
+		}
+		require.Eventually(t, func() bool {
+			p := store.RecordingProgress("source", "source")
+			return p != nil && p.Route == "embedded" && p.Phase == "writing"
+		}, 2*time.Second, 5*time.Millisecond)
+	}
+	w.Sync()
+	feed()
+	old := w.sessions["source"]
+	w.SetWriting("source", false)
+	require.NoError(t, tasks.Ensure(ctx, "source"))
+	feedReviewFrames(t, sub, store, "source")
+	require.NoError(t, tasks.Stop(ctx, "source", ReasonGroupHandoff))
+	w.SetWriting("source", true)
+	w.Sync()
+	require.Same(t, old.hub, w.sessions["source"].hub)
+	feed()
+	w.Close()
+	rows, err := db.ListRecordings(ctx, model.RecordingFilter{CameraID: "source", StreamID: "source"})
+	require.NoError(t, err)
+	require.Len(t, rows, 3)
+	seen := map[uint64]string{}
+	for _, row := range rows {
+		seen[row.Source.WriterGeneration] = row.Source.Route
+	}
+	require.Equal(t, map[uint64]string{1: "embedded", 2: "frames", 3: "embedded"}, seen)
+}

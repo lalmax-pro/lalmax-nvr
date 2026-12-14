@@ -60,6 +60,7 @@ const (
 
 // H264Config holds configuration for the H264 recorder.
 type H264Config struct {
+	derived         *storage.DerivedRecordingSource
 	BindingRevision string
 	CameraID        string
 	// StreamID is the lalmax stream being recorded. Empty means CameraID.
@@ -1130,7 +1131,7 @@ func (r *H264Recorder) writeFrames(done chan struct{}) {
 			continue
 		}
 		if r.muxer == nil {
-			source, e := sourceAtOpen(r.obs, r.cfg.DB, r.cfg.CameraID, r.cfg.StreamID)
+			source, e := sourceForTask(r.obs, r.cfg.DB, r.cfg.CameraID, r.cfg.StreamID, r.cfg.derived)
 			if e != nil {
 				r.obs.Mark("gap", "binding_unconfirmed")
 				continue
