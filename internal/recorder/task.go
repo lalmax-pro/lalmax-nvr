@@ -17,6 +17,7 @@ import (
 	"github.com/lalmax-pro/lalmax-nvr/internal/model"
 	"github.com/lalmax-pro/lalmax-nvr/internal/observability"
 	"github.com/lalmax-pro/lalmax-nvr/internal/storage"
+	"github.com/lalmax-pro/lalmax-nvr/internal/transcode"
 	"go.opentelemetry.io/otel/attribute"
 )
 
@@ -622,6 +623,27 @@ func (m *TaskManager) newRecorder(ctx context.Context, streamID string) (model.R
 	return m.buildRecorder(ctx, streamID, false)
 }
 
+// A missing audio codec alone can also mean a failed input. Only the exact
+// template revision that produced this stream may opt out of audio.
+func derivedMuted(ctx context.Context, db RecordingDB, origin storage.DerivedRecordingSource) (bool, error) {
+	reader, ok := db.(interface {
+		ListTranscodeProfiles(context.Context) ([]transcode.Profile, error)
+	})
+	if !ok || origin.ProfileID == "" || origin.ProfileRevision == 0 {
+		return false, nil
+	}
+	profiles, err := reader.ListTranscodeProfiles(ctx)
+	if err != nil {
+		return false, fmt.Errorf("read derived recording profile: %w", err)
+	}
+	for _, p := range profiles {
+		if p.ID == origin.ProfileID && p.Revision == origin.ProfileRevision {
+			return p.Audio.Codec == "none", nil
+		}
+	}
+	return false, nil
+}
+
 func (m *TaskManager) buildRecorder(ctx context.Context, streamID string, explicit bool) (model.Recorder, error) {
 	owner := m.streamOwner(streamID)
 	var derived *storage.DerivedRecordingSource
@@ -642,6 +664,16 @@ func (m *TaskManager) buildRecorder(ctx context.Context, streamID string, explic
 	adaptFn := m.adaptEvery
 	sourceTimeFn := m.sourceTime
 	m.mu.Unlock()
+	if derived != nil {
+		muted, err := derivedMuted(ctx, m.db, *derived)
+		if err != nil {
+			return nil, err
+		}
+		if muted {
+			owner.AudioEnabled = false
+			allowVideoOnly = true
+		}
+	}
 	preserveSourceTime := false
 	if sourceTimeFn != nil {
 		var err error

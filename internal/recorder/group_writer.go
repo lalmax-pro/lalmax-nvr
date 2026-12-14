@@ -403,7 +403,7 @@ func (w *GroupWriter) AttachCameraContext(ctx context.Context, cam config.Camera
 	group.AddSubscriber(maxlogic.SubscriberInfo{
 		SubscriberID: s.subID,
 		Protocol:     "nvr-record",
-	}, &recSubscriber{s: s})
+	}, &recSubscriber{s: s, continuingLive: liveHub != nil})
 	slog.Info("recording subscriber attached", "camera_id", cam.ID, "stream_id", streamID, "writing", s.writing.Load())
 }
 
@@ -613,7 +613,22 @@ func (w *GroupWriter) wantStreamWrite(id, streamID string) bool {
 }
 
 type recSubscriber struct {
-	s *recSession
+	s              *recSession
+	continuingLive bool
+	replaying      bool
+}
+
+// lalmax serializes these callbacks with OnMsg under the subscriber write lock.
+func (r *recSubscriber) OnReplayStart() { r.replaying = true }
+func (r *recSubscriber) OnReplayStop()  { r.replaying = false }
+
+func (r *recSubscriber) forwardLive(msg base.RtmpMsg) bool {
+	if !r.continuingLive || !r.replaying {
+		return true
+	}
+	// Initialize the new live decoder state without replaying old samples to
+	// viewers. The disk queue still receives the complete cached GOP.
+	return len(msg.Payload) >= 5 && msg.IsVideoKeySeqHeader() || len(msg.Payload) >= 2 && msg.IsAacSeqHeader()
 }
 
 func (r *recSubscriber) OnMsg(msg base.RtmpMsg) {
@@ -628,7 +643,7 @@ func (r *recSubscriber) OnMsg(msg base.RtmpMsg) {
 		r.s.ingress.Unlock()
 		return
 	}
-	if r.s.liveQueue != nil {
+	if r.s.liveQueue != nil && r.forwardLive(msg) {
 		packet.gapBefore = r.s.liveLoss
 		select {
 		case r.s.liveQueue <- packet:

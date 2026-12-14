@@ -5,6 +5,7 @@ import (
 	"context"
 	"net"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -995,4 +996,77 @@ func TestIssue259TCPChannelIsolation(t *testing.T) {
 		<-done
 		s.Shutdown()
 	}
+}
+
+type silentGrant struct{ serial atomic.Int32 }
+
+func (*silentGrant) AllowStream(string) bool { return true }
+func (g *silentGrant) PublicationGrant(name string) (string, int) {
+	if name != "1003_1" {
+		return name, 1
+	}
+	n := int(g.serial.Load())
+	if n == 2 {
+		return "jt-playback-" + name, n
+	}
+	return name, n
+}
+func TestIssue259TCPGrantABA(t *testing.T) {
+	host := newFakeHost()
+	s := NewServer(":0", host)
+	defer s.Shutdown()
+	grant := &silentGrant{}
+	grant.serial.Store(1)
+	s.SetAuthorizer(grant)
+	connect := func() net.Conn {
+		a, b := net.Pipe()
+		b.SetDeadline(time.Now().Add(5 * time.Second))
+		go s.handleConn(context.Background(), a)
+		return b
+	}
+	old := connect()
+	defer old.Close()
+	fresh := connect()
+	defer fresh.Close()
+	send := func(c net.Conn, channel uint8, n byte) {
+		raw := encodePacket(t, Packet{Flag: Flag{V: 2, CC: 1, M: 1, PT: PTG711A}, Sim: "1003", LogicChannel: channel, Seq: uint16(n), DataType: DataTypeA, SubcontractType: SubcontractTypeAtomic, Timestamp: uint64(n) * 20, Body: []byte{n}})
+		if _, err := c.Write(raw); err != nil {
+			t.Fatal(err)
+		}
+	}
+	wait := func(name string, want ...byte) {
+		deadline := time.Now().Add(time.Second)
+		for time.Now().Before(deadline) {
+			if p := host.pub(name); p != nil {
+				var got []byte
+				for _, v := range p.snapshot() {
+					got = append(got, v.Payload...)
+				}
+				if len(got) >= len(want) {
+					if !bytes.Equal(got, want) {
+						t.Fatalf("%s received %v, want %v", name, got, want)
+					}
+					return
+				}
+			}
+			time.Sleep(time.Millisecond)
+		}
+		t.Fatal("timed out", name, want)
+	}
+	send(old, 1, 1)
+	send(old, 2, 1)
+	wait("1003_1", 1)
+	wait("1003_2", 1)
+	grant.serial.Store(2)
+	send(old, 2, 2)
+	wait("1003_2", 1, 2)
+	grant.serial.Store(3)
+	send(fresh, 1, 4)
+	wait("1003_1", 1, 4)
+	send(old, 1, 5)
+	send(old, 2, 6)
+	wait("1003_2", 1, 2, 6)
+	grant.serial.Store(3)
+	send(fresh, 1, 7)
+	wait("1003_1", 1, 4, 7)
 }

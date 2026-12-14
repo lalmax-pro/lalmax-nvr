@@ -403,11 +403,17 @@ func (s *Server) handleConn(ctx context.Context, conn net.Conn) {
 
 	history := make([]byte, 0, readBufSize)
 	buf := make([]byte, readBufSize)
-	active := make(map[string]chan Packet)
+	type channelBinding struct {
+		name    string
+		serial  int
+		packets chan Packet
+	}
+	active := make(map[string]channelBinding)
 	blocked := make(map[string]bool)
 	var lockedPhone int
 	defer func() {
-		for name := range active {
+		for _, binding := range active {
+			name := binding.name
 			s.hub.clearDownlink(name, conn)
 			s.hub.releaseTCP(name)
 		}
@@ -451,35 +457,31 @@ func (s *Server) handleConn(ctx context.Context, conn net.Conn) {
 				if blocked[wire] {
 					continue
 				}
-				name := s.publication(wire)
-				// A purpose change invalidates this wire channel, not its TCP siblings.
-				// Do not let a later reversal revive the old channel on this connection.
-				old := wire
-				if active[wire] == nil {
-					old = "jt-playback-" + wire
-				}
-				if active[old] != nil && old != name {
+				name, grant := s.destination(wire)
+				binding, ok := active[wire]
+				// Pin the channel grant, not the server-wide authorizer version:
+				// reconfiguring a sibling must not invalidate this channel.
+				if ok && (binding.name != name || binding.serial != grant.serial) {
 					blocked[wire] = true
-					delete(active, old)
-					s.hub.clearDownlink(old, conn)
-					s.hub.releaseTCP(old)
+					delete(active, wire)
+					s.hub.clearDownlink(binding.name, conn)
+					s.hub.releaseTCP(binding.name)
 					continue
 				}
 				if name == "" {
 					continue
 				}
-				ch, ok := active[name]
 				if !ok {
 					streamCh, acqErr := s.hub.acquire(name, true)
 					if acqErr != nil {
 						nazalog.Errorf("jt1078 acquire stream failed. stream=%s err=%v", name, acqErr)
 						return
 					}
-					ch = streamCh
-					active[name] = ch
+					binding = channelBinding{name: name, serial: grant.serial, packets: streamCh}
+					active[wire] = binding
 					s.hub.bindDownlink(name, conn)
 				}
-				s.hub.send(name, ch, pkt)
+				s.hub.send(name, binding.packets, pkt)
 				if len(history) == 0 {
 					break
 				}

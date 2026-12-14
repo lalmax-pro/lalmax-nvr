@@ -14,6 +14,7 @@ import (
 	"github.com/lalmax-pro/lalmax-nvr/internal/media"
 	"github.com/lalmax-pro/lalmax-nvr/internal/model"
 	"github.com/lalmax-pro/lalmax-nvr/internal/storage"
+	"github.com/lalmax-pro/lalmax-nvr/internal/transcode"
 	"github.com/q191201771/lal/pkg/avc"
 	"github.com/q191201771/lal/pkg/base"
 	maxlogic "github.com/q191201771/lalmax/logic"
@@ -122,7 +123,7 @@ func TestGroupWriterPublishesLiveFramesWithoutRecording(t *testing.T) {
 
 type singleGroup struct {
 	name  string
-	group *fakeGroup
+	group subscribeGroup
 }
 
 func (s singleGroup) Find(streamName string) (subscribeGroup, bool) {
@@ -541,4 +542,98 @@ func TestIssue259RapidWriterReturn(t *testing.T) {
 		seen[row.Source.WriterGeneration] = row.Source.Route
 	}
 	require.Equal(t, map[uint64]string{1: "embedded", 2: "frames", 3: "embedded"}, seen)
+}
+
+func TestIssue259MutedDerived(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		muted, stale bool
+		want         int
+	}{
+		{"explicit mute", true, false, 1}, {"unexpected audio loss", false, false, 0}, {"wrong revision", true, true, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			tasks, db, store, sub := reviewWriter(t, "derived")
+			p := transcode.DefaultProfile("ffmpeg")
+			p.Video = transcode.VideoSpec{Codec: "copy"}
+			if tc.muted {
+				p.Audio = transcode.AudioSpec{Codec: "none"}
+			}
+			p, err := db.SaveTranscodeProfile(ctx, p, 0)
+			require.NoError(t, err)
+			if tc.stale {
+				p.Revision++
+			}
+			require.NoError(t, db.SaveDerivedRecordingSource(ctx, storage.DerivedRecordingSource{PhysicalStreamID: "derived", SourceStreamID: "source", JobID: "job", Generation: 2, ProfileID: p.ID, ProfileRevision: p.Revision, VideoCodec: "h264"}))
+			require.NoError(t, tasks.EnsureDerived(ctx, "derived"))
+			for i, nal := range [][]byte{testSPS, testPPS, testIDR, testIDR, testIDR, testIDR} {
+				sub.ch <- media.MediaFrame{ReceivedAt: time.Now(), Kind: media.FrameVideo, Codec: "h264", IsKey: true, PTS: time.Duration(i) * 40 * time.Millisecond, Data: annexB(nal)}
+			}
+			require.Eventually(t, func() bool {
+				p := store.RecordingProgress("source", "derived")
+				return p != nil && p.Phase == "writing"
+			}, 3*time.Second, 5*time.Millisecond)
+			require.NoError(t, tasks.Stop(ctx, "derived", "stop"))
+			rows, err := db.ListRecordings(ctx, model.RecordingFilter{CameraID: "source", StreamID: "derived"})
+			require.NoError(t, err)
+			require.Len(t, rows, tc.want)
+			if tc.want > 0 {
+				require.FileExists(t, rows[0].FilePath)
+				require.False(t, rows[0].Source.AudioClock.Valid)
+			}
+		})
+	}
+}
+
+func TestIssue259LiveHandoff(t *testing.T) {
+	ctx := t.Context()
+	tasks, db, store, sub := reviewWriter(t, "source")
+	tasks.SetPlanMode(func(string) (string, bool) { return storage.RecordingModeAdaptive, true })
+	g, _ := maxlogic.NewComplexGroupManager().GetOrCreateGroup(maxlogic.NewStreamKey("live", "source"), "handoff", nil, 1, 256)
+	defer g.OnStop()
+	w := NewGroupWriter(store, db, nil, nil, time.Hour)
+	defer w.Close()
+	w.groups = singleGroup{name: "source", group: g}
+	w.SetLookup(func(string) (config.CameraConfig, bool) {
+		return config.CameraConfig{ID: "source", Protocol: "rtsp", Encoding: "h264", Enabled: true}, true
+	})
+	w.Sync()
+	_, _, _, _, hub, _ := w.StreamInfo("source")
+	got := make(chan int64, 16)
+	require.NoError(t, hub.Subscribe("viewer", func(pts int64, _ [][]byte) { got <- pts }))
+	seq, err := avc.BuildSeqHeaderFromSpsPps(groupTestSPS, groupTestPPS)
+	require.NoError(t, err)
+	g.OnMsg(base.RtmpMsg{Header: base.RtmpHeader{MsgTypeId: base.RtmpTypeIdVideo}, Payload: seq})
+	send := func(ms uint32) {
+		g.OnMsg(queueFrame(ms, ms != 2040))
+		select {
+		case pts := <-got:
+			require.Equal(t, int64(ms), pts)
+		case <-time.After(time.Second):
+			t.Fatal("missing live frame", ms)
+		}
+	}
+	send(0)
+	w.SetWriting("source", false)
+	require.NoError(t, tasks.Ensure(ctx, "source"))
+	send(1000)
+	feedReviewFrames(t, sub, store, "source")
+	send(2000)
+	send(2040)
+	require.NoError(t, tasks.Stop(ctx, "source", ReasonGroupHandoff))
+	w.SetWriting("source", true)
+	w.Sync()
+	send(3000)
+	send(4000)
+	w.Close()
+	rows, err := db.ListRecordings(ctx, model.RecordingFilter{CameraID: "source", StreamID: "source"})
+	require.NoError(t, err)
+	for _, row := range rows {
+		if row.Source.WriterGeneration == 3 && row.Source.Route == "embedded" {
+			require.FileExists(t, row.FilePath)
+			return
+		}
+	}
+	t.Fatal("missing resumed segment")
 }
