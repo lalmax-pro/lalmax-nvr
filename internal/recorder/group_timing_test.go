@@ -94,7 +94,8 @@ func TestGroupTimingRemuxDecodesRealVideoAndAAC(t *testing.T) {
 		testGroupRemux(t, "h264", "libx264", "-x264-params", "slices=2:b-adapt=0")
 	})
 	t.Run("h265", func(t *testing.T) {
-		testGroupRemux(t, "h265", "libx265", "-x265-params", "pools=none:frame-threads=1:log-level=error:slices=2:b-adapt=0:repeat-headers=0")
+		// Multiple x265 slices require WPP; pools=none disables it even with slices=2.
+		testGroupRemux(t, "h265", "libx265", "-x265-params", "pools=2:wpp=1:frame-threads=1:log-level=error:slices=2:b-adapt=0:repeat-headers=0")
 	})
 }
 
