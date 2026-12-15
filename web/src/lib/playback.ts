@@ -12,6 +12,11 @@ export function dayStartFromISO(dateStr: string): Date {
   return d;
 }
 
+export function localHourLabel(origin: number, elapsedHours: number): string {
+  const date = new Date(origin + Math.round(elapsedHours * 3600000));
+  return [date.getHours(), date.getMinutes()].map(n => String(n).padStart(2, '0')).join(':');
+}
+
 export function wallMsToHour(wallMs: number, dayStart: Date): number {
   return (wallMs - dayStart.getTime()) / 3600000;
 }
@@ -37,13 +42,12 @@ export function mediaOffsetToWallMs(clips: TimelineClip[], mediaMs: number): num
 export function wallMsToMediaOffset(clips: TimelineClip[], wallMs: number, recordingId?: string): { clip: TimelineClip; offsetSec: number; mediaMs: number } | null {
   let acc = 0;
   // Limit an explicit click to that recording, but retain absolute HLS offsets.
-  const prefer = recordingId && clips.some(c => c.id === recordingId);
   let nearest: { clip: TimelineClip; offsetSec: number; mediaMs: number; dist: number } | null = null;
   for (const clip of clips) {
     const start = new Date(clip.started_at).getTime();
     acc = clip.mediaStartMs ?? acc;
     const durMs = Math.max(0, clip.duration * 1000);
-    if (prefer && clip.id !== recordingId) {
+    if (recordingId != null && clip.id !== recordingId) {
       acc += durMs;
       continue;
     }
@@ -57,7 +61,9 @@ export function wallMsToMediaOffset(clips: TimelineClip[], wallMs: number, recor
       nearest = { clip, offsetSec: 0, mediaMs: acc, dist: distStart };
     }
     if (distEnd < nearest.dist) {
-      nearest = { clip, offsetSec: durMs / 1000, mediaMs: acc + durMs, dist: distEnd };
+      // The exclusive end can be the first sample of a different recording.
+      const last = recordingId == null ? durMs : Math.max(0, durMs - 1);
+      nearest = { clip, offsetSec: last / 1000, mediaMs: acc + last, dist: distEnd };
     }
     acc += durMs;
   }
@@ -90,4 +96,21 @@ export function playlistClips(fragments: readonly {
     });
   }
   return clips;
+}
+
+// Clip independently: wall times may overlap, but HLS media offsets never restart.
+export function windowClips(clips: TimelineClip[], from: number, until: number): TimelineClip[] {
+  return clips.flatMap(clip => {
+    const original = Date.parse(clip.started_at);
+    const start = Math.max(from, original);
+    const end = Math.min(until, Date.parse(clip.ended_at));
+    if (end <= start) return [];
+    return [{
+      ...clip,
+      mediaStartMs: clip.mediaStartMs! + (start - original),
+      duration: (end - start) / 1000,
+      started_at: new Date(start).toISOString(),
+      ended_at: new Date(end).toISOString(),
+    }];
+  });
 }

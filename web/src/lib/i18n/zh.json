@@ -1733,6 +1733,7 @@
   "recordings.continuousHint": "把当天录像当成一条时间轴播放（HLS VOD）",
   "recordings.continuousPlaying": "连续回放",
   "recordings.continuousUnsupported": "当前浏览器无法播放 fMP4 HLS",
+  "recordings.fileUnavailable": "所选录像不可播放，请检查文件或刷新后重试。",
   "recordings.continuousFailed": "连续回放失败",
   "recordings.page.previousDay": "前一天",
   "recordings.page.nextDay": "后一天",

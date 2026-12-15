@@ -1733,6 +1733,7 @@
   "recordings.continuousHint": "Play the whole day as one timeline (HLS VOD)",
   "recordings.continuousPlaying": "Continuous playback",
   "recordings.continuousUnsupported": "This browser cannot play fMP4 HLS",
+  "recordings.fileUnavailable": "Selected recording unavailable. Check the file or refresh and retry.",
   "recordings.continuousFailed": "Continuous playback failed",
   "recordings.page.previousDay": "Previous day",
   "recordings.page.nextDay": "Next day",

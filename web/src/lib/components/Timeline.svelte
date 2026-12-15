@@ -2,7 +2,7 @@
   import type { Recording, NvrEvent, TimelineEntry } from '$lib/api';
   import { formatDuration, formatFileSize } from '$lib/format';
   import { t } from '$lib/i18n';
-  import { dayStartFromISO, wallMsToHour } from '$lib/playback';
+  import { dayStartFromISO, localHourLabel, wallMsToHour } from '$lib/playback';
 
   type TimelineItem = Recording | TimelineEntry;
 
@@ -40,22 +40,31 @@
     onMark,
   }: Props = $props();
 
-  const HOURS = 24;
+  const origin = $derived(windowStart ? Date.parse(windowStart) :
+    recordings.length ? dayStartFromISO(recordings[0].started_at).getTime() : 0);
+  const nextMidnight = $derived.by(() => {
+    const d = new Date(origin);
+    return d.setDate(d.getDate() + 1);
+  });
+  const limit = $derived(windowEnd ? Date.parse(windowEnd) : nextMidnight);
+  const hourMs = 3600000;
+  // API windows usually end at 23:59:59.999 (inclusive).
+  const dayHours = $derived((limit - origin + ((limit + 1) % 1000 === 0 ? 1 : 0)) / hourMs);
   
   // Zoom state: startHour and endHour define visible range
   let viewStart = $state(0);
-  let viewEnd = $state(24);
+  let viewEnd = $state(1);
   let zoomLevel = $state(1); // 1 = full day, 2 = 12h, 4 = 6h, etc.
   
   // Update view when selectedHour changes
   $effect(() => {
-    if (selectedHour >= 0) {
+    if (selectedHour >= 0 && selectedHour < dayHours) {
       viewStart = selectedHour;
-      viewEnd = selectedHour + 1;
-      zoomLevel = 24;
+      viewEnd = Math.min(dayHours, selectedHour + 1);
+      zoomLevel = dayHours;
     } else {
       viewStart = 0;
-      viewEnd = 24;
+      viewEnd = dayHours;
       zoomLevel = 1;
     }
   });
@@ -71,18 +80,12 @@
     else if (range <= 12) step = 1; // 1 hour intervals
     else step = 2; // 2 hour intervals
     
-    for (let h = viewStart; h <= viewEnd; h += step) {
-      const hour = Math.floor(h);
-      const min = Math.round((h - hour) * 60);
-      labels.push(`${String(hour).padStart(2, '0')}:${String(min).padStart(2, '0')}`);
+    const intervals = Math.max(1, Math.ceil(range / step));
+    for (let i = 0; i <= intervals; i++) {
+      labels.push(localHourLabel(origin, viewStart + range * i / intervals));
     }
     return labels;
   }
-
-  const origin = $derived(windowStart ? Date.parse(windowStart) :
-    recordings.length ? dayStartFromISO(recordings[0].started_at).getTime() : 0);
-  const limit = $derived(windowEnd ? Date.parse(windowEnd) : origin + 86400000);
-  const hourMs = 3600000;
 
   function visibleRange(rec: TimelineItem) {
     const start = Math.max(Date.parse(rec.started_at), origin + viewStart * hourMs);
@@ -126,12 +129,6 @@
     return d.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: false });
   }
 
-  function formatHourMinute(hour: number): string {
-    const h = Math.floor(hour);
-    const min = Math.round((hour - h) * 60);
-    return `${String(h).padStart(2, '0')}:${String(min).padStart(2, '0')}`;
-  }
-
   let hoveredRecording = $state<TimelineItem | null>(null);
   let tooltipX = $state(0);
   let tooltipY = $state(0);
@@ -165,17 +162,17 @@
       
       // Zoom factor
       const zoomFactor = e.deltaY > 0 ? 0.8 : 1.25;
-      const newRange = Math.max(0.5, Math.min(24, (viewEnd - viewStart) * zoomFactor));
+      const newRange = Math.max(0.5, Math.min(dayHours, (viewEnd - viewStart) * zoomFactor));
       
       // Keep mouse position stable
-      viewStart = Math.max(0, Math.min(24 - newRange, mouseHour - mouseXPercent * newRange));
+      viewStart = Math.max(0, Math.min(dayHours - newRange, mouseHour - mouseXPercent * newRange));
       viewEnd = viewStart + newRange;
-      zoomLevel = 24 / newRange;
+      zoomLevel = dayHours / newRange;
       
       // Notify parent of hour selection change
       if (onHourSelect && newRange <= 1.5) {
         onHourSelect(Math.floor(viewStart));
-      } else if (onHourSelect && newRange >= 24) {
+      } else if (onHourSelect && newRange >= dayHours) {
         onHourSelect(-1);
       }
     } else {
@@ -183,7 +180,7 @@
       const range = viewEnd - viewStart;
       const panAmount = (e.deltaY > 0 ? 1 : -1) * range * 0.1;
       
-      const newStart = Math.max(0, Math.min(24 - range, viewStart + panAmount));
+      const newStart = Math.max(0, Math.min(dayHours - range, viewStart + panAmount));
       viewStart = newStart;
       viewEnd = newStart + range;
     }
@@ -208,7 +205,7 @@
     const rect = timelineEl.getBoundingClientRect();
     if (rect.width <= 0) return;
     const range = viewEnd - viewStart;
-    const newStart = Math.max(0, Math.min(24 - range,
+    const newStart = Math.max(0, Math.min(dayHours - range,
       viewStart - (e.clientX - dragStartX) * range / rect.width));
     viewStart = newStart;
     viewEnd = newStart + range;
@@ -268,7 +265,7 @@
 
   function resetZoom() {
     viewStart = 0;
-    viewEnd = 24;
+    viewEnd = dayHours;
     zoomLevel = 1;
     if (onHourSelect) onHourSelect(-1);
   }
@@ -276,7 +273,7 @@
   function zoomToHour(hour: number) {
     viewStart = hour;
     viewEnd = hour + 1;
-    zoomLevel = 24;
+    zoomLevel = dayHours;
     if (onHourSelect) onHourSelect(hour);
   }
 
@@ -409,14 +406,14 @@
         </button>
       {/if}
       <button 
-        onclick={(e) => { e.stopPropagation(); zoomLevel = Math.min(24, zoomLevel * 2); viewEnd = viewStart + 24/zoomLevel; }}
+        onclick={(e) => { e.stopPropagation(); zoomLevel = Math.min(dayHours * 2, zoomLevel * 2); viewEnd = Math.min(dayHours, viewStart + dayHours / zoomLevel); }}
         class="btn btn-ghost btn-xs th-bg-primary/80 hover:th-bg-primary"
         title="Zoom in (Ctrl+Scroll)"
       >
         +
       </button>
       <button 
-        onclick={(e) => { e.stopPropagation(); zoomLevel = Math.max(1, zoomLevel / 2); viewEnd = Math.min(24, viewStart + 24/zoomLevel); }}
+        onclick={(e) => { e.stopPropagation(); zoomLevel = Math.max(1, zoomLevel / 2); viewStart = Math.min(viewStart, dayHours - dayHours/zoomLevel); viewEnd = viewStart + dayHours/zoomLevel; }}
         class="btn btn-ghost btn-xs th-bg-primary/80 hover:th-bg-primary"
         title="Zoom out (Ctrl+Scroll)"
       >

@@ -133,3 +133,36 @@ it('clears a queued target on source change and ignores the previous manifest', 
   oldLevel('level', { details: { fragments: [{ start: 3, duration: 4, programDateTime: midnight }] } });
   expect(video.currentTime).toBe(1);
 });
+
+it.each([true, false])('advances only forward through overlapping midnight clips: %s', async (begin) => {
+  const { video } = await openPlayer();
+  const pause = vi.spyOn(video, 'pause').mockImplementation(() => {});
+  const boundary = begin ? midnight : midnight + 3000;
+  events.get('parsed')!('parsed', {});
+  events.get('level')!('level', {
+    details: {
+      fragments: [0, 1].map((i) => ({ start: i * 4, duration: 4, programDateTime: boundary - 2000 + i * 1000 })),
+    },
+  });
+  expect(video.currentTime).toBe(begin ? 2 : 0);
+  video.currentTime = begin ? 4.25 : 2.25;
+  await fireEvent.timeUpdate(video);
+  expect(video.currentTime).toBe(begin ? 5 : 4);
+  expect(pause).not.toHaveBeenCalled();
+  if (!begin) {
+    video.currentTime = 5.25;
+    await fireEvent.timeUpdate(video);
+    expect(pause).toHaveBeenCalledOnce();
+  }
+});
+it('keeps the position and warns when the selected file is absent', async () => {
+  const { view, video } = await openPlayer();
+  ready();
+  video.currentTime = 1.2;
+  await view.rerender({ ...windowProps, seekWallMs: midnight + 500, seekRecordingId: 'missing' });
+  expect(video.currentTime).toBe(1.2);
+  expect(view.getByRole('alert')).toBeTruthy();
+  await view.rerender({ ...windowProps, seekWallMs: midnight + 500, seekRecordingId: 'A' });
+  expect(video.currentTime).toBe(1.5);
+  expect(view.queryByRole('alert')).toBeNull();
+});

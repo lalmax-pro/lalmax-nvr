@@ -1698,3 +1698,27 @@ func TestIssue259InterleavedMerge(t *testing.T) {
 		})
 	}
 }
+
+func TestIssue259PendingPerStream(t *testing.T) {
+	db, store := setupTestDB(t)
+	ctx := context.Background()
+	require.NoError(t, db.UpsertCamera(ctx, "cam", "Test", "rtsp", "", "rtsp://localhost/test", "", "", true, "", "", ""))
+	at := time.Now().UTC().Truncate(time.Hour).Add(-48 * time.Hour)
+	for _, id := range []string{"main", "derived"} {
+		path := filepath.Join(store.RootDir(), id+".mp4")
+		um74WriteSegment(t, path, 1)
+		require.NoError(t, db.InsertRecording(ctx, &model.Recording{ID: id, CameraID: "cam", StreamID: id, FilePath: path, Format: model.FormatH264, StartedAt: at, EndedAt: at.Add(time.Second), Duration: 1, MergeStatus: "none"}))
+	}
+	cfg := config.MergeConfig{Enabled: true, MinSegmentAge: "1h", BatchLimit: 10, MinSegmentsToMerge: 2}
+	mm := merge.NewMergeManager(db, store, func() config.MergeConfig { return cfg }, func(string) *config.MergeConfig { return nil }, nil)
+	for i := 0; i < 3; i++ {
+		require.Zero(t, mm.PendingCounts(ctx)["cam"])
+		require.NoError(t, mm.RunOnce(ctx))
+		for _, id := range []string{"main", "derived"} {
+			require.FileExists(t, filepath.Join(store.RootDir(), id+".mp4"))
+		}
+	}
+	rows, err := db.ListRecordings(ctx, model.RecordingFilter{CameraID: "cam"})
+	require.NoError(t, err)
+	require.Len(t, rows, 2)
+}

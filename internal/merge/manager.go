@@ -361,7 +361,7 @@ func (m *MergeManager) mergeWindows(ctx context.Context, cameraID string, cfg co
 		groups := make(map[streamFormat][]*model.Recording)
 		var order []streamFormat
 		for _, rec := range recs {
-			if (win.Format != "" && string(rec.Format) != win.Format) || (!win.EndTime.IsZero() && rec.EndedAt.After(win.EndTime)) {
+			if (win.StreamID != "" && rec.StreamID != win.StreamID) || (win.Format != "" && string(rec.Format) != win.Format) || (!win.EndTime.IsZero() && rec.EndedAt.After(win.EndTime)) {
 				continue
 			}
 			key := streamFormat{rec.StreamID, rec.Format}

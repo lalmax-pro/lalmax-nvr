@@ -3,7 +3,7 @@
   import { getVodPlaylistUrl } from '$lib/api';
   import { createHlsConfig } from '$lib/hls-config';
   import { t } from '$lib/i18n';
-  import { playlistClips, wallMsToMediaOffset, mediaOffsetToWallMs, type TimelineClip } from '$lib/playback';
+  import { playlistClips, windowClips, wallMsToMediaOffset, type TimelineClip } from '$lib/playback';
   import type Hls from 'hls.js';
 
   import type { RecordingScope } from '$lib/api/recordings';
@@ -26,6 +26,7 @@
   let videoEl: HTMLVideoElement | undefined = $state();
   let hls: Hls | null = null;
   let error = $state('');
+  let unavailable = $state(false);
   let clips: TimelineClip[] = [];
   type Target = { wallMs: number; id?: string };
   let checkpoint: Target | undefined;
@@ -34,10 +35,15 @@
   function seekWallClock(target?: Target) {
     if (!clips.length) return;
     const wall = Math.max(Date.parse(start), Math.min(target?.wallMs ?? Date.parse(start), Date.parse(end)));
-    // A recording can have whole fragments outside the selected day.
-    const playable = clips.filter(c => Date.parse(c.ended_at) > Date.parse(start) && Date.parse(c.started_at) < Date.parse(end));
-    if (!playable.length) return;
-    pendingSeekMs = wallMsToMediaOffset(playable, wall, target?.id)?.mediaMs ?? 0;
+    const hit = wallMsToMediaOffset(clips, wall, target?.id);
+    unavailable = !hit;
+    if (!hit) {
+      requested = undefined;
+      pendingSeekMs = null;
+      if (checkpoint) onWallTime?.(checkpoint.wallMs);
+      return;
+    }
+    pendingSeekMs = hit.mediaMs;
     applySeek();
   }
   let pendingSeekMs: number | null = null;
@@ -67,6 +73,7 @@
     startPlayback = true;
     pendingSeekMs = null;
     clips = [];
+    unavailable = false;
 
     error = '';
     const HlsMod = await import('hls.js');
@@ -83,7 +90,12 @@
     });
     hls.on(HlsCtor.Events.LEVEL_LOADED, (_ev, data) => {
       if (current !== generation) return;
-      clips = playlistClips(data.details.fragments);
+      clips = windowClips(playlistClips(data.details.fragments), Date.parse(start), Date.parse(end));
+      if (!clips.length) {
+        unavailable = true;
+        videoEl?.pause();
+        return;
+      }
       seekWallClock(requested ?? checkpoint);
     });
     hls.on(HlsCtor.Events.MANIFEST_PARSED, () => {
@@ -138,6 +150,9 @@
   <div class="px-4 py-2 th-bg-secondary {embedded ? '' : 'border-b th-border'} text-sm th-text-secondary">
     {t('recordings.continuousPlaying')}
   </div>
+  {#if unavailable}
+    <div role="alert" class="px-4 py-2 th-color-danger">{t('recordings.fileUnavailable')}</div>
+  {/if}
   {#if error}
     <div class="p-8 text-center th-color-danger">{error}</div>
   {:else}
@@ -151,18 +166,21 @@
         ontimeupdate={() => {
           if (!videoEl || !clips.length || !sourceReady || pendingSeekMs !== null) return;
           const mediaMs = videoEl.currentTime * 1000;
-          const wallMs = mediaOffsetToWallMs(clips, mediaMs);
-          if (wallMs < Date.parse(start)) {
-            seekWallClock();
-            return;
-          }
-          if (wallMs >= Date.parse(end)) {
+          // Follow playlist order, not wall time. Another stream may still
+          // have playable material after the previous one crossed midnight.
+          const clip = clips.find(c => mediaMs < c.mediaStartMs! + c.duration * 1000);
+          if (!clip) {
             videoEl.pause();
             onWallTime?.(Date.parse(end));
             return;
           }
-          const clip = clips.find(c => mediaMs >= c.mediaStartMs! && mediaMs < c.mediaStartMs! + c.duration * 1000);
-          checkpoint = { wallMs, id: clip?.id };
+          const offset = mediaMs - clip.mediaStartMs!;
+          const wallMs = Date.parse(clip.started_at) + Math.max(0, offset);
+          checkpoint = { wallMs, id: clip.id };
+          if (offset < -0.001) {
+            pendingSeekMs = clip.mediaStartMs!;
+            applySeek();
+          }
           onWallTime?.(wallMs);
         }}
       >

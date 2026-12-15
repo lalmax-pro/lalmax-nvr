@@ -543,3 +543,28 @@ func TestIssue259MergeUTC(t *testing.T) {
 	require.Len(t, rows, 1)
 	require.Equal(t, "old", rows[0].ID)
 }
+
+func TestIssue259StreamOrphans(t *testing.T) {
+	db := newTestDB(t)
+	ctx := context.Background()
+	covInsertCameraRow(t, db, "cam", "Cam")
+	at := time.Now().UTC().Truncate(time.Hour).Add(-48 * time.Hour)
+	for _, id := range []string{"cam", "derived"} {
+		covInsertRawRecording(t, db, id, "cam", at, func(v map[string]any) { v["stream_id"] = id })
+	}
+	windows, err := db.ListCameraMergeWindows(ctx, "cam", time.Hour, time.Hour)
+	require.NoError(t, err)
+	require.Empty(t, windows)
+	rows, err := db.ListSingletonPendingRecordings(ctx, "cam", time.Hour, time.Hour)
+	require.NoError(t, err)
+	require.Len(t, rows, 2)
+	covInsertRawRecording(t, db, "legacy", "cam", at.Add(time.Minute), func(v map[string]any) { v["stream_id"] = "" })
+	windows, err = db.ListCameraMergeWindows(ctx, "cam", time.Hour, time.Hour)
+	require.NoError(t, err)
+	require.Len(t, windows, 1)
+	require.Equal(t, 2, windows[0].SegmentCount)
+	rows, err = db.ListSingletonPendingRecordings(ctx, "cam", time.Hour, time.Hour)
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	require.Equal(t, "derived", rows[0].ID)
+}

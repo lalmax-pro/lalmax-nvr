@@ -25,6 +25,15 @@ describe('playback wall-clock mapping', () => {
     expect(new Date(wall).toISOString()).toBe('2026-09-02T00:20:50.000Z');
   });
 
+  it('never substitutes the next file for an explicit seek', () => {
+    const a = rec('a', '2026-09-02T00:00:00Z', '2026-09-02T00:00:01Z', 1);
+    const b = rec('b', '2026-09-02T00:00:01Z', '2026-09-02T00:00:02Z', 1);
+    const boundary = Date.parse(b.started_at);
+    expect(wallMsToMediaOffset([a], boundary, 'b')).toBeNull();
+    expect(wallMsToMediaOffset([a, b], boundary, 'a')?.mediaMs).toBe(999);
+    expect(wallMsToMediaOffset([a, b], boundary)?.clip.id).toBe('b');
+  });
+
   it('maps a wall-clock click onto the nearest clip', () => {
     const clips = [
       rec('a', '2026-09-02T00:00:00Z', '2026-09-02T00:10:00Z', 600),

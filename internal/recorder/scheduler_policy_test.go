@@ -323,3 +323,20 @@ func TestIssue259EventRebind(t *testing.T) {
 		})
 	}
 }
+
+func TestIssue259PublisherRebind(t *testing.T) {
+	for _, next := range []StreamOwner{{CameraID: "B", BindingRevision: "2"}, {CameraID: "A", BindingRevision: "3"}} {
+		t.Run(next.CameraID, func(t *testing.T) {
+			engine := &stubTaskEngine{info: &media.StreamInfo{StreamID: "live", VideoCodec: "h264", Active: true}}
+			tasks := NewTaskManager(engine, nil, nil, nil, nil, time.Second)
+			t.Cleanup(tasks.StopAll)
+			owner := StreamOwner{CameraID: "A", BindingRevision: "1"}
+			tasks.SetOwnerFunc(func(string) StreamOwner { return owner })
+			tasks.SetShouldRecord(func(string) bool { owner = next; return true })
+			tasks.OnStreamUp(context.Background(), "live")
+			require.Empty(t, tasks.RunningIDs())
+			tasks.OnStreamUp(context.Background(), "live")
+			require.NotNil(t, tasks.Recorder("live"))
+		})
+	}
+}

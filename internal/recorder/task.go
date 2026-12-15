@@ -555,7 +555,15 @@ func (m *TaskManager) ObservePublisher(ctx context.Context, streamID string, sta
 	m.mu.Lock()
 	fn := m.shouldRec
 	m.mu.Unlock()
-	if !recording.Decide(recording.Input{Stream: state, PlanActive: fn != nil && fn(streamID)}).EnsureTask {
+	// The callback combines plan and device event demand. Snapshot before
+	// evaluating it; buildRecorder checks the same binding after any waits.
+	// The publisher hook also kicks reconciliation for the new owner.
+	if fn == nil {
+		return
+	}
+	owner := m.streamOwner(streamID)
+	ctx = context.WithValue(ctx, eventBindingKey{}, eventBinding{owner.CameraID, owner.BindingRevision})
+	if !recording.Decide(recording.Input{Stream: state, PlanActive: fn(streamID)}).EnsureTask {
 		return
 	}
 	if err := m.Ensure(ctx, streamID); err != nil {

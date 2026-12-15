@@ -7,7 +7,7 @@
   import { showToast } from '$lib/toast';
   import { t } from '$lib/i18n';
   import { loadGBChannelNames, cameraDisplayName, type ChannelNames } from '$lib/gb-channel-names';
-  import { wallMsToHour, dayStartFromISO } from '$lib/playback';
+  import { wallMsToHour, localHourLabel, dayStartFromISO } from '$lib/playback';
   import { Trash2, Download, ChevronLeft, ChevronRight, Calendar, AlertCircle, Play, Search, Video, Lock, Unlock } from 'lucide-svelte';
   import Timeline from '$lib/components/Timeline.svelte';
   import InlinePlayer from '$lib/components/InlinePlayer.svelte';
@@ -64,7 +64,11 @@
     const start = dayStartFromISO(selectedDate);
     const end = dayStartFromISO(selectedDate);
     end.setHours(23, 59, 59, 999);
-    return { start: start.toISOString(), end: end.toISOString() };
+    return { start: start.toISOString(), end: end.toISOString(), hours: (end.getTime() + 1 - start.getTime()) / 3600000 };
+  });
+
+  $effect(() => {
+    if (selectedHour >= dayRange.hours) selectedHour = -1;
   });
 
   let visibleCameras = $derived(
@@ -90,8 +94,8 @@
       if (mergedFilter === 'true' && !r.merged) return false;
       if (mergedFilter === 'false' && r.merged) return false;
       if (selectedHour >= 0) {
-        const hour = new Date(r.started_at).getHours();
-        if (hour !== selectedHour) return false;
+        const from = Date.parse(dayRange.start) + selectedHour * 3600000;
+        if (Date.parse(r.started_at) >= from + 3600000 || Date.parse(r.ended_at) <= from) return false;
       }
       return true;
     })
@@ -484,8 +488,8 @@
       </button>
       <select id="hour-select" class="input hour-input" bind:value={selectedHour}>
         <option value={-1}>{t('recordings.page.allHours')}</option>
-        {#each Array(24) as _, h}
-          <option value={h}>{String(h).padStart(2, '0')}:00</option>
+        {#each Array(Math.ceil(dayRange.hours)) as _, h}
+          <option value={h}>{localHourLabel(Date.parse(dayRange.start), h)}</option>
         {/each}
       </select>
       <select class="input hour-input" bind:value={playbackRate} title={t('recordings.page.speed')}>

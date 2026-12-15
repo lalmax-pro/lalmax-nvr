@@ -12,6 +12,7 @@ import (
 
 // MergeWindow represents a group of consecutive recordings eligible for merging.
 type MergeWindow struct {
+	StreamID     string    `json:"stream_id,omitempty"`
 	StartTime    time.Time `json:"start_time"`
 	EndTime      time.Time `json:"end_time"`
 	SegmentCount int       `json:"segment_count"`
@@ -81,6 +82,7 @@ func (d *DB) listMergeableSegments(ctx context.Context, cameraID string, windowS
 		if err := scanRecordingRow(rows, &r); err != nil {
 			return nil, err
 		}
+		r.StreamID = recordingStreamID(&r)
 		res = append(res, &r)
 	}
 	return res, nil
@@ -107,7 +109,8 @@ func (d *DB) ListArchivedCameraMergeWindows(ctx context.Context, cameraID string
 func (d *DB) listCameraMergeWindows(ctx context.Context, cameraID string, minAge, window time.Duration, archived bool) ([]MergeWindow, error) {
 	cutoff := formatTime(time.Now().Add(-minAge))
 	secs := mergeWindowSeconds(window)
-	query := `SELECT CAST((CAST(strftime('%s', substr(started_at, 1, 19)) AS INTEGER) / ?) * ? AS BIGINT) as bucket, MIN(started_at), MAX(ended_at), COUNT(*), format FROM recordings WHERE camera_id = ? AND COALESCE(archived,0)=? AND COALESCE(locked,0)=0 AND merge_status = 'pending' AND ended_at IS NOT NULL AND ended_at < ? GROUP BY bucket, format HAVING COUNT(*) >= 2 ORDER BY bucket ASC;`
+	query := `SELECT CAST((CAST(strftime('%s', substr(started_at, 1, 19)) AS INTEGER) / ?) * ? AS BIGINT) as bucket, MIN(started_at), MAX(ended_at), COUNT(*), format,
+ COALESCE(NULLIF(stream_id,''),camera_id) AS effective_stream FROM recordings WHERE camera_id = ? AND COALESCE(archived,0)=? AND COALESCE(locked,0)=0 AND merge_status = 'pending' AND ended_at IS NOT NULL AND ended_at < ? GROUP BY bucket, format, effective_stream HAVING COUNT(*) >= 2 ORDER BY bucket ASC, MIN(started_at), effective_stream;`
 	rows, err := d.queryContext(ctx, query, secs, secs, cameraID, boolToDBInt(archived), cutoff)
 	if err != nil {
 		return nil, err
@@ -118,7 +121,7 @@ func (d *DB) listCameraMergeWindows(ctx context.Context, cameraID string, minAge
 		var w MergeWindow
 		var bucket int64
 		var minStart, maxEnd sql.NullString
-		if err := rows.Scan(&bucket, &minStart, &maxEnd, &w.SegmentCount, &w.Format); err != nil {
+		if err := rows.Scan(&bucket, &minStart, &maxEnd, &w.SegmentCount, &w.Format, &w.StreamID); err != nil {
 			return nil, err
 		}
 		w.StartTime = scanTime(minStart)
@@ -363,7 +366,8 @@ func (d *DB) ListSingletonPendingRecordings(ctx context.Context, cameraID string
 				WHERE r2.camera_id = r.camera_id AND COALESCE(r2.archived,0)=0
 					AND r2.merge_status = 'pending'
 					AND r2.ended_at IS NOT NULL
-					AND r2.format = r.format
+					AND r2.format = r.format AND COALESCE(r2.locked,0)=0
+					AND COALESCE(NULLIF(r2.stream_id,''),r2.camera_id) = COALESCE(NULLIF(r.stream_id,''),r.camera_id)
 					AND (CAST(strftime('%s', substr(r2.started_at, 1, 19)) AS INTEGER) / ?) * ?
 					  = (CAST(strftime('%s', substr(r.started_at, 1, 19)) AS INTEGER) / ?) * ?
 			) = 1;
