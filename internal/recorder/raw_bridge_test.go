@@ -100,3 +100,57 @@ func TestIssue259RawPause(t *testing.T) {
 		require.Equal(t, []byte{3}, markers)
 	}
 }
+
+func TestIssue259RawContinuity(t *testing.T) {
+	for _, mode := range []string{"continuous", "before", "between", "lost", "skipped", "jump"} {
+		t.Run(mode, func(t *testing.T) {
+			s, sink := queueFixture(t)
+			s.queue = recordQueue(32)
+			s.streamID = "raw-continuity"
+			s.audio, s.requireAudio = true, true
+			p, _ := recordaudio.Parse("jt8:G726-32")
+			s.attachRaw(p)
+			defer s.unsubscribe()
+			w := &GroupWriter{sessions: map[string]*recSession{"A": s}, desired: map[string]groupWriteIntent{}}
+			sub := &recSubscriber{s: s}
+			var pub recordaudio.Publisher
+			send := func(ms int) {
+				require.True(t, pub.Send(s.streamID, p.Protocol, int64(ms), bytes.Repeat([]byte{0x45}, 80)))
+			}
+			for i := 0; i < 3; i++ {
+				if (i == 0 && mode == "before") || (i == 1 && mode != "before" && mode != "continuous") {
+					w.SetStreamWriting("A", s.streamID, false)
+					if mode == "lost" || mode == "skipped" {
+						send(80)
+					}
+					w.SetStreamWriting("A", s.streamID, true)
+				}
+				for ms := 80 * i; ms < 80*(i+1); ms += 20 {
+					if ms%40 == 0 {
+						sub.OnMsg(queueFrame(uint32(ms), ms%80 == 0))
+					}
+					if ms == 80 && (mode == "lost" || mode == "jump") {
+						continue
+					}
+					send(ms)
+				}
+				s.drain()
+				if i != 0 || mode == "continuous" || mode == "before" {
+					s.closeSegment()
+				}
+			}
+			require.Len(t, sink, 3)
+			for i := 0; i < 3; i++ {
+				path := (<-sink).FilePath
+				var pcm bytes.Buffer
+				_, err := g726.DecodeSegment(path, &pcm)
+				if i > 0 && (mode == "lost" || mode == "skipped" || mode == "jump") {
+					require.ErrorIs(t, err, g726.ErrLegacy)
+				} else {
+					require.NoError(t, err)
+					require.Equal(t, 1280, pcm.Len())
+				}
+			}
+		})
+	}
+}

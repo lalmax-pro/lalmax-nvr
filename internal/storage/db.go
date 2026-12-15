@@ -236,6 +236,9 @@ func (d *DB) Init(ctx context.Context) error {
 	if _, err := d.execContext(ctx, recSQL); err != nil {
 		return err
 	}
+	if err := d.initMergeReceipts(ctx); err != nil {
+		return err
+	}
 	// GB28181 tables
 	if err := d.createGB28181Tables(ctx); err != nil {
 		return err

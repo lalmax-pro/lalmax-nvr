@@ -3,6 +3,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import VodPlayer from '$lib/components/VodPlayer.svelte';
 
 const events = vi.hoisted(() => new Map<string, (name: string, data: unknown) => void>());
+const loadSource = vi.hoisted(() => vi.fn());
 vi.mock('hls.js', () => ({
   default: class {
     static isSupported() {
@@ -13,7 +14,7 @@ vi.mock('hls.js', () => ({
     on(name: string, handler: (name: string, data: unknown) => void) {
       events.set(name, handler);
     }
-    loadSource() {}
+    loadSource = loadSource;
     attachMedia() {}
     destroy() {
       events.clear();
@@ -208,4 +209,39 @@ it.each([2,4])('reports the clipped end of a %i-second playlist', async duration
   await fireEvent.timeUpdate(video);
   expect(onWallTime).toHaveBeenLastCalledWith(midnight + Math.min(duration,3)*1000);
   expect(video.pause).toHaveBeenCalled();
+});
+
+it.each(['verified', 'wrong', 'ambiguous', 'click'])('default camera retry after merge: %s', async mode => {
+  vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined);
+  const props = { ...windowProps, end: new Date(midnight + 120000).toISOString() };
+  const view = render(VodPlayer, { props });
+  const video = view.container.querySelector('video')!;
+  Object.defineProperty(video, 'readyState', { value: 1 });
+  await waitFor(() => expect(events.has('level')).toBe(true));
+  function manifest(ids: string[], merged: boolean) {
+    events.get('parsed')!('parsed', {});
+    const fragments = ids.map((id, i) => ({
+      start: i * (merged ? 120 : 60), duration: merged ? 120 : 60,
+      programDateTime: midnight + (merged ? 0 : i * 60000),
+      relurl: '/playback/' + id + '/f0-59.m4s' +
+        (merged && (i === 0 || mode === 'ambiguous') ? '?shift_ns=10&resume_from=' + (mode === 'wrong' ? 'B' : 'A') : ''),
+    }));
+    events.get('level')!('level', { details: { fragments } });
+  }
+  manifest(['A', 'B'], false);
+  video.currentTime = 12.5;
+  await fireEvent.timeUpdate(video);
+  events.get('error')!('error', { fatal: true, details: 'frag', response: { code: 404 } });
+  video.currentTime = 0;
+  await waitFor(() => expect(events.has('level')).toBe(true));
+  expect(loadSource).toHaveBeenLastCalledWith(expect.stringContaining('resume_from=A&resume_ms=' + (midnight + 12500)));
+  if (mode === 'click') await view.rerender({ ...props, seekRecordingId: 'A', seekWallMs: midnight + 12500 });
+  manifest(['merged', 'other-stream'], true);
+  if (mode === 'verified') {
+    expect(video.currentTime).toBe(12.5);
+    expect(view.queryByRole('alert')).toBeNull();
+  } else {
+    expect(await view.findByRole('alert')).toBeTruthy();
+    expect(video.currentTime).toBe(0);
+  }
 });

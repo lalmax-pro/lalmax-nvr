@@ -4,6 +4,7 @@ export type TimelineClip = {
   ended_at: string;
   duration: number;
   mediaStartMs?: number;
+  resumeFrom?: string;
 };
 
 export function dayStartFromISO(dateStr: string): Date {
@@ -87,7 +88,10 @@ export function playlistClips(fragments: readonly {
     if (match) {
       try { id = decodeURIComponent(match[1]); } catch { id = match[1]; }
     }
+    const uri = relurl || url || '';
+    const resumeFrom = match && uri.includes('resume_from=') ? new URLSearchParams(uri.split('?')[1]).get('resume_from') : null;
     clips.push({
+      ...(resumeFrom ? { resumeFrom } : {}),
       id,
       mediaStartMs: start * 1000,
       started_at: new Date(programDateTime).toISOString(),

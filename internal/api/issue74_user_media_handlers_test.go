@@ -1756,3 +1756,57 @@ func TestIssue259UnlockMerge(t *testing.T) {
 	require.Equal(t, 2, rows[0].FrameCount)
 	require.FileExists(t, rows[0].FilePath)
 }
+
+func TestIssue259MergeResume(t *testing.T) {
+	db, store := setupTestDB(t)
+	ctx := context.Background()
+	require.NoError(t, db.UpsertCamera(ctx, "cam", "Test", "rtsp", "", "rtsp://localhost/test", "", "", true, "", "", ""))
+	start := time.Now().UTC().Truncate(time.Hour).Add(-48 * time.Hour)
+	for i, id := range []string{"A", "B"} {
+		path := filepath.Join(store.RootDir(), id+".mp4")
+		um74WriteSegment(t, path, 60)
+		at := start.Add(time.Duration(i) * time.Minute)
+		require.NoError(t, db.InsertRecording(ctx, &model.Recording{ID: id, CameraID: "cam", StreamID: "transcoded", FilePath: path, Format: model.FormatH264, StartedAt: at, EndedAt: at.Add(time.Minute), Duration: 60, MergeStatus: "none"}))
+	}
+	routes := TestHandler(db, store).Routes()
+	get := func(path string) string {
+		t.Helper()
+		rr := doRequest(t, routes, "GET", path, nil, "", "")
+		require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+		return rr.Body.String()
+	}
+	base := "/api/cameras/cam/playback/"
+	playlist := base + "playlist.m3u8" + um74VODQuery(start, start.Add(2*time.Minute))
+	before := get(playlist)
+	require.Equal(t, 2, strings.Count(before, "#EXTINF:60.000,"))
+	old := base + "A/f0-59.m4s"
+	require.Contains(t, before, old)
+	cfg := config.MergeConfig{Enabled: true, MinSegmentAge: "1h", BatchLimit: 10, MinSegmentsToMerge: 2}
+	mm := merge.NewMergeManager(db, store, func() config.MergeConfig { return cfg }, func(string) *config.MergeConfig { return nil }, nil)
+	require.NoError(t, mm.RunOnce(ctx))
+	require.Equal(t, http.StatusNotFound, doRequest(t, routes, "GET", old, nil, "", "").Code)
+	at := start.Add(12500 * time.Millisecond)
+	retry := playlist + "&resume_from=A&resume_ms=" + strconv.FormatInt(at.UnixMilli(), 10)
+	after := get(retry)
+	require.Contains(t, after, "resume_from=A")
+	require.NotContains(t, get(playlist), "resume_from=")
+	for _, suffix := range []string{"&stream_id=other", "&archived=true"} {
+		require.NotContains(t, get(retry+suffix), "resume_from=")
+	}
+	require.NotContains(t, get(strings.Replace(retry, "resume_from=A", "resume_from=B", 1)), "resume_from=")
+	id, err := db.ResolveMergeResume(ctx, "cam", "", false, "A", at)
+	require.NoError(t, err)
+	require.NotEmpty(t, id)
+	var fragments int
+	for _, line := range strings.Split(after, "\n") {
+		if strings.HasPrefix(line, base+id+"/") && strings.Contains(line, ".m4s") {
+			get(line)
+			fragments++
+		}
+	}
+	require.Equal(t, 2, fragments)
+	require.Contains(t, after, base+id+"/")
+	_, err = db.ArchiveAllRecordings(ctx, "cam")
+	require.NoError(t, err)
+	require.NotContains(t, get(retry+"&archived=true"), "resume_from=")
+}

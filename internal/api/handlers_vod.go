@@ -130,6 +130,23 @@ func (h *Handler) handleVODPlaylist(w http.ResponseWriter, r *http.Request) {
 		items = append(items, vod.PlaylistItem{Recording: &rec, Info: info, Frags: frags})
 	}
 
+	// Annotate only the verified successor already in this playable list.
+	q := r.URL.Query()
+	if old := q.Get("resume_from"); old != "" {
+		if ms, err := strconv.ParseInt(q.Get("resume_ms"), 10, 64); err == nil {
+			at := time.UnixMilli(ms)
+			if !at.Before(start) && at.Before(end) {
+				id, err := h.db.ResolveMergeResume(r.Context(), cameraID, q.Get("stream_id"), archived, old, at)
+				if err == nil && id != "" {
+					for i := range items {
+						if items[i].Recording.ID == id {
+							items[i].ResumeFrom = old
+						}
+					}
+				}
+			}
+		}
+	}
 	body := vod.BuildPlaylist(cameraID, items, fmt.Sprintf("/api/cameras/%s/playback/{recId}", cameraID))
 	w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
 	w.Header().Set("Cache-Control", "no-cache")

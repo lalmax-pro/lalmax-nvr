@@ -38,8 +38,10 @@
     let hit = wallMsToMediaOffset(clips, wall, target?.id);
     // A merge can retire the checkpoint ID. Never substitute for a pending
     // user selection, or infer stream identity from an unfiltered playlist.
-    if (!hit && !requested && target?.id && scope?.stream_id?.trim()) {
-      const covering = clips.filter(c => Date.parse(c.started_at) <= wall && wall < Date.parse(c.ended_at));
+    if (!hit && !requested && target?.id) {
+      const covering = clips.filter(c =>
+        (scope?.stream_id?.trim() || c.resumeFrom === target.id) &&
+        Date.parse(c.started_at) <= wall && wall < Date.parse(c.ended_at));
       if (covering.length === 1) {
         hit = wallMsToMediaOffset(covering, wall);
         if (hit) checkpoint = { wallMs: wall, id: hit.clip.id };
@@ -120,7 +122,11 @@
       }
       error = t('recordings.continuousFailed');
     });
-    hls.loadSource(url);
+    // Keep the base URL clean across retries and never send a click as a checkpoint.
+    const retry = !requested && checkpoint?.id && !scope?.stream_id?.trim()
+      ? new URLSearchParams({ resume_from: checkpoint.id, resume_ms: String(Math.floor(checkpoint.wallMs)) })
+      : null;
+    hls.loadSource(retry ? url + '&' + retry : url);
     hls.attachMedia(videoEl);
   }
 

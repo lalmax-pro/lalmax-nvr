@@ -45,7 +45,11 @@ func (d *DB) MergeAndReplaceRecordings(ctx context.Context, merged *model.Record
 		return err
 	}
 
+	recording.Archived = archived
 	for _, id := range oldIDs {
+		if err := recordReplacement(ctx, tx, id, &recording); err != nil {
+			return err
+		}
 		if err := consumeOriginal(ctx, tx, id, merged.CameraID, recordingStreamID(merged), archived); err != nil {
 			return err
 		}
@@ -308,9 +312,16 @@ func (d *DB) GrowMergedRecording(ctx context.Context, rec *model.Recording, dele
 	if n == 0 {
 		return fmt.Errorf("merged recording %s not found", rec.ID)
 	}
+	var target model.Recording
+	if err := scanRecordingRow(tx.QueryRowContext(ctx, "SELECT "+recordingSelectCols+" FROM recordings WHERE id=?", rec.ID), &target); err != nil {
+		return err
+	}
 	for _, id := range deleteIDs {
 		if id == rec.ID {
 			return fmt.Errorf("cannot consume merge target")
+		}
+		if err := recordReplacement(ctx, tx, id, &target); err != nil {
+			return err
 		}
 		if err := consumeOriginal(ctx, tx, id, owner, stream, false); err != nil {
 			return err

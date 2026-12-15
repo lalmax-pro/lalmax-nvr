@@ -12,9 +12,10 @@ import (
 
 // PlaylistItem is one recording included in a VOD playlist.
 type PlaylistItem struct {
-	Recording *model.Recording
-	Info      *merge.SegmentInfo
-	Frags     []FragmentRange
+	Recording  *model.Recording
+	Info       *merge.SegmentInfo
+	Frags      []FragmentRange
+	ResumeFrom string
 }
 
 // IsVODFormat reports whether the recording can be served as fMP4 VOD.
@@ -88,6 +89,14 @@ func BuildPlaylist(cameraID string, items []PlaylistItem, fragmentBase string) s
 		if shifts != nil && shifts[i] != 0 {
 			// The URL identifies the translated bytes even across export windows.
 			suffix = fmt.Sprintf("?shift_ns=%d", shifts[i])
+		}
+		if it.ResumeFrom != "" {
+			if suffix == "" {
+				suffix = "?"
+			} else {
+				suffix += "&"
+			}
+			suffix += "resume_from=" + url.QueryEscape(it.ResumeFrom)
 		}
 		for _, f := range it.Frags {
 			fmt.Fprintf(&b, "#EXTINF:%.3f,\n", f.Duration.Seconds())

@@ -2,6 +2,7 @@ package storage
 
 import (
 	"context"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -30,11 +31,13 @@ func TestIssue259CrashMigration(t *testing.T) {
 		require.NoError(t, os.WriteFile(tmp, []byte("media"), 0600))
 		rec := model.Recording{ID: "pending", CameraID: "C", StreamID: "A", FilePath: path, Format: model.FormatH264, StartedAt: now, EndedAt: now.Add(time.Second), Duration: 1, FrameCount: 1}
 		_ = m.CommitRecording(ctx, tmp, &rec, commitIndexFunc(func(context.Context, *model.Recording) error {
-			p, err := os.FindProcess(os.Getpid())
-			if err != nil {
-				return err
-			}
-			return p.Kill()
+			ready := os.NewFile(3, "ready")
+			require.NotNil(t, ready)
+			_, err := ready.Write([]byte{1})
+			require.NoError(t, err)
+			// Never let the index callback return and remove the journal.
+			<-ctx.Done()
+			return ctx.Err()
 		}))
 		t.Fatal("did not die")
 	}
@@ -62,11 +65,29 @@ func TestIssue259CrashMigration(t *testing.T) {
 	require.NoError(t, e)
 	require.Equal(t, "A", r.StreamID)
 	// Kill only the child, between publication and the index insert.
-	cmd := exec.Command(os.Args[0], "-test.run=^TestIssue259CrashMigration$")
+	childCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	reader, writer, err := os.Pipe()
+	require.NoError(t, err)
+	defer reader.Close()
+	defer writer.Close()
+	cmd := exec.CommandContext(childCtx, os.Args[0], "-test.run=^TestIssue259CrashMigration$")
 	cmd.Env = append(os.Environ(), "NVR_TEST_259_PARENT="+strconv.Itoa(os.Getpid()), "NVR_TEST_259_CHILD_DIR="+root)
-	out, e := cmd.CombinedOutput()
-	require.Error(t, e)
-	require.Equal(t, "signal: killed", e.Error(), string(out))
+	cmd.ExtraFiles = []*os.File{writer}
+	cmd.Stderr = os.Stderr
+	require.NoError(t, cmd.Start())
+	writer.Close()
+	var ready [1]byte
+	_, readErr := io.ReadFull(reader, ready[:])
+	killErr := cmd.Process.Kill()
+	waitErr := cmd.Wait()
+	require.NoError(t, readErr)
+	require.Equal(t, byte(1), ready[0])
+	require.NoError(t, killErr)
+	require.EqualError(t, waitErr, "signal: killed")
+	journals, err := filepath.Glob(filepath.Join(root, recordingJournalDir, "*.json"))
+	require.NoError(t, err)
+	require.Len(t, journals, 1)
 	require.NoError(t, db.SetCameraStreamIfCurrent(ctx, "C", "B", "A"))
 	require.NoError(t, db.ArchiveCameraDB(ctx, "C"))
 	require.NoError(t, db.Close())

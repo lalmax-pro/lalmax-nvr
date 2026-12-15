@@ -148,6 +148,7 @@ type DeviceGroupManagementRepository interface {
 type MergeConfigurationRepository interface {
 	CountPendingMerges(ctx context.Context, cameraID string) (int, error)
 	ListRecordingTimeline(ctx context.Context, cameraID string, start, end time.Time, limit int) ([]TimelineEntry, error)
+	ResolveMergeResume(ctx context.Context, camera, stream string, archived bool, oldID string, at time.Time) (string, error)
 	ListRecordingTimelineForStream(ctx context.Context, cameraID, streamID string, archived bool, start, end time.Time, limit int) ([]TimelineEntry, error)
 	UpsertCameraMerge(ctx context.Context, cameraID string, mergeEnabled *bool, mergeCheckInterval, mergeWindowSize, mergeMinSegmentAge *string, mergeBatchLimit, mergeMinSegmentsToMerge *int, mergeRollingEnabled *bool, mergeRollingDebounce *string) error
 }

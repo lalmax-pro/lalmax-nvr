@@ -171,7 +171,7 @@ func (s *recSession) consume(packet queuedMedia) {
 	if packet.pause {
 		s.pauseRecording()
 		if s.raw != nil {
-			s.raw.pause()
+			s.raw.resetPending(false)
 		}
 		if !s.writing.Load() {
 			s.obs.Mark("paused", "")
