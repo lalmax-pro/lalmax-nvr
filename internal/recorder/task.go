@@ -655,8 +655,13 @@ func derivedMuted(ctx context.Context, db RecordingDB, origin storage.DerivedRec
 	return false, nil
 }
 
+var errEventRebound = errors.New("recording event binding changed")
+
 func (m *TaskManager) buildRecorder(ctx context.Context, streamID string, explicit bool) (model.Recorder, error) {
 	owner := m.streamOwner(streamID)
+	if !EventBindingMatches(ctx, owner.CameraID, owner.BindingRevision) {
+		return nil, errEventRebound
+	}
 	var derived *storage.DerivedRecordingSource
 	if explicit && m.db != nil {
 		origin, err := readDerived(ctx, m.db, owner.CameraID, streamID)

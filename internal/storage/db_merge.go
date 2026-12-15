@@ -105,7 +105,7 @@ func (d *DB) ListArchivedCameraMergeWindows(ctx context.Context, cameraID string
 }
 
 func (d *DB) listCameraMergeWindows(ctx context.Context, cameraID string, minAge, window time.Duration, archived bool) ([]MergeWindow, error) {
-	cutoff := time.Now().Add(-minAge).Format(sqliteTimeFormat)
+	cutoff := formatTime(time.Now().Add(-minAge))
 	secs := mergeWindowSeconds(window)
 	query := `SELECT CAST((CAST(strftime('%s', substr(started_at, 1, 19)) AS INTEGER) / ?) * ? AS BIGINT) as bucket, MIN(started_at), MAX(ended_at), COUNT(*), format FROM recordings WHERE camera_id = ? AND COALESCE(archived,0)=? AND COALESCE(locked,0)=0 AND merge_status = 'pending' AND ended_at IS NOT NULL AND ended_at < ? GROUP BY bucket, format HAVING COUNT(*) >= 2 ORDER BY bucket ASC;`
 	rows, err := d.queryContext(ctx, query, secs, secs, cameraID, boolToDBInt(archived), cutoff)
@@ -348,7 +348,7 @@ func (d *DB) SetMergeStatus(ctx context.Context, ids []string, status string) er
 // older than minAge but are NOT part of any multi-segment merge window.
 // These are window-boundary orphans that will never be merged.
 func (d *DB) ListSingletonPendingRecordings(ctx context.Context, cameraID string, minAge, window time.Duration) ([]*model.Recording, error) {
-	cutoff := time.Now().Add(-minAge).Format(sqliteTimeFormat)
+	cutoff := formatTime(time.Now().Add(-minAge))
 	secs := mergeWindowSeconds(window)
 	query := `
 		SELECT r.id, r.camera_id, r.file_path, r.format, r.started_at, r.ended_at, r.duration, r.file_size, r.frame_count, r.merged, r.merge_status, r.archived

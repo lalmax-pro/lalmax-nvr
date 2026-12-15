@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onDestroy } from 'svelte';
+  import { onDestroy, untrack } from 'svelte';
   import { getVodPlaylistUrl } from '$lib/api';
   import { createHlsConfig } from '$lib/hls-config';
   import { t } from '$lib/i18n';
@@ -14,44 +14,60 @@
     start: string;
     end: string;
     seekWallMs?: number;
+    seekRecordingId?: string;
+    seekSequence?: number;
     embedded?: boolean;
     playbackRate?: number;
     onWallTime?: (wallMs: number) => void;
   }
 
-  let { cameraId, start, end, scope, seekWallMs, embedded = false, playbackRate = 1, onWallTime }: Props = $props();
+  let { cameraId, start, end, scope, seekWallMs, seekRecordingId, seekSequence, embedded = false, playbackRate = 1, onWallTime }: Props = $props();
 
   let videoEl: HTMLVideoElement | undefined = $state();
   let hls: Hls | null = null;
   let error = $state('');
   let clips: TimelineClip[] = [];
-  let lastWall: number | undefined;
+  type Target = { wallMs: number; id?: string };
+  let checkpoint: Target | undefined;
+  let requested: Target | undefined;
   let generation = 0;
-  function seekWallClock(wallMs?: number) {
+  function seekWallClock(target?: Target) {
     if (!clips.length) return;
-    pendingSeekMs = wallMs == null ? 0 : wallMsToMediaOffset(clips, wallMs)?.mediaMs ?? 0;
+    const wall = Math.max(Date.parse(start), Math.min(target?.wallMs ?? Date.parse(start), Date.parse(end)));
+    // A recording can have whole fragments outside the selected day.
+    const playable = clips.filter(c => Date.parse(c.ended_at) > Date.parse(start) && Date.parse(c.started_at) < Date.parse(end));
+    if (!playable.length) return;
+    pendingSeekMs = wallMsToMediaOffset(playable, wall, target?.id)?.mediaMs ?? 0;
     applySeek();
   }
   let pendingSeekMs: number | null = null;
   let sourceReady = false;
+  let startPlayback = false;
   function applySeek() {
     if (!videoEl || !sourceReady || pendingSeekMs === null || videoEl.readyState < 1) return;
     const seconds = Math.max(0, pendingSeekMs / 1000);
     try {
       videoEl.currentTime = Number.isFinite(videoEl.duration) ? Math.min(seconds, videoEl.duration) : seconds;
       pendingSeekMs = null;
+      if (requested) checkpoint = requested;
+      requested = undefined;
+      if (startPlayback) {
+        startPlayback = false;
+        void videoEl.play().catch(() => {});
+      }
     } catch (err) { console.warn('VOD seek postponed until media becomes seekable', err); }
   }
 
   const playlistUrl = $derived(getVodPlaylistUrl(cameraId, start, end, scope));
 
-  async function load(url: string, restore?: number) {
+  async function load(url: string) {
     const current = ++generation;
     destroyHls();
     sourceReady = false;
+    startPlayback = true;
     pendingSeekMs = null;
     clips = [];
-    lastWall = undefined;
+
     error = '';
     const HlsMod = await import('hls.js');
     if (generation !== current) return;
@@ -68,17 +84,17 @@
     hls.on(HlsCtor.Events.LEVEL_LOADED, (_ev, data) => {
       if (current !== generation) return;
       clips = playlistClips(data.details.fragments);
-      seekWallClock(restore ?? seekWallMs);
+      seekWallClock(requested ?? checkpoint);
     });
     hls.on(HlsCtor.Events.MANIFEST_PARSED, () => {
+      if (current !== generation) return;
       sourceReady = true;
       applySeek();
-      void videoEl?.play().catch(() => {});
     });
     hls.on(HlsCtor.Events.ERROR, (_ev, data) => {
-      if (!data.fatal) return;
+      if (current !== generation || !data.fatal) return;
       if (data.details === HlsCtor.ErrorDetails.FRAG_LOAD_ERROR || data.details === HlsCtor.ErrorDetails.FRAG_LOAD_TIMEOUT) {
-        void load(url, lastWall);
+        void load(url);
         return;
       }
       error = t('recordings.continuousFailed');
@@ -96,11 +112,16 @@
 
   $effect(() => {
     if (!videoEl) return;
+    checkpoint = undefined;
+    requested = undefined;
     void load(playlistUrl);
   });
 
   $effect(() => {
-    seekWallClock(seekWallMs);
+    // Keep a click until it reaches the video, even across repeated retries.
+    void seekSequence;
+    requested = seekWallMs == null ? undefined : { wallMs: seekWallMs, id: seekRecordingId };
+    untrack(() => seekWallClock(requested));
   });
 
   $effect(() => {
@@ -128,9 +149,21 @@
         onloadedmetadata={applySeek}
         oncanplay={applySeek}
         ontimeupdate={() => {
-          if (!clips.length || !sourceReady) return;
-          lastWall = mediaOffsetToWallMs(clips, (videoEl?.currentTime || 0) * 1000);
-          onWallTime?.(lastWall);
+          if (!videoEl || !clips.length || !sourceReady || pendingSeekMs !== null) return;
+          const mediaMs = videoEl.currentTime * 1000;
+          const wallMs = mediaOffsetToWallMs(clips, mediaMs);
+          if (wallMs < Date.parse(start)) {
+            seekWallClock();
+            return;
+          }
+          if (wallMs >= Date.parse(end)) {
+            videoEl.pause();
+            onWallTime?.(Date.parse(end));
+            return;
+          }
+          const clip = clips.find(c => mediaMs >= c.mediaStartMs! && mediaMs < c.mediaStartMs! + c.duration * 1000);
+          checkpoint = { wallMs, id: clip?.id };
+          onWallTime?.(wallMs);
         }}
       >
         <track kind="captions" />

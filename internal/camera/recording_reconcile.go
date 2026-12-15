@@ -20,7 +20,7 @@ func (cm *CameraManager) ReconcilePlannedWriter(ctx context.Context, streamID st
 	}
 	defer lk.Unlock()
 	current := cm.CameraByStream(streamID)
-	if current == nil || current.ID != cam.ID {
+	if current == nil || current.ID != cam.ID || !recorder.EventBindingMatches(ctx, current.ID, current.BindingRevision) {
 		return true, true // re-evaluate the new owner on the next pass
 	}
 	cm.mu.RLock()
@@ -56,7 +56,7 @@ func (cm *CameraManager) ReconcilePlannedWriter(ctx context.Context, streamID st
 		}
 	}
 	if group {
-		writer.SetStreamWriting(cam.ID, streamID, want && !paused)
+		writer.SetBoundWriting(*current, streamID, want && !paused)
 		writer.AttachCameraContext(ctx, *current)
 	}
 	return true, false

@@ -30,6 +30,7 @@ type RecordingScheduler struct {
 	kick             chan struct{}
 	alive            func(ctx context.Context) ([]string, error)
 	eventActive      func(streamID string) bool
+	deviceEvent      func(streamID, cameraID string) bool
 	sourceReconciler func(ctx context.Context, desired map[string]bool, eventActive func(string) bool) bool
 	// writeSwitch owns disk writing for a stream that is already in lalmax.
 	// handled suppresses starting a separate task; retry requests a bounded recheck.
@@ -71,6 +72,23 @@ func (s *RecordingScheduler) SetEventActive(fn func(streamID string) bool) {
 	s.mu.Lock()
 	s.eventActive = fn
 	s.mu.Unlock()
+}
+
+// SetDeviceEventActive evaluates the window for the exact writer owner.
+func (s *RecordingScheduler) SetDeviceEventActive(fn func(string, string) bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.deviceEvent = fn
+}
+
+type eventBindingKey struct{}
+type eventBinding struct{ camera, revision string }
+
+// EventBindingMatches fences both group and task writers. Continuous plans
+// carry no event decision and remain scoped to the stream.
+func EventBindingMatches(ctx context.Context, camera, revision string) bool {
+	b, ok := ctx.Value(eventBindingKey{}).(eventBinding)
+	return !ok || b.camera == camera && b.revision == revision
 }
 
 // SetWriteSwitch flips disk writing for streams the group recorder already subscribes to.
@@ -186,6 +204,7 @@ func (s *RecordingScheduler) check(ctx context.Context) bool {
 	tasks := s.tasks
 	aliveFn := s.alive
 	eventActive := s.eventActive
+	deviceEvent := s.deviceEvent
 	sourceReconciler := s.sourceReconciler
 	writeSwitch := s.writeSwitch
 	s.mu.Unlock()
@@ -263,14 +282,26 @@ func (s *RecordingScheduler) check(ctx context.Context) bool {
 			Stream: state, PlanActive: desired[id], TaskRunning: taskRunning,
 			ExplicitDerived: taskRunning && tasks.IsExplicitDerived(id),
 		}
-		if !in.PlanActive && state != recording.StreamDown && eventActive != nil {
-			in.EventActive = eventActive(id)
+		writeCtx := ctx
+		if !in.PlanActive && state != recording.StreamDown && (deviceEvent != nil || eventActive != nil) {
+			owner := tasks.streamOwner(id)
+			if deviceEvent != nil {
+				in.EventActive = deviceEvent(id, owner.CameraID)
+			} else {
+				in.EventActive = eventActive(id)
+			}
+			writeCtx = context.WithValue(ctx, eventBindingKey{}, eventBinding{owner.CameraID, owner.BindingRevision})
+			current := tasks.streamOwner(id)
+			if !EventBindingMatches(writeCtx, current.CameraID, current.BindingRevision) {
+				retry = true
+				continue
+			}
 		}
 		d := recording.Decide(in)
 		handled := false
 		if d.UpdateGroup && writeSwitch != nil {
 			var pending bool
-			handled, pending = writeSwitch(ctx, id, d.GroupWrites)
+			handled, pending = writeSwitch(writeCtx, id, d.GroupWrites)
 			retry = retry || pending
 		}
 		ensure := d.EnsureTask
@@ -284,9 +315,9 @@ func (s *RecordingScheduler) check(ctx context.Context) bool {
 			ensure = ensure || changed
 		}
 		if ensure && !handled {
-			if err := tasks.Ensure(ctx, id); err != nil {
+			if err := tasks.Ensure(writeCtx, id); err != nil {
 				schedLogger.Debug("record task ensure failed", "stream_id", id, "error", err)
-				if errors.Is(err, ErrStreamCodecNotReady) {
+				if errors.Is(err, ErrStreamCodecNotReady) || errors.Is(err, errEventRebound) {
 					retry = true
 				}
 			}

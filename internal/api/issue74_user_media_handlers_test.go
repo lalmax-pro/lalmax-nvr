@@ -1663,3 +1663,38 @@ func TestIssue259ArchivePass(t *testing.T) {
 	require.FileExists(t, rows[0].FilePath)
 	require.Equal(t, 2, rows[0].FrameCount)
 }
+
+func TestIssue259InterleavedMerge(t *testing.T) {
+	for _, mode := range []string{"active", "archive"} {
+		t.Run(mode, func(t *testing.T) {
+			db, store := setupTestDB(t)
+			ctx := context.Background()
+			require.NoError(t, db.UpsertCamera(ctx, "cam", "Test", "rtsp", "", "rtsp://localhost/test", "", "", true, "", "", ""))
+			start := time.Now().UTC().Truncate(time.Hour).Add(-48 * time.Hour)
+			for i := 0; i < 4; i++ {
+				id := strconv.Itoa(i)
+				path := filepath.Join(store.RootDir(), id+".mp4")
+				um74WriteSegment(t, path, 1)
+				at := start.Add(time.Duration(i/2)*time.Second + time.Duration(i%2)*5*time.Millisecond)
+				require.NoError(t, db.InsertRecording(ctx, &model.Recording{ID: id, CameraID: "cam", StreamID: []string{"main", "derived"}[i%2], FilePath: path, Format: model.FormatH264, StartedAt: at, EndedAt: at.Add(time.Second), Duration: 1, MergeStatus: "none"}))
+			}
+			cfg := &config.Config{Cameras: []config.CameraConfig{{ID: "cam", Protocol: "rtsp", Encoding: "h264", Enabled: true}}, Merge: config.MergeConfig{Enabled: true, MinSegmentAge: "1h", BatchLimit: 10, MinSegmentsToMerge: 2}}
+			mm := merge.NewMergeManager(db, store, func() config.MergeConfig { return cfg.Merge }, func(string) *config.MergeConfig { return nil }, nil)
+			archived := mode == "archive"
+			if archived {
+				require.NoError(t, camera.NewCameraManager(cfg, store, db, "", mm).ArchiveCamera(ctx, "cam"))
+			} else {
+				require.NoError(t, mm.RunOnce(ctx))
+			}
+			rows, err := db.ListRecordings(ctx, model.RecordingFilter{CameraID: "cam", Archived: &archived})
+			require.NoError(t, err)
+			require.Len(t, rows, 2)
+			require.ElementsMatch(t, []string{"main", "derived"}, []string{rows[0].StreamID, rows[1].StreamID})
+			for _, row := range rows {
+				require.True(t, row.Merged)
+				require.FileExists(t, row.FilePath)
+				require.Equal(t, 2, row.FrameCount)
+			}
+		})
+	}
+}

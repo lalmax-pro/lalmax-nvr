@@ -218,6 +218,10 @@ func (a *App) startRecording(ctx context.Context) {
 	a.recSched.SetPlanner(a.recPlanner)
 	a.recSched.SetTasks(a.recTasks)
 	a.recSched.SetEventActive(a.eventActive)
+	a.recSched.SetDeviceEventActive(func(streamID, cameraID string) bool {
+		cam := a.camMgr.CameraByStream(streamID)
+		return cam != nil && cam.ID == cameraID && a.deviceEventActive(streamID, cameraID)
+	})
 	a.recSched.SetAliveStreams(a.aliveRecordingStreams)
 	a.camMgr.SetRecordingReconciler(a.recSched.ReconcileNow)
 	a.recSched.SetWriteSwitch(a.camMgr.ReconcilePlannedWriter)

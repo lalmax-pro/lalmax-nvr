@@ -5,37 +5,131 @@ import VodPlayer from '$lib/components/VodPlayer.svelte';
 const events = vi.hoisted(() => new Map<string, (name: string, data: unknown) => void>());
 vi.mock('hls.js', () => ({
   default: class {
-    static isSupported() { return true; }
+    static isSupported() {
+      return true;
+    }
+    static ErrorDetails = { FRAG_LOAD_ERROR: 'frag' };
     static Events = { LEVEL_LOADED: 'level', MANIFEST_PARSED: 'parsed', ERROR: 'error' };
-    on(name: string, handler: (name: string, data: unknown) => void) { events.set(name, handler); }
+    on(name: string, handler: (name: string, data: unknown) => void) {
+      events.set(name, handler);
+    }
     loadSource() {}
     attachMedia() {}
-    destroy() { events.clear(); }
+    destroy() {
+      events.clear();
+    }
   },
 }));
 
-afterEach(() => { cleanup(); vi.restoreAllMocks(); });
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
 
 it('waits for the actual HLS fragments to seek and reports the matching wall clock', async () => {
   vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined);
   const midnight = Date.parse('2026-09-03T00:00:00Z');
   const onWallTime = vi.fn();
   const props = {
-    cameraId: 'cam', start: new Date(midnight).toISOString(),
-    end: new Date(midnight + 3600000).toISOString(), seekWallMs: midnight + 1500, onWallTime,
+    cameraId: 'cam',
+    start: new Date(midnight).toISOString(),
+    end: new Date(midnight + 3600000).toISOString(),
+    seekWallMs: midnight + 1500,
+    onWallTime,
   };
   const view = render(VodPlayer, { props });
   const video = view.container.querySelector('video')!;
   Object.defineProperty(video, 'readyState', { value: 1 });
   await waitFor(() => expect(events.has('level')).toBe(true));
   events.get('parsed')!('parsed', {});
-  events.get('level')!('level', { details: { fragments: [
-    { start: 0, duration: 2, programDateTime: midnight - 1000 },
-    { start: 2, duration: 2, programDateTime: midnight + 1000 },
-  ] } });
+  events.get('level')!('level', {
+    details: {
+      fragments: [
+        { start: 0, duration: 2, programDateTime: midnight - 1000 },
+        { start: 2, duration: 2, programDateTime: midnight + 1000 },
+      ],
+    },
+  });
   expect(video.currentTime).toBe(2.5);
   await fireEvent.timeUpdate(video);
   expect(onWallTime).toHaveBeenCalledWith(midnight + 1500);
   await view.rerender({ ...props, seekWallMs: midnight + 250 });
   expect(video.currentTime).toBe(1.25);
+});
+
+const midnight = Date.parse('2026-09-03T00:00:00Z');
+const windowProps = {
+  cameraId: 'cam',
+  start: new Date(midnight).toISOString(),
+  end: new Date(midnight + 3000).toISOString(),
+};
+async function openPlayer() {
+  vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined);
+  const view = render(VodPlayer, { props: windowProps });
+  const video = view.container.querySelector('video')!;
+  Object.defineProperty(video, 'readyState', { value: 1 });
+  await waitFor(() => expect(events.has('level')).toBe(true));
+  return { view, video };
+}
+function ready(second = 1000) {
+  events.get('parsed')!('parsed', {});
+  events.get('level')!('level', {
+    details: {
+      fragments: [
+        {
+          start: 0,
+          duration: 2,
+          programDateTime: midnight - 1000,
+          relurl: '/api/cameras/cam/playback/A/f0-1.m4s',
+        },
+        {
+          start: 2,
+          duration: 3,
+          programDateTime: midnight + second,
+          relurl: '/api/cameras/cam/playback/B/f0-1.m4s?shift_ns=1',
+        },
+      ],
+    },
+  });
+}
+it('starts at the requested midnight and stops at the window end', async () => {
+  const { video } = await openPlayer();
+  const pause = vi.spyOn(video, 'pause').mockImplementation(() => {});
+  ready();
+  expect(video.currentTime).toBe(1);
+  video.currentTime = 4.1;
+  await fireEvent.timeUpdate(video);
+  expect(pause).toHaveBeenCalled();
+});
+it('selects the clicked recording even when another stream overlaps', async () => {
+  const { view, video } = await openPlayer();
+  ready(0);
+  await view.rerender({ ...windowProps, seekWallMs: midnight + 500, seekRecordingId: 'B' });
+  expect(video.currentTime).toBe(2.5);
+});
+it.each([true, false])('respects a new seek during a fragment retry: %s', async (click) => {
+  const { view, video } = await openPlayer();
+  ready();
+  video.currentTime = 1.3;
+  await fireEvent.timeUpdate(video);
+  events.get('error')!('error', { fatal: true, details: 'frag' });
+  if (click) await view.rerender({ ...windowProps, seekWallMs: midnight + 1500 });
+  await waitFor(() => expect(events.has('level')).toBe(true));
+  ready();
+  expect(video.currentTime).toBe(click ? 2.5 : 1.3);
+});
+
+it('clears a queued target on source change and ignores the previous manifest', async () => {
+  const { view, video } = await openPlayer();
+  const oldLevel = events.get('level')!;
+  await view.rerender({ ...windowProps, seekWallMs: midnight + 1500 });
+  await view.rerender({ ...windowProps, cameraId: 'other', seekWallMs: undefined });
+  await waitFor(() => {
+    expect(events.has('level')).toBe(true);
+    expect(events.get('level')).not.toBe(oldLevel);
+  });
+  ready();
+  expect(video.currentTime).toBe(1);
+  oldLevel('level', { details: { fragments: [{ start: 3, duration: 4, programDateTime: midnight }] } });
+  expect(video.currentTime).toBe(1);
 });

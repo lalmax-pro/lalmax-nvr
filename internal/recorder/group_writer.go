@@ -97,6 +97,7 @@ type GroupWriter struct {
 }
 
 type groupWriteIntent struct {
+	revision *string
 	streamID string
 	on       bool
 }
@@ -201,13 +202,23 @@ func (w *GroupWriter) SetWriting(cameraID string, on bool) {
 
 // SetStreamWriting scopes the switch to the binding it was computed for.
 func (w *GroupWriter) SetStreamWriting(cameraID, streamID string, on bool) {
+	w.setWriting(cameraID, streamID, nil, on)
+}
+
+// SetBoundWriting prevents a deferred intent from crossing a rebind (including ABA).
+func (w *GroupWriter) SetBoundWriting(cam config.CameraConfig, streamID string, on bool) {
+	revision := cam.BindingRevision
+	w.setWriting(cam.ID, streamID, &revision, on)
+}
+
+func (w *GroupWriter) setWriting(cameraID, streamID string, revision *string, on bool) {
 	if w == nil {
 		return
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	w.desired[cameraID] = groupWriteIntent{streamID: streamID, on: on}
-	if s := w.sessions[cameraID]; s != nil && s.streamID == streamID {
+	w.desired[cameraID] = groupWriteIntent{streamID: streamID, revision: revision, on: on}
+	if s := w.sessions[cameraID]; s != nil && s.streamID == streamID && (revision == nil || *revision == s.bindingRevision) {
 		s.ingress.Lock()
 		defer s.ingress.Unlock()
 		if s.writing.Swap(on) != on {
@@ -396,7 +407,7 @@ func (w *GroupWriter) AttachCameraContext(ctx context.Context, cam config.Camera
 	allowed := cam.Protocol == "voip" || guard == nil || guard(cam.ID, streamID)
 	w.mu.Lock()
 	if intent, ok := w.desired[cam.ID]; ok && intent.streamID == streamID {
-		on = intent.on
+		on = intent.on && (intent.revision == nil || *intent.revision == cam.BindingRevision)
 	}
 	s.writing.Store(on && allowed)
 	if p, ok := recordaudio.Parse(w.g726Sources[streamID]); ok && s.audio && !s.audioOnly {

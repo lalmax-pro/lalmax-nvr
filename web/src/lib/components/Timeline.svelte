@@ -2,12 +2,14 @@
   import type { Recording, NvrEvent, TimelineEntry } from '$lib/api';
   import { formatDuration, formatFileSize } from '$lib/format';
   import { t } from '$lib/i18n';
-  import { wallMsToHour } from '$lib/playback';
+  import { dayStartFromISO, wallMsToHour } from '$lib/playback';
 
   type TimelineItem = Recording | TimelineEntry;
 
   interface Props {
     recordings: TimelineItem[];
+    windowStart?: string;
+    windowEnd?: string;
     selectedRecording?: TimelineItem;
     selectedHour?: number;
     playheadHour?: number;
@@ -23,6 +25,8 @@
 
   let {
     recordings,
+    windowStart,
+    windowEnd,
     selectedRecording,
     selectedHour = -1,
     playheadHour = -1,
@@ -75,25 +79,23 @@
     return labels;
   }
 
+  const origin = $derived(windowStart ? Date.parse(windowStart) :
+    recordings.length ? dayStartFromISO(recordings[0].started_at).getTime() : 0);
+  const limit = $derived(windowEnd ? Date.parse(windowEnd) : origin + 86400000);
+  const hourMs = 3600000;
+
+  function visibleRange(rec: TimelineItem) {
+    const start = Math.max(Date.parse(rec.started_at), origin + viewStart * hourMs);
+    const end = Math.min(Date.parse(rec.ended_at), limit, origin + viewEnd * hourMs);
+    return { start, end };
+  }
+
   function getBlockStyle(recording: TimelineItem): string {
-    const start = new Date(recording.started_at);
-    const end = new Date(recording.ended_at);
-    const dayStart = new Date(start);
-    dayStart.setHours(0, 0, 0, 0);
-
-    const startMs = start.getTime() - dayStart.getTime();
-    const durationMs = end.getTime() - start.getTime();
-    const dayMs = 24 * 60 * 60 * 1000;
-
-    const startHour = startMs / (60 * 60 * 1000);
-    const endHour = startHour + durationMs / (60 * 60 * 1000);
-    
-    // Calculate position relative to view range
-    const viewRange = viewEnd - viewStart;
-    const left = ((startHour - viewStart) / viewRange) * 100;
-    const width = ((endHour - startHour) / viewRange) * 100;
-
-    return `left: ${left}%; width: ${Math.max(width, 0.5)}%;`;
+    const { start, end } = visibleRange(recording);
+    const range = (viewEnd - viewStart) * hourMs;
+    const left = (start - origin - viewStart * hourMs) / range * 100;
+    const width = (end - start) / range * 100;
+    return `left: ${left}%; width: ${Math.min(100-left, Math.max(width, 0.5))}%;`;
   }
 
   function getBlockColor(recording: TimelineItem): string {
@@ -233,33 +235,23 @@
 
   function snapSeekAtHour(hour: number) {
     if (!onSeek || recordings.length === 0) return;
-    const dayStart = new Date(recordings[0].started_at);
-    dayStart.setHours(0, 0, 0, 0);
-    const t = dayStart.getTime() + hour * 60 * 60 * 1000;
-    let best = recordings[0];
-    let bestDist = Infinity;
+    const target = origin + hour * hourMs;
+    let best: TimelineItem | undefined;
+    let distance = Infinity;
     let offsetSec = 0;
     for (const rec of recordings) {
-      const start = new Date(rec.started_at).getTime();
-      const end = new Date(rec.ended_at).getTime();
-      if (t >= start && t <= end) {
-        onSeek(rec, Math.max(0, (t - start) / 1000));
-        return;
-      }
-      const distStart = Math.abs(t - start);
-      const distEnd = Math.abs(t - end);
-      if (distStart < bestDist) {
-        bestDist = distStart;
+      const start = Math.max(origin, Date.parse(rec.started_at));
+      const end = Math.min(limit, Date.parse(rec.ended_at));
+      if (end <= start) continue;
+      const at = Math.min(end - 1, Math.max(start, target));
+      const diff = Math.abs(target - at);
+      if (diff < distance) {
         best = rec;
-        offsetSec = 0;
-      }
-      if (distEnd < bestDist) {
-        bestDist = distEnd;
-        best = rec;
-        offsetSec = Math.max(0, (end - start) / 1000);
+        distance = diff;
+        offsetSec = (at - Date.parse(rec.started_at)) / 1000;
       }
     }
-    onSeek(best, offsetSec);
+    if (best) onSeek(best, offsetSec);
   }
 
   function handleTimelineClick(e: MouseEvent) {
@@ -288,26 +280,13 @@
     if (onHourSelect) onHourSelect(hour);
   }
 
-  // Check if recording is visible in current view
-  function isRecordingVisible(recording: TimelineItem): boolean {
-    const start = new Date(recording.started_at);
-    const end = new Date(recording.ended_at);
-    const dayStart = new Date(start);
-    dayStart.setHours(0, 0, 0, 0);
-    
-    const startHour = (start.getTime() - dayStart.getTime()) / (60 * 60 * 1000);
-    const endHour = startHour + (end.getTime() - start.getTime()) / (60 * 60 * 1000);
-    
-    return endHour > viewStart && startHour < viewEnd;
-  }
-
-  const visibleRecordings = $derived(recordings.filter(isRecordingVisible));
+  const visibleRecordings = $derived(recordings.filter(rec => {
+    const { start, end } = visibleRange(rec);
+    return end > start;
+  }));
 
   function eventHour(event: NvrEvent): number {
-    const start = new Date(event.started_at);
-    const dayStart = new Date(start);
-    dayStart.setHours(0, 0, 0, 0);
-    return wallMsToHour(start.getTime(), dayStart);
+    return wallMsToHour(Date.parse(event.started_at), new Date(origin));
   }
 
   function eventLeft(event: NvrEvent): string {
@@ -371,13 +350,12 @@
             return;
           }
           if (onSeek) {
-            const start = new Date(recording.started_at).getTime();
-            const dayStart = new Date(recording.started_at);
-            dayStart.setHours(0, 0, 0, 0);
+            if (dragMoved) return;
+            const { start, end } = visibleRange(recording);
             const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
-            const ratio = Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width));
-            const dur = (new Date(recording.ended_at).getTime() - start) / 1000;
-            onSeek(recording, ratio * dur);
+            const ratio = rect.width ? Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width)) : 0;
+            const target = Math.min(end - 1, start + ratio * (end - start));
+            onSeek(recording, (target - Date.parse(recording.started_at)) / 1000);
           } else {
             onSelect(recording);
           }

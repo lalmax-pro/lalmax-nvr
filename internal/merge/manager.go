@@ -352,9 +352,29 @@ func (m *MergeManager) mergeWindows(ctx context.Context, cameraID string, cfg co
 			continue
 		}
 
-		// Group by format.
-		byFormat := groupByFormat(recs)
-		for format, formatRecs := range byFormat {
+		// Preserve time order within each stream before checking adjacency.
+		// Interleaved streams share the same window and batch budget.
+		type streamFormat struct {
+			stream string
+			format model.Format
+		}
+		groups := make(map[streamFormat][]*model.Recording)
+		var order []streamFormat
+		for _, rec := range recs {
+			if (win.Format != "" && string(rec.Format) != win.Format) || (!win.EndTime.IsZero() && rec.EndedAt.After(win.EndTime)) {
+				continue
+			}
+			key := streamFormat{rec.StreamID, rec.Format}
+			if len(groups[key]) == 0 {
+				order = append(order, key)
+			}
+			groups[key] = append(groups[key], rec)
+		}
+		for _, key := range order {
+			format, formatRecs := string(key.format), groups[key]
+			if len(formatRecs) < cfg.MinSegmentsToMerge {
+				continue
+			}
 			batch := cfg
 			batch.BatchLimit = remainingLimit
 			g, s, f := m.mergeFormatGroup(ctx, cameraID, format, formatRecs, batch, budget)

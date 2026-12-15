@@ -677,3 +677,25 @@ func checkLiveHandoff(t *testing.T, scan, checkDisk bool) {
 	}
 	t.Fatal("missing resumed segment")
 }
+
+func TestIssue259GroupEventRebind(t *testing.T) {
+	store, err := storage.NewManager(t.TempDir())
+	require.NoError(t, err)
+	w := NewGroupWriter(store, nil, nil, nil, time.Hour)
+	t.Cleanup(w.Close)
+	w.groups = covFinder{names: []string{"live"}, groups: map[string]subscribeGroup{"live": &fakeGroup{}}}
+	cam := config.CameraConfig{ID: "camera", StreamID: "live", Protocol: "rtsp", Encoding: "h264", Enabled: true, BindingRevision: "new"}
+	old := cam
+	old.BindingRevision = "old"
+	w.SetBoundWriting(old, "live", true)
+	w.AttachCamera(cam)
+	attached, writing := w.State(cam.ID)
+	require.True(t, attached)
+	require.False(t, writing, "stale intent must not arm a new session")
+	w.SetBoundWriting(old, "live", true)
+	_, writing = w.State(cam.ID)
+	require.False(t, writing, "late event must not arm an attached replacement")
+	w.SetBoundWriting(cam, "live", true)
+	_, writing = w.State(cam.ID)
+	require.True(t, writing)
+}

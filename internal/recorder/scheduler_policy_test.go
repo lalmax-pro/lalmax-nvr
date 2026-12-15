@@ -299,3 +299,27 @@ func TestIssue259DualPlanRebind(t *testing.T) {
 	view(80, 1)
 	require.Zero(t, engine.upstreamStops.Load())
 }
+
+func TestIssue259EventRebind(t *testing.T) {
+	for _, next := range []StreamOwner{{CameraID: "B", BindingRevision: "2"}, {CameraID: "A", BindingRevision: "3"}} {
+		t.Run(next.CameraID, func(t *testing.T) {
+			engine := &stubTaskEngine{info: &media.StreamInfo{StreamID: "live", VideoCodec: "h264", Active: true}}
+			tasks := NewTaskManager(engine, nil, nil, nil, nil, time.Second)
+			t.Cleanup(tasks.StopAll)
+			owner := StreamOwner{CameraID: "A", BindingRevision: "1"}
+			tasks.SetOwnerFunc(func(string) StreamOwner { return owner })
+			repo := &covStateRepo{}
+			s := NewRecordingScheduler(repo)
+			s.SetTasks(tasks)
+			s.SetAliveStreams(func(context.Context) ([]string, error) { return []string{"live"}, nil })
+			s.SetEventActive(func(string) bool { return owner.BindingRevision == "1" })
+			s.SetWriteSwitch(func(context.Context, string, bool) (bool, bool) { owner = next; return false, false })
+			retry := s.check(context.Background())
+			require.Empty(t, tasks.RunningIDs())
+			require.True(t, retry)
+			repo.desired = map[string]bool{"live": true}
+			s.check(context.Background())
+			require.NotNil(t, tasks.Recorder("live"))
+		})
+	}
+}

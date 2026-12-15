@@ -518,3 +518,28 @@ func TestCovMergeStatsClosedDB(t *testing.T) {
 	_, err = db.GetAllLastRecordingTimes(ctx)
 	require.Error(t, err)
 }
+
+func TestIssue259MergeUTC(t *testing.T) {
+	db := newTestDB(t)
+	ctx := context.Background()
+	covInsertCameraRow(t, db, "cam", "Cam")
+	now := time.Now().UTC()
+	for _, id := range []string{"old", "recent"} {
+		at := now.Add(-6 * time.Minute)
+		if id == "old" {
+			at = now.Add(-2 * time.Hour)
+		}
+		for _, suffix := range []string{"a", "b"} {
+			covInsertRawRecording(t, db, id+suffix, "cam", at, func(v map[string]any) { v["archived"] = 1 })
+		}
+		covInsertRawRecording(t, db, id, "cam", at, nil)
+	}
+	windows, err := db.ListArchivedCameraMergeWindows(ctx, "cam", time.Hour, time.Hour)
+	require.NoError(t, err)
+	require.Len(t, windows, 1)
+	require.WithinDuration(t, now.Add(-2*time.Hour), windows[0].StartTime, time.Second)
+	rows, err := db.ListSingletonPendingRecordings(ctx, "cam", time.Hour, time.Hour)
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	require.Equal(t, "old", rows[0].ID)
+}

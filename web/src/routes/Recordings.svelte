@@ -29,7 +29,8 @@
   let selectedRecording = $state<Recording | null>(null);
   let deleteConfirm = $state<Recording | null>(null);
   let continuousPlay = $state(false);
-  let vodWallMs = $state<number>();
+  let vodSequence = $state(0);
+  let vodTarget = $state<{ wallMs: number; id: string }>();
   let cameraQuery = $state('');
   let formatFilter = $state('');
   let mergedFilter = $state('');
@@ -60,9 +61,8 @@
   });
   let loadVersion = 0;
   let dayRange = $derived.by(() => {
-    const start = new Date(selectedDate);
-    start.setHours(0, 0, 0, 0);
-    const end = new Date(selectedDate);
+    const start = dayStartFromISO(selectedDate);
+    const end = dayStartFromISO(selectedDate);
     end.setHours(23, 59, 59, 999);
     return { start: start.toISOString(), end: end.toISOString() };
   });
@@ -118,13 +118,13 @@
   }
 
   function prevDay() {
-    const d = new Date(selectedDate);
+    const d = dayStartFromISO(selectedDate);
     d.setDate(d.getDate() - 1);
     selectedDate = formatDateForInput(d);
   }
 
   function nextDay() {
-    const d = new Date(selectedDate);
+    const d = dayStartFromISO(selectedDate);
     d.setDate(d.getDate() + 1);
     selectedDate = formatDateForInput(d);
   }
@@ -167,10 +167,8 @@
     unifiedClips = [];
 
     try {
-      const dayStart = new Date(selectedDate);
-      dayStart.setHours(0, 0, 0, 0);
-      const dayEnd = new Date(selectedDate);
-      dayEnd.setHours(23, 59, 59, 999);
+      const dayStart = new Date(dayRange.start);
+      const dayEnd = new Date(dayRange.end);
 
       const response = await listRecordings({
         camera_id: selectedCameraId,
@@ -285,7 +283,8 @@
     const wallMs = startMs + offsetSec * 1000;
     playheadHour = wallMsToHour(wallMs, dayStartFromISO(selectedDate));
     if (continuousPlay) {
-      vodWallMs = wallMs;
+      vodSequence++;
+      vodTarget = { wallMs, id: recording.id };
     } else {
       inlineSeekSec = offsetSec;
     }
@@ -409,8 +408,7 @@
       showToast(t('recordings.page.exportHint'), 'error');
       return;
     }
-    const start = new Date(selectedDate);
-    start.setHours(0, 0, 0, 0);
+    const start = dayStartFromISO(selectedDate);
     const from = new Date(start.getTime() + markInHour * 3600000);
     const to = new Date(start.getTime() + markOutHour * 3600000);
     window.open(getVodExportUrl(selectedCameraId, from.toISOString(), to.toISOString(), scope), '_blank');
@@ -438,7 +436,7 @@
 
   $effect(() => {
     const _ = [selectedCameraId, selectedDate, scope];
-    vodWallMs = undefined;
+    vodTarget = undefined;
     if (selectedCameraId) {
       loadRecordings();
     }
@@ -612,7 +610,9 @@
           {scope}
           start={dayRange.start}
           end={dayRange.end}
-          seekWallMs={vodWallMs}
+          seekWallMs={vodTarget?.wallMs}
+          seekRecordingId={vodTarget?.id}
+          seekSequence={vodSequence}
           {playbackRate}
           onWallTime={handleVodTime}
           embedded
@@ -705,6 +705,8 @@
   <div class="timeline-pane">
     {#if selectedCameraId}
       <Timeline
+        windowStart={dayRange.start}
+        windowEnd={dayRange.end}
         recordings={visibleTimeline.length ? visibleTimeline : recordings}
         selectedRecording={selectedRecording ?? undefined}
         {selectedHour}
