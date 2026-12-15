@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
-	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -106,29 +105,30 @@ func TestRecordingPlan_Validation(t *testing.T) {
 // by recording plans only.
 func TestPauseResume_DoesNotInventRecordingPlan(t *testing.T) {
 	t.Parallel()
-	db, store := setupTestDB(t)
-	defer db.Close()
-	h := NewHandler(db, store, noopAuthMW(), nil, nil, "", nil, nil)
-	ctx := context.Background()
-	require.NoError(t, db.UpsertCamera(ctx, "cam-1", "Cam", "rtsp", "h264", "rtsp://x", "", "", true, "", "", ""))
-	require.NoError(t, db.SetCameraStream(ctx, "cam-1", "obs-1"))
-
-	req := httptest.NewRequest(http.MethodPost, "/api/cameras/cam-1/pause-recording", nil)
-	require.NoError(t, h.setStreamRecordingEnabled(req, "cam-1", false))
-	plan, err := db.GetRecordingPlanByStream(ctx, "obs-1")
+	h, _, _ := newTestCamHandler(t)
+	db := h.db
+	ctx := t.Context()
+	row := api2sysCreateCamera(t, h, `{"name":"Plan Cam","protocol":"http","url":"http://127.0.0.1:1/snap.jpg","enabled":false}`)
+	toggle := func(action string) {
+		t.Helper()
+		rr := doRequest(t, h.Routes(), "POST", "/api/cameras/"+row.ID+"/"+action+"-recording", nil, "", "")
+		require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+	}
+	toggle("pause")
+	plan, err := db.GetRecordingPlanByStream(ctx, row.ID)
 	require.NoError(t, err)
 	require.Nil(t, plan, "pause must not create a recording plan")
 
-	require.NoError(t, h.setStreamRecordingEnabled(req, "cam-1", true))
-	plan, err = db.GetRecordingPlanByStream(ctx, "obs-1")
+	toggle("resume")
+	plan, err = db.GetRecordingPlanByStream(ctx, row.ID)
 	require.NoError(t, err)
 	require.Nil(t, plan, "resume must not create a recording plan")
 
 	require.NoError(t, db.UpsertRecordingPlan(ctx, &storage.RecordingPlan{
-		StreamID: "obs-1", Mode: storage.RecordingModeScheduled, Enabled: true,
+		StreamID: row.ID, Mode: storage.RecordingModeScheduled, Enabled: true,
 	}))
-	require.NoError(t, h.setStreamRecordingEnabled(req, "cam-1", false))
-	plan, err = db.GetRecordingPlanByStream(ctx, "obs-1")
+	toggle("pause")
+	plan, err = db.GetRecordingPlanByStream(ctx, row.ID)
 	require.NoError(t, err)
 	require.NotNil(t, plan)
 	require.False(t, plan.Enabled)

@@ -133,7 +133,7 @@ func TestPlaybackValidationAndGrants(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if id != "1003_1" || sender.ids[len(sender.ids)-1] != cmdPlayback {
+	if id != "jt-playback-1003_1" || s.Publication("1003_1") != id || sender.ids[len(sender.ids)-1] != cmdPlayback {
 		t.Fatalf("id=%s command=%x", id, sender.ids)
 	}
 	body := sender.last()
@@ -514,5 +514,34 @@ func TestQueryAVRejectsInvalidSIM(t *testing.T) {
 	}
 	if _, err := s.QueryAV("1003"); err == nil || !strings.Contains(err.Error(), "offline") {
 		t.Fatalf("offline error = %v", err)
+	}
+}
+
+func TestIssue259ExclusivePurpose(t *testing.T) {
+	for _, liveFirst := range []bool{true, false} {
+		s := onlineServer(&recordingSender{})
+		live := func() (string, error) { return s.Play(PlayInput{Key: "1003", Channel: 1}) }
+		pb := func() (string, error) {
+			return s.Playback(PlaybackInput{Key: "1003", Channel: 1, Start: time.Now().Add(-time.Hour), End: time.Now()})
+		}
+		first, second := live, pb
+		if !liveFirst {
+			first, second = pb, live
+		}
+		if _, err := first(); err != nil {
+			t.Fatal(err)
+		}
+		if id, err := second(); err == nil {
+			t.Fatalf("opposite use accepted: %s", id)
+		}
+	}
+}
+
+func TestIssue259ExternalPlaybackFailsClosed(t *testing.T) {
+	sender := &recordingSender{}
+	s := onlineServer(sender)
+	s.DisablePlayback()
+	if _, e := s.Playback(PlaybackInput{Key: "1003", Start: time.Now().Add(-time.Hour), End: time.Now()}); e == nil || len(sender.ids) != 0 {
+		t.Fatal("sent unsafe external playback command")
 	}
 }

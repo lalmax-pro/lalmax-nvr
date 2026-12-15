@@ -2,12 +2,14 @@
   import type { Recording, NvrEvent, TimelineEntry } from '$lib/api';
   import { formatDuration, formatFileSize } from '$lib/format';
   import { t } from '$lib/i18n';
-  import { wallMsToHour } from '$lib/playback';
+  import { dayStartFromISO, localHourLabel, wallMsToHour } from '$lib/playback';
 
   type TimelineItem = Recording | TimelineEntry;
 
   interface Props {
     recordings: TimelineItem[];
+    windowStart?: string;
+    windowEnd?: string;
     selectedRecording?: TimelineItem;
     selectedHour?: number;
     playheadHour?: number;
@@ -23,6 +25,8 @@
 
   let {
     recordings,
+    windowStart,
+    windowEnd,
     selectedRecording,
     selectedHour = -1,
     playheadHour = -1,
@@ -36,22 +40,31 @@
     onMark,
   }: Props = $props();
 
-  const HOURS = 24;
+  const origin = $derived(windowStart ? Date.parse(windowStart) :
+    recordings.length ? dayStartFromISO(recordings[0].started_at).getTime() : 0);
+  const nextMidnight = $derived.by(() => {
+    const d = new Date(origin);
+    return d.setDate(d.getDate() + 1);
+  });
+  const limit = $derived(windowEnd ? Date.parse(windowEnd) : nextMidnight);
+  const hourMs = 3600000;
+  // API windows usually end at 23:59:59.999 (inclusive).
+  const dayHours = $derived((limit - origin + ((limit + 1) % 1000 === 0 ? 1 : 0)) / hourMs);
   
   // Zoom state: startHour and endHour define visible range
   let viewStart = $state(0);
-  let viewEnd = $state(24);
+  let viewEnd = $state(1);
   let zoomLevel = $state(1); // 1 = full day, 2 = 12h, 4 = 6h, etc.
   
   // Update view when selectedHour changes
   $effect(() => {
-    if (selectedHour >= 0) {
+    if (selectedHour >= 0 && selectedHour < dayHours) {
       viewStart = selectedHour;
-      viewEnd = selectedHour + 1;
-      zoomLevel = 24;
+      viewEnd = Math.min(dayHours, selectedHour + 1);
+      zoomLevel = dayHours;
     } else {
       viewStart = 0;
-      viewEnd = 24;
+      viewEnd = dayHours;
       zoomLevel = 1;
     }
   });
@@ -67,33 +80,25 @@
     else if (range <= 12) step = 1; // 1 hour intervals
     else step = 2; // 2 hour intervals
     
-    for (let h = viewStart; h <= viewEnd; h += step) {
-      const hour = Math.floor(h);
-      const min = Math.round((h - hour) * 60);
-      labels.push(`${String(hour).padStart(2, '0')}:${String(min).padStart(2, '0')}`);
+    const intervals = Math.max(1, Math.ceil(range / step));
+    for (let i = 0; i <= intervals; i++) {
+      labels.push(localHourLabel(origin, viewStart + range * i / intervals));
     }
     return labels;
   }
 
+  function visibleRange(rec: TimelineItem) {
+    const start = Math.max(Date.parse(rec.started_at), origin + viewStart * hourMs);
+    const end = Math.min(Date.parse(rec.ended_at), limit, origin + viewEnd * hourMs);
+    return { start, end };
+  }
+
   function getBlockStyle(recording: TimelineItem): string {
-    const start = new Date(recording.started_at);
-    const end = new Date(recording.ended_at);
-    const dayStart = new Date(start);
-    dayStart.setHours(0, 0, 0, 0);
-
-    const startMs = start.getTime() - dayStart.getTime();
-    const durationMs = end.getTime() - start.getTime();
-    const dayMs = 24 * 60 * 60 * 1000;
-
-    const startHour = startMs / (60 * 60 * 1000);
-    const endHour = startHour + durationMs / (60 * 60 * 1000);
-    
-    // Calculate position relative to view range
-    const viewRange = viewEnd - viewStart;
-    const left = ((startHour - viewStart) / viewRange) * 100;
-    const width = ((endHour - startHour) / viewRange) * 100;
-
-    return `left: ${left}%; width: ${Math.max(width, 0.5)}%;`;
+    const { start, end } = visibleRange(recording);
+    const range = (viewEnd - viewStart) * hourMs;
+    const left = (start - origin - viewStart * hourMs) / range * 100;
+    const width = (end - start) / range * 100;
+    return `left: ${left}%; width: ${Math.min(100-left, Math.max(width, 0.5))}%;`;
   }
 
   function getBlockColor(recording: TimelineItem): string {
@@ -122,12 +127,6 @@
   function formatTime(dateStr: string): string {
     const d = new Date(dateStr);
     return d.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: false });
-  }
-
-  function formatHourMinute(hour: number): string {
-    const h = Math.floor(hour);
-    const min = Math.round((hour - h) * 60);
-    return `${String(h).padStart(2, '0')}:${String(min).padStart(2, '0')}`;
   }
 
   let hoveredRecording = $state<TimelineItem | null>(null);
@@ -163,17 +162,17 @@
       
       // Zoom factor
       const zoomFactor = e.deltaY > 0 ? 0.8 : 1.25;
-      const newRange = Math.max(0.5, Math.min(24, (viewEnd - viewStart) * zoomFactor));
+      const newRange = Math.max(0.5, Math.min(dayHours, (viewEnd - viewStart) * zoomFactor));
       
       // Keep mouse position stable
-      viewStart = Math.max(0, Math.min(24 - newRange, mouseHour - mouseXPercent * newRange));
+      viewStart = Math.max(0, Math.min(dayHours - newRange, mouseHour - mouseXPercent * newRange));
       viewEnd = viewStart + newRange;
-      zoomLevel = 24 / newRange;
+      zoomLevel = dayHours / newRange;
       
       // Notify parent of hour selection change
       if (onHourSelect && newRange <= 1.5) {
         onHourSelect(Math.floor(viewStart));
-      } else if (onHourSelect && newRange >= 24) {
+      } else if (onHourSelect && newRange >= dayHours) {
         onHourSelect(-1);
       }
     } else {
@@ -181,7 +180,7 @@
       const range = viewEnd - viewStart;
       const panAmount = (e.deltaY > 0 ? 1 : -1) * range * 0.1;
       
-      const newStart = Math.max(0, Math.min(24 - range, viewStart + panAmount));
+      const newStart = Math.max(0, Math.min(dayHours - range, viewStart + panAmount));
       viewStart = newStart;
       viewEnd = newStart + range;
     }
@@ -206,7 +205,7 @@
     const rect = timelineEl.getBoundingClientRect();
     if (rect.width <= 0) return;
     const range = viewEnd - viewStart;
-    const newStart = Math.max(0, Math.min(24 - range,
+    const newStart = Math.max(0, Math.min(dayHours - range,
       viewStart - (e.clientX - dragStartX) * range / rect.width));
     viewStart = newStart;
     viewEnd = newStart + range;
@@ -233,33 +232,23 @@
 
   function snapSeekAtHour(hour: number) {
     if (!onSeek || recordings.length === 0) return;
-    const dayStart = new Date(recordings[0].started_at);
-    dayStart.setHours(0, 0, 0, 0);
-    const t = dayStart.getTime() + hour * 60 * 60 * 1000;
-    let best = recordings[0];
-    let bestDist = Infinity;
+    const target = origin + hour * hourMs;
+    let best: TimelineItem | undefined;
+    let distance = Infinity;
     let offsetSec = 0;
     for (const rec of recordings) {
-      const start = new Date(rec.started_at).getTime();
-      const end = new Date(rec.ended_at).getTime();
-      if (t >= start && t <= end) {
-        onSeek(rec, Math.max(0, (t - start) / 1000));
-        return;
-      }
-      const distStart = Math.abs(t - start);
-      const distEnd = Math.abs(t - end);
-      if (distStart < bestDist) {
-        bestDist = distStart;
+      const start = Math.max(origin, Date.parse(rec.started_at));
+      const end = Math.min(limit, Date.parse(rec.ended_at));
+      if (end <= start) continue;
+      const at = Math.min(end - 1, Math.max(start, target));
+      const diff = Math.abs(target - at);
+      if (diff < distance) {
         best = rec;
-        offsetSec = 0;
-      }
-      if (distEnd < bestDist) {
-        bestDist = distEnd;
-        best = rec;
-        offsetSec = Math.max(0, (end - start) / 1000);
+        distance = diff;
+        offsetSec = (at - Date.parse(rec.started_at)) / 1000;
       }
     }
-    onSeek(best, offsetSec);
+    if (best) onSeek(best, offsetSec);
   }
 
   function handleTimelineClick(e: MouseEvent) {
@@ -276,7 +265,7 @@
 
   function resetZoom() {
     viewStart = 0;
-    viewEnd = 24;
+    viewEnd = dayHours;
     zoomLevel = 1;
     if (onHourSelect) onHourSelect(-1);
   }
@@ -284,30 +273,17 @@
   function zoomToHour(hour: number) {
     viewStart = hour;
     viewEnd = hour + 1;
-    zoomLevel = 24;
+    zoomLevel = dayHours;
     if (onHourSelect) onHourSelect(hour);
   }
 
-  // Check if recording is visible in current view
-  function isRecordingVisible(recording: TimelineItem): boolean {
-    const start = new Date(recording.started_at);
-    const end = new Date(recording.ended_at);
-    const dayStart = new Date(start);
-    dayStart.setHours(0, 0, 0, 0);
-    
-    const startHour = (start.getTime() - dayStart.getTime()) / (60 * 60 * 1000);
-    const endHour = startHour + (end.getTime() - start.getTime()) / (60 * 60 * 1000);
-    
-    return endHour > viewStart && startHour < viewEnd;
-  }
-
-  const visibleRecordings = $derived(recordings.filter(isRecordingVisible));
+  const visibleRecordings = $derived(recordings.filter(rec => {
+    const { start, end } = visibleRange(rec);
+    return end > start;
+  }));
 
   function eventHour(event: NvrEvent): number {
-    const start = new Date(event.started_at);
-    const dayStart = new Date(start);
-    dayStart.setHours(0, 0, 0, 0);
-    return wallMsToHour(start.getTime(), dayStart);
+    return wallMsToHour(Date.parse(event.started_at), new Date(origin));
   }
 
   function eventLeft(event: NvrEvent): string {
@@ -371,13 +347,12 @@
             return;
           }
           if (onSeek) {
-            const start = new Date(recording.started_at).getTime();
-            const dayStart = new Date(recording.started_at);
-            dayStart.setHours(0, 0, 0, 0);
+            if (dragMoved) return;
+            const { start, end } = visibleRange(recording);
             const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
-            const ratio = Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width));
-            const dur = (new Date(recording.ended_at).getTime() - start) / 1000;
-            onSeek(recording, ratio * dur);
+            const ratio = rect.width ? Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width)) : 0;
+            const target = Math.min(end - 1, start + ratio * (end - start));
+            onSeek(recording, (target - Date.parse(recording.started_at)) / 1000);
           } else {
             onSelect(recording);
           }
@@ -431,14 +406,14 @@
         </button>
       {/if}
       <button 
-        onclick={(e) => { e.stopPropagation(); zoomLevel = Math.min(24, zoomLevel * 2); viewEnd = viewStart + 24/zoomLevel; }}
+        onclick={(e) => { e.stopPropagation(); zoomLevel = Math.min(dayHours * 2, zoomLevel * 2); viewEnd = Math.min(dayHours, viewStart + dayHours / zoomLevel); }}
         class="btn btn-ghost btn-xs th-bg-primary/80 hover:th-bg-primary"
         title="Zoom in (Ctrl+Scroll)"
       >
         +
       </button>
       <button 
-        onclick={(e) => { e.stopPropagation(); zoomLevel = Math.max(1, zoomLevel / 2); viewEnd = Math.min(24, viewStart + 24/zoomLevel); }}
+        onclick={(e) => { e.stopPropagation(); zoomLevel = Math.max(1, zoomLevel / 2); viewStart = Math.min(viewStart, dayHours - dayHours/zoomLevel); viewEnd = viewStart + dayHours/zoomLevel; }}
         class="btn btn-ghost btn-xs th-bg-primary/80 hover:th-bg-primary"
         title="Zoom out (Ctrl+Scroll)"
       >

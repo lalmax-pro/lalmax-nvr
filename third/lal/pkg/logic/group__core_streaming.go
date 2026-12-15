@@ -11,8 +11,6 @@ package logic
 import (
 	"net"
 
-	"github.com/q191201771/lal/pkg/rtsp"
-
 	"github.com/q191201771/lal/pkg/rtmp"
 	"github.com/q191201771/naza/pkg/nazalog"
 
@@ -56,8 +54,7 @@ func (group *Group) OnReadRtmpAvMsg(msg base.RtmpMsg) {
 func (group *Group) OnSdp(sdpCtx sdp.LogicContext) {
 	group.mutex.Lock()
 	defer group.mutex.Unlock()
-	group.sdpCtx = &sdpCtx
-	group.feedWaitRtspSubSessions()
+	group.publishRtspSdp(sdpCtx)
 	if group.rtsp2RtmpRemuxer != nil {
 		group.rtsp2RtmpRemuxer.OnSdp(sdpCtx)
 	}
@@ -153,8 +150,7 @@ func (group *Group) onRtmpMsgFromRemux(msg base.RtmpMsg) {
 // 输入rtsp(rtp)数据.
 // 来自 remux.Rtmp2RtspRemuxer 的回调.
 func (group *Group) onSdpFromRemux(sdpCtx sdp.LogicContext) {
-	group.sdpCtx = &sdpCtx
-	group.feedWaitRtspSubSessions()
+	group.publishRtspSdp(sdpCtx)
 }
 
 // onRtpPacketFromRemux ...
@@ -441,14 +437,17 @@ func (group *Group) broadcastByRtmpMsg(msg base.RtmpMsg) {
 			}
 		}
 	}
-	if group.stat.VideoCodec == "" {
-		if msg.IsAvcKeySeqHeader() {
-			group.stat.VideoCodec = base.VideoCodecAvc
-		}
-		if hevcSPS != nil {
-			group.stat.VideoCodec = base.VideoCodecHevc
-		}
+	var videoCodec string
+	if msg.IsAvcKeySeqHeader() {
+		videoCodec = base.VideoCodecAvc
+	} else if hevcSPS != nil {
+		videoCodec = base.VideoCodecHevc
 	}
+	if videoCodec != "" && group.stat.VideoCodec != videoCodec {
+		group.stat.VideoCodec = videoCodec
+		group.stat.VideoWidth, group.stat.VideoHeight = 0, 0
+	}
+
 	if group.stat.VideoHeight == 0 || group.stat.VideoWidth == 0 {
 		if msg.IsAvcKeySeqHeader() {
 			sps, _, err := avc.ParseSpsPpsFromSeqHeader(msg.Payload)
@@ -600,10 +599,19 @@ func (group *Group) writev2RtmpSubSessions(bs net.Buffers) {
 
 // ---------------------------------------------------------------------------------------------------------------------
 
-func (group *Group) feedWaitRtspSubSessions() {
-	for session := range group.rtspSubSessionSet {
-		if session.Stage.Load() == rtsp.SubSessionStageReadDescribe {
-			session.FeedSdp(*group.sdpCtx)
+// Each subscriber retains the SDP promised at DESCRIBE, even across publisher
+// replacement. Only clients that have not received an SDP can use the new one.
+func (group *Group) publishRtspSdp(ctx sdp.LogicContext) {
+	group.sdpCtx = &ctx
+	for session, offered := range group.rtspSubSessionSet {
+		if offered == nil {
+			group.rtspSubSessionSet[session] = &ctx
+			session.FeedSdp(ctx)
+			continue
+		}
+		if offered.GetVideoPayloadTypeBase() != ctx.GetVideoPayloadTypeBase() {
+			delete(group.rtspSubSessionSet, session)
+			session.Disconnect()
 		}
 	}
 }

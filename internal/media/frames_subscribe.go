@@ -11,10 +11,16 @@ import (
 	maxlogic "github.com/q191201771/lalmax/logic"
 )
 
+type ingressMessage struct {
+	base.RtmpMsg
+	received time.Time
+	gap      bool
+}
 type embeddedFrameSub struct {
+	lost   bool
 	id     string
 	group  *maxlogic.Group
-	raw    chan base.RtmpMsg
+	raw    chan ingressMessage
 	frames chan MediaFrame
 	errc   chan error
 	mu     sync.Mutex
@@ -41,9 +47,10 @@ func (s *embeddedFrameSub) OnMsg(msg base.RtmpMsg) {
 	}
 	cloned := msg.Clone()
 	select {
-	case s.raw <- cloned:
+	case s.raw <- ingressMessage{cloned, time.Now(), s.lost}:
+		s.lost = false
 	default:
-		// Never block the lalmax OnMsg path.
+		s.lost = true // Mark the next accepted message, not an older queued IDR.
 	}
 }
 
@@ -66,13 +73,46 @@ func (s *embeddedFrameSub) finish(err error) {
 	})
 }
 
-func (s *embeddedFrameSub) convertLoop(h264AccessUnits bool) {
+func (s *embeddedFrameSub) convertLoop(accessUnits bool) {
 	defer close(s.frames)
+	lost := false
+	var last time.Duration
+	var clockSet bool
 	for msg := range s.raw {
-		for _, frame := range rtmpMsgToFramesMode(msg, h264AccessUnits) {
+		lost = lost || msg.gap
+		for _, frame := range rtmpMsgToFramesMode(msg.RtmpMsg, accessUnits) {
+			frame.ReceivedAt, frame.GapBefore = msg.received, lost
+			// Extend RTMP's 32-bit millisecond clock before passing DTS and
+			// signed composition offsets to the writer, including audio near wrap.
+			if accessUnits && !frame.IsSeqHeader {
+				const wrap = (1 << 32) * time.Millisecond
+				stamp := frame.PTS
+				if frame.HasDTS {
+					stamp = frame.DTS
+				}
+				extended := stamp
+				if clockSet {
+					extended += last / wrap * wrap
+					if extended-last > wrap/2 {
+						extended -= wrap
+					} else if last-extended > wrap/2 {
+						extended += wrap
+					}
+				}
+				frame.PTS += extended - stamp
+				if frame.HasDTS {
+					frame.DTS = extended
+				}
+				if !clockSet || frame.HasDTS {
+					last = extended
+					clockSet = true
+				}
+			}
 			select {
 			case s.frames <- frame:
+				lost = false
 			default:
+				lost = true
 			}
 		}
 	}
@@ -94,11 +134,11 @@ func (e *EmbeddedLalmax) SubscribeFrames(ctx context.Context, req SubscribeFrame
 	sub := &embeddedFrameSub{
 		id:     id,
 		group:  group,
-		raw:    make(chan base.RtmpMsg, 64),
+		raw:    make(chan ingressMessage, 64),
 		frames: make(chan MediaFrame, 256),
 		errc:   make(chan error, 1),
 	}
-	go sub.convertLoop(req.H264AccessUnits)
+	go sub.convertLoop(req.VideoAccessUnits || req.H264AccessUnits)
 	group.AddSubscriber(maxlogic.SubscriberInfo{
 		SubscriberID: id,
 		Protocol:     "NVR-RECORD",

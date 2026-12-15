@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/lalmax-pro/lalmax-nvr/internal/config"
 	"github.com/lalmax-pro/lalmax-nvr/internal/media"
 	"github.com/lalmax-pro/lalmax-nvr/internal/model"
 	"github.com/lalmax-pro/lalmax-nvr/internal/storage"
@@ -47,9 +48,13 @@ type flowEngine struct {
 }
 
 type flowRecording struct {
-	Status       string `json:"status"`
-	Paused       bool   `json:"paused"`
-	MergePending int    `json:"merge_pending"`
+	BindingRevision string                     `json:"binding_revision,omitempty"`
+	CommittedStream string                     `json:"committed_stream,omitempty"`
+	AppliedStream   string                     `json:"applied_stream,omitempty"`
+	Progress        *storage.RecordingProgress `json:"progress,omitempty"`
+	Status          string                     `json:"status"`
+	Paused          bool                       `json:"paused"`
+	MergePending    int                        `json:"merge_pending"`
 }
 
 type flowSubstream struct {
@@ -298,7 +303,16 @@ func (h *Handler) buildCameraFlow(r *http.Request, cam *storage.CameraRow, statu
 		resp.Status = string(status)
 	}
 	resp.Recording.Paused = paused
+	if h.camMgr != nil {
+		if cfg := h.camMgr.GetCameraConfig(cam.ID); cfg != nil {
+			resp.Recording.AppliedStream = config.IngestStreamID(*cfg)
+		}
+	}
 	if h.db != nil {
+		if binding, err := h.db.GetBindingByCameraID(r.Context(), cam.ID); err == nil && binding != nil {
+			resp.Recording.CommittedStream = binding.StreamID
+			resp.Recording.BindingRevision = binding.Revision
+		}
 		if n, err := h.db.CountPendingMerges(r.Context(), cam.ID); err == nil {
 			resp.Recording.MergePending = n
 		}
@@ -335,6 +349,11 @@ func (h *Handler) buildCameraFlow(r *http.Request, cam *storage.CameraRow, statu
 	}
 	resp.Source.Active = resp.Source.Status == "active"
 	h.resolveFlowStreamStatus(r.Context(), &resp, mediaInfo)
+	actual := streamID
+	if actual == "" || resp.Path == "direct" {
+		actual = cam.ID
+	}
+	resp.Recording.Progress = h.store.RecordingProgress(cam.ID, actual)
 	resp.Recording.Status = cameraFlowRecordingStatus(status, paused, resp.Path, resp.Media)
 	return resp
 }

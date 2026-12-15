@@ -20,6 +20,7 @@
   let {
     cameraId,
     cameraName,
+    showNameBar = true,
     streamUrl,
     cameraProtocol,
     expanded = false,
@@ -31,6 +32,7 @@
   }: {
     cameraId: string;
     cameraName: string;
+    showNameBar?: boolean;
     streamUrl: string;
     cameraProtocol: string;
     expanded?: boolean;
@@ -504,14 +506,16 @@
     title={dotTitle}
   ></span>
 
-  <!-- Camera name + status bar (bottom) -->
-  <div
-    class="absolute bottom-0 left-0 right-0 bg-gradient-to-t from-black/70 to-transparent px-3 py-2 z-10"
-  >
-    <div class="flex items-center gap-2">
-      <span class="text-white text-sm font-medium truncate">{cameraName || cameraId}</span>
+  {#if showNameBar}
+    <!-- Camera name + status bar (bottom) -->
+    <div
+      class="absolute bottom-0 left-0 right-0 bg-gradient-to-t from-black/70 to-transparent px-3 py-2 z-10"
+    >
+      <div class="flex items-center gap-2">
+        <span class="text-white text-sm font-medium truncate">{cameraName || cameraId}</span>
+      </div>
     </div>
-  </div>
+  {/if}
 
   <!-- Mute/Unmute button (bottom-right, above name bar) -->
   <button

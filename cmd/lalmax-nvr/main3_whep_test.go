@@ -2,12 +2,13 @@ package main
 
 import (
 	"context"
-	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 	"time"
 
+	"github.com/lalmax-pro/lalmax-nvr/internal/adapter/streamhook"
+	"github.com/lalmax-pro/lalmax-nvr/internal/application/gbplay"
 	"github.com/lalmax-pro/lalmax-nvr/internal/config"
 	"github.com/lalmax-pro/lalmax-nvr/internal/gb28181"
 	"github.com/lalmax-pro/lalmax-nvr/internal/model"
@@ -31,100 +32,24 @@ func main3WHEPEvent(stream string) lalmaxserver.HookEvent {
 
 // TestMain3GBWHEPSIPIDValidation covers the numeric-only SIP identifier check.
 func TestMain3GBWHEPSIPIDValidation(t *testing.T) {
-	_, _, ok := splitGBWHEPStreamID("3402000000200000000a:" + main3GBChannelID)
+	_, _, ok := gbplay.ParseChannelID("3402000000200000000a:" + main3GBChannelID)
 	require.False(t, ok)
-	_, _, ok = splitGBWHEPStreamID("short:" + main3GBChannelID)
+	_, _, ok = gbplay.ParseChannelID("short:" + main3GBChannelID)
 	require.False(t, ok)
-	_, _, ok = splitGBWHEPStreamID(main3GBDeviceID)
+	_, _, ok = gbplay.ParseChannelID(main3GBDeviceID)
 	require.False(t, ok)
-	device, channel, ok := splitGBWHEPStreamID(main3GBDeviceID + ":" + main3GBChannelID)
+	device, channel, ok := gbplay.ParseChannelID(main3GBDeviceID + ":" + main3GBChannelID)
 	require.True(t, ok)
 	require.Equal(t, main3GBDeviceID, device)
 	require.Equal(t, main3GBChannelID, channel)
-}
-
-// TestMain3GBWHEPHookDeduplicatesAndCoolsDown covers the in-flight guard, the
-// per-stream cooldown and the INVITE failure warning.
-func TestMain3GBWHEPHookDeduplicatesAndCoolsDown(t *testing.T) {
-	stream := main3GBDeviceID + ":" + main3GBChannelID
-	entered := make(chan struct{}, 1)
-	release := make(chan struct{})
-	hook := newGBWHEPOnDemandHook(
-		func(string, string) bool { return true },
-		func(string, string, string) error {
-			entered <- struct{}{}
-			<-release
-			return nil
-		},
-	)
-	hook.SetEnabled(true)
-
-	require.NoError(t, hook.OnHookEvent(main3WHEPEvent(stream)))
-	select {
-	case <-entered:
-	case <-time.After(10 * time.Second):
-		t.Fatal("on-demand INVITE never started")
-	}
-
-	// A second request while the first INVITE is in flight is ignored.
-	require.NoError(t, hook.OnHookEvent(main3WHEPEvent(stream)))
-
-	close(release)
-	require.Eventually(t, func() bool {
-		hook.mu.Lock()
-		defer hook.mu.Unlock()
-		return len(hook.inFlight) == 0
-	}, 10*time.Second, 5*time.Millisecond)
-
-	// The cooldown window keeps the same stream from being invited again.
-	require.NoError(t, hook.OnHookEvent(main3WHEPEvent(stream)))
-
-	// A failing INVITE is logged, not returned.
-	failing := newGBWHEPOnDemandHook(
-		func(string, string) bool { return true },
-		func(string, string, string) error { return errors.New("invite failed") },
-	)
-	failing.SetEnabled(true)
-	require.NoError(t, failing.OnHookEvent(main3WHEPEvent(
-		main3GBDeviceID+":34020000001320000002")))
-	require.Eventually(t, func() bool {
-		failing.mu.Lock()
-		defer failing.mu.Unlock()
-		return len(failing.inFlight) == 0
-	}, 10*time.Second, 5*time.Millisecond)
-}
-
-// TestMain3GBWHEPHookPrunesRecentEntries covers the recent-entry garbage
-// collection branch once the map grows beyond its soft limit.
-func TestMain3GBWHEPHookPrunesRecentEntries(t *testing.T) {
-	hook := newGBWHEPOnDemandHook(
-		func(string, string) bool { return true },
-		func(string, string, string) error { return nil },
-	)
-	hook.SetEnabled(true)
-
-	stale := time.Now().Add(-10 * time.Minute)
-	hook.mu.Lock()
-	for i := 0; i < 600; i++ {
-		hook.recent["34020000002000000"+string(rune('0'+i%10))+":"+main3GBChannelID+string(rune('a'+i%26))] = stale
-	}
-	hook.mu.Unlock()
-
-	stream := main3GBDeviceID + ":" + main3GBChannelID
-	require.NoError(t, hook.OnHookEvent(main3WHEPEvent(stream)))
-	require.Eventually(t, func() bool {
-		hook.mu.Lock()
-		defer hook.mu.Unlock()
-		return len(hook.recent) < 600
-	}, 10*time.Second, 5*time.Millisecond)
 }
 
 // TestMain3GBWHEPWithMissingDeviceStore covers the guards used when the SIP
 // server has no device store.
 func TestMain3GBWHEPWithMissingDeviceStore(t *testing.T) {
 	app := &App{gb28181Svr: &gb28181.Server{}}
-	require.False(t, app.gbWHEPEligible(main3GBDeviceID, main3GBChannelID))
-	require.ErrorContains(t, app.startGBWHEP(main3GBDeviceID, main3GBChannelID, "stream"), "device store unavailable")
+	require.False(t, testGBOnDemandEligible(app, main3GBDeviceID, main3GBChannelID))
+	require.ErrorContains(t, testGBOnDemandStart(app, main3GBDeviceID, main3GBChannelID, "stream"), "device store unavailable")
 }
 
 // TestMain3GBWHEPOnlineDevice covers the eligibility and INVITE paths for an
@@ -153,11 +78,32 @@ func TestMain3GBWHEPOnlineDevice(t *testing.T) {
 	})
 	store.Store(main3GBDeviceID, device)
 
-	require.True(t, app.gbWHEPEligible(main3GBDeviceID, main3GBChannelID))
-	require.False(t, app.gbWHEPEligible(main3GBDeviceID, "34020000001320000099"))
+	require.True(t, testGBOnDemandEligible(app, main3GBDeviceID, main3GBChannelID))
+	require.False(t, testGBOnDemandEligible(app, main3GBDeviceID, "34020000001320000099"))
 	require.ErrorContains(t,
-		app.startGBWHEP(main3GBDeviceID, "34020000001320000099", "stream"),
+		testGBOnDemandStart(app, main3GBDeviceID, "34020000001320000099", "stream"),
 		"unknown GB28181 channel")
+
+	ctx := context.Background()
+	id := gb28181.StreamID(main3GBDeviceID, main3GBChannelID)
+	const alias = "camera-whep-alias"
+	require.NoError(t, app.db.UpsertCamera(ctx, id, "bound", "gb28181", "h264", "rtsp://127.0.0.1/live/test", "", "", true, "", "", ""))
+	require.NoError(t, app.db.SetCameraStream(ctx, id, alias))
+	started := make(chan gbplay.Target, 2)
+	hook := streamhook.NewGBOnDemand(app.resolveGBOnDemand, func(target gbplay.Target) error {
+		started <- target
+		return nil
+	})
+	hook.SetEnabled(true)
+	for _, streamID := range []string{id, "ordinary-push", alias} {
+		require.NoError(t, hook.OnHookEvent(main3WHEPEvent(streamID)))
+	}
+	select {
+	case got := <-started:
+		require.Equal(t, gbplay.Target{DeviceID: main3GBDeviceID, ChannelID: main3GBChannelID, StreamID: alias}, got)
+	case <-time.After(2 * time.Second):
+		t.Fatal("the production resolver did not forward the bound alias")
+	}
 }
 
 // TestMain3MultiUserLogin covers the users-table authentication closures, which
@@ -183,24 +129,36 @@ func TestMain3MultiUserLogin(t *testing.T) {
 	require.Equal(t, http.StatusOK, rec.Code)
 }
 
-// TestMain3GBWHEPHookIgnoresUnrelatedEvents covers the early returns of the
-// on-demand hook for unrelated hook payloads.
-func TestMain3GBWHEPHookIgnoresUnrelatedEvents(t *testing.T) {
-	called := false
-	hook := newGBWHEPOnDemandHook(
-		func(string, string) bool { called = true; return true },
-		func(string, string, string) error { called = true; return nil },
-	)
-	hook.SetEnabled(true)
-	// Not a WHEP schema.
-	require.NoError(t, hook.OnHookEvent(lalmaxserver.HookEvent{
-		Event:   lalmaxserver.HookEventStreamNotFound,
-		Payload: []byte(`{"app":"live","stream":"a:b","schema":"hls"}`),
+func testGBOnDemandEligible(app *App, dev, ch string) bool {
+	target, err := app.resolveGBOnDemand(context.Background(), dev+":"+ch)
+	return err == nil && target.StreamID != ""
+}
+
+func testGBOnDemandStart(app *App, dev, ch, stream string) error {
+	return app.startGBOnDemand(gbplay.Target{DeviceID: dev, ChannelID: ch, StreamID: stream})
+}
+
+func TestMain3GBLivePlayRouteUsesCurrentSignaling(t *testing.T) {
+	app := main3AuthedApp(t, func(cfg *config.Config) {
+		disabled := false
+		cfg.GB28181.Enabled = &disabled
+	})
+	body := []byte(`{"device_id":"32010000001327000001","channel_id":"34020000001320000001"}`)
+	request := func() *httptest.ResponseRecorder {
+		return main3Request(t, app, http.MethodPost, "/api/gb28181/play", body)
+	}
+	require.Equal(t, http.StatusServiceUnavailable, request().Code)
+
+	enabled := true
+	require.NoError(t, app.RestartGB28181(context.Background(), &config.GB28181Config{
+		Enabled: &enabled, Host: "127.0.0.1", Port: freeTCPPort(t),
+		ID: main3GBDeviceID, MediaIP: "127.0.0.1", Password: "secret",
 	}))
-	// Not the live app.
-	require.NoError(t, hook.OnHookEvent(lalmaxserver.HookEvent{
-		Event:   lalmaxserver.HookEventStreamNotFound,
-		Payload: []byte(`{"app":"vod","stream":"a:b","schema":"whep"}`),
-	}))
-	require.False(t, called)
+	rec := request()
+	require.Equal(t, http.StatusNotFound, rec.Code, rec.Body.String())
+	require.Contains(t, rec.Body.String(), "GB28181 channel not found")
+
+	enabled = false
+	require.NoError(t, app.RestartGB28181(context.Background(), &config.GB28181Config{Enabled: &enabled}))
+	require.Equal(t, http.StatusServiceUnavailable, request().Code)
 }

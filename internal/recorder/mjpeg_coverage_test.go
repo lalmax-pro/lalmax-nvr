@@ -125,11 +125,11 @@ func TestCovMJPEG_WriteFramesEdgeCases(t *testing.T) {
 			SampleInterval: 2,
 			SegmentDur:     time.Nanosecond,
 		}, store)
-		rec.frameCh = make(chan []byte, 8)
-		rec.frameCh <- nil
-		rec.frameCh <- []byte{}
-		rec.frameCh <- jpeg // sequence 1: skipped by sampling
-		rec.frameCh <- jpeg // sequence 2: written, segment immediately due
+		rec.frameCh = make(chan jpegFrame, 8)
+		rec.frameCh <- jpegFrame{}
+		rec.frameCh <- jpegFrame{data: []byte{}}
+		rec.frameCh <- jpegFrame{data: jpeg, captured: time.Now()} // sequence 1: skipped by sampling
+		rec.frameCh <- jpegFrame{data: jpeg, captured: time.Now()} // sequence 2: written, segment immediately due
 		close(rec.frameCh)
 		rec.writeFrames(make(chan struct{}))
 
@@ -142,8 +142,8 @@ func TestCovMJPEG_WriteFramesEdgeCases(t *testing.T) {
 		store := newHJStore(t)
 		store.writeErr = errors.New("write failed")
 		rec := NewMJPEGRecorder(MJPEGConfig{CameraID: "cam-mjpeg-write-err", SegmentDur: time.Hour}, store)
-		rec.frameCh = make(chan []byte, 2)
-		rec.frameCh <- jpeg
+		rec.frameCh = make(chan jpegFrame, 2)
+		rec.frameCh <- jpegFrame{data: jpeg, captured: time.Now()}
 		close(rec.frameCh)
 		rec.writeFrames(make(chan struct{}))
 		require.Zero(t, rec.frameCount)

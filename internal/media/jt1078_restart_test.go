@@ -75,11 +75,10 @@ func TestRestartPreservesJT1078Authorizer(t *testing.T) {
 	// Readiness uses the in-process API; no fixed public ports are needed.
 	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { engine.Server().HTTPHandler().ServeHTTP(w, r) }))
 	defer api.Close()
-	engine.httpEngine, err = NewLalmaxHTTP(LalmaxHTTPConfig{BaseURL: api.URL})
+	engine.LalmaxHTTP, err = NewLalmaxHTTP(LalmaxHTTPConfig{BaseURL: api.URL})
 	if err != nil {
 		t.Fatal(err)
 	}
-	engine.LalmaxHTTP = engine.httpEngine
 	for i := 0; i < 2; i++ {
 		if i == 0 {
 			err = engine.Start(ctx)

@@ -34,11 +34,12 @@ func (a *App) buildRouter() http.Handler {
 		handler.SetSFUSignaling(a.sfuRuntime.signal)
 		handler.SetSFUTicketIssuer(a.sfuRuntime.tickets)
 	}
-	if err := a.wireTranscoding(handler); err != nil {
-		slog.Error("prepare media services", "error", err)
-		return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-			http.Error(w, "internal media registry unavailable", http.StatusServiceUnavailable)
-		})
+	if a.transcodeService != nil {
+		handler.SetTranscodeProbeService(a.transcodeProbe)
+		handler.SetTranscodeService(a.transcodeService)
+		handler.SetTranscodePlayback(a.transcodeAdapter)
+		handler.SetTranscodePlaybackAuthorization(a.mediaAuth)
+		handler.SetDerivedRecorder(a.recTasks)
 	}
 	if a.mediaAuth != nil {
 		handler.SetInternalMediaStreamCheck(a.mediaAuth.InternalPlaybackRequired)
@@ -47,7 +48,8 @@ func (a *App) buildRouter() http.Handler {
 	if a.dlna != nil {
 		handler.SetDLNAApply(a.dlna.Apply)
 	}
-	a.wirePlaybackIntegrations(handler)
+	handler.SetIPTVService(a.iptvSvc)
+	handler.SetEmbyService(a.embySvc)
 	a.apiHandler = handler
 	handler.SetMultiUserAuthMW(a.multiUserMW)
 	handler.SetRestartFunc(func() {
@@ -72,6 +74,8 @@ func (a *App) buildRouter() http.Handler {
 	if a.jt808Svr != nil {
 		handler.SetJT808Server(a.jt808Svr)
 	}
+	handler.SetGBLivePlayback(gbLiveHTTP{app: a})
+	handler.SetGBControls(a.gbControls())
 	handler.SetGB28181Restarter(a)
 	handler.SetVoIPRestarter(a)
 	handler.SetWSManager(a.media.WS())

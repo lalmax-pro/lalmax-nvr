@@ -3,8 +3,10 @@ package storage
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -31,7 +33,7 @@ func scanRecording(r *model.Recording, startedAtStr, endedAtStr, mergeStatusStr 
 	return nil
 }
 
-const recordingSelectCols = `id, camera_id, file_path, format, started_at, ended_at, duration, file_size, frame_count, merged, merge_status, archived, reconnected_at, gap_reason, COALESCE(locked, 0), COALESCE(stream_id, '')`
+const recordingSelectCols = `id, camera_id, file_path, format, started_at, ended_at, duration, file_size, frame_count, merged, merge_status, archived, reconnected_at, gap_reason, COALESCE(locked, 0), COALESCE(stream_id, ''),source_snapshot`
 
 // recordingStreamID is the stream a recording belongs to. Camera-backed
 // recordings fall back to the camera ID so the column is never empty.
@@ -50,28 +52,60 @@ func scanRecordingRow(rows interface {
 }, r *model.Recording) error {
 	var startedAtStr, endedAtStr, mergeStatusStr, reconnectedAtStr sql.NullString
 	var locked int
-	if err := rows.Scan(&r.ID, &r.CameraID, &r.FilePath, &r.Format, &startedAtStr, &endedAtStr, &r.Duration, &r.FileSize, &r.FrameCount, &r.Merged, &mergeStatusStr, &r.Archived, &reconnectedAtStr, &r.GapReason, &locked, &r.StreamID); err != nil {
+	var snapshot sql.NullString
+	if err := rows.Scan(&r.ID, &r.CameraID, &r.FilePath, &r.Format, &startedAtStr, &endedAtStr, &r.Duration, &r.FileSize, &r.FrameCount, &r.Merged, &mergeStatusStr, &r.Archived, &reconnectedAtStr, &r.GapReason, &locked, &r.StreamID, &snapshot); err != nil {
 		return err
 	}
 	if err := scanRecording(r, startedAtStr, endedAtStr, mergeStatusStr, reconnectedAtStr); err != nil {
 		return err
+	}
+	if snapshot.Valid && snapshot.String != "" {
+		if err := json.Unmarshal([]byte(snapshot.String), &r.Source); err != nil {
+			return err
+		}
 	}
 	r.Locked = locked != 0
 	return nil
 }
 
 func (d *DB) InsertRecording(ctx context.Context, r *model.Recording) error {
-	q := `INSERT INTO recordings(id, camera_id, stream_id, file_path, format, started_at, ended_at, duration, file_size, frame_count, merged, merge_status, reconnected_at, gap_reason) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?);`
-	mergeStatus := mergeStatusFromBool(r.Merged)
-	var reconnectedAt interface{}
+	tx, err := d.beginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	archived, _, err := lockCameraArchiveState(ctx, tx, r.CameraID)
+	if err != nil {
+		return err
+	}
+	if _, err := insertRecordingIndex(ctx, tx, r, archived, false); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	d.invalidateRecordingsCache()
+	return nil
+}
+
+func insertRecordingIndex(ctx context.Context, tx *dialectTx, r *model.Recording, archived, ignoreDuplicate bool) (sql.Result, error) {
+	q := `INSERT INTO recordings(id, camera_id, stream_id, file_path, format, started_at, ended_at, duration, file_size, frame_count, merged, merge_status, reconnected_at, gap_reason, archived,source_snapshot) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
+	if ignoreDuplicate {
+		q = strings.Replace(q, "INSERT INTO", "INSERT OR IGNORE INTO", 1)
+	}
+	var reconnectedAt any
 	if !r.ReconnectedAt.IsZero() {
 		reconnectedAt = timeToDB(r.ReconnectedAt)
 	}
-	_, err := d.execContext(ctx, q, r.ID, r.CameraID, recordingStreamID(r), r.FilePath, r.Format, timeToDB(r.StartedAt), timeToDB(r.EndedAt), r.Duration, r.FileSize, r.FrameCount, boolToDBInt(r.Merged), mergeStatus, reconnectedAt, r.GapReason)
-	if err == nil {
-		d.invalidateRecordingsCache()
+	var snapshot any
+	if r.Source != nil {
+		raw, e := json.Marshal(r.Source)
+		if e != nil {
+			return nil, e
+		}
+		snapshot = string(raw)
 	}
-	return err
+	return tx.ExecContext(ctx, q, r.ID, r.CameraID, recordingStreamID(r), r.FilePath, r.Format, timeToDB(r.StartedAt), timeToDB(r.EndedAt), r.Duration, r.FileSize, r.FrameCount, boolToDBInt(r.Merged), mergeStatusFromBool(r.Merged), reconnectedAt, r.GapReason, boolToDBInt(archived), snapshot)
 }
 
 // InsertRecordingWithRetry wraps InsertRecording with retry logic for SQLITE_BUSY errors.
@@ -182,14 +216,7 @@ func (d *DB) listRecordingsUncached(ctx context.Context, filter model.RecordingF
 		where = append(where, "merge_status=?")
 		args = append(args, mergeStatusFromBool(*filter.Merged))
 	}
-	if !filter.StartTime.IsZero() {
-		where = append(where, "started_at>=?")
-		args = append(args, formatTime(filter.StartTime))
-	}
-	if !filter.EndTime.IsZero() {
-		where = append(where, "started_at<=?")
-		args = append(args, formatTime(filter.EndTime))
-	}
+	where, args = recordingTimeBounds(where, args, filter)
 	if filter.Format != "" {
 		where = append(where, "format=?")
 		args = append(args, filter.Format)
@@ -273,14 +300,7 @@ func (d *DB) countRecordingsUncached(ctx context.Context, filter model.Recording
 		where = append(where, "merge_status=?")
 		args = append(args, mergeStatusFromBool(*filter.Merged))
 	}
-	if !filter.StartTime.IsZero() {
-		where = append(where, "started_at>=?")
-		args = append(args, formatTime(filter.StartTime))
-	}
-	if !filter.EndTime.IsZero() {
-		where = append(where, "started_at<=?")
-		args = append(args, formatTime(filter.EndTime))
-	}
+	where, args = recordingTimeBounds(where, args, filter)
 	if filter.Format != "" {
 		where = append(where, "format=?")
 		args = append(args, filter.Format)
@@ -343,14 +363,26 @@ func (d *DB) InsertOrphanRecordings(ctx context.Context, recordings []*model.Rec
 	}
 	defer tx.Rollback()
 
-	q := `INSERT OR IGNORE INTO recordings(id, camera_id, stream_id, file_path, format, started_at, ended_at, duration, file_size, frame_count, merged, merge_status, reconnected_at, gap_reason) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?);`
+	states := make(map[string]bool)
+	var cameraIDs []string
+	for _, r := range recordings {
+		if _, seen := states[r.CameraID]; !seen {
+			cameraIDs = append(cameraIDs, r.CameraID)
+			states[r.CameraID] = false
+		}
+	}
+	// Lock cameras in a stable order when multiple recovery batches overlap.
+	slices.Sort(cameraIDs)
+	for _, id := range cameraIDs {
+		archived, _, err := lockCameraArchiveState(ctx, tx, id)
+		if err != nil {
+			return 0, err
+		}
+		states[id] = archived
+	}
 	inserted := 0
 	for _, r := range recordings {
-		var reconnectedAt interface{}
-		if !r.ReconnectedAt.IsZero() {
-			reconnectedAt = timeToDB(r.ReconnectedAt)
-		}
-		result, err := tx.ExecContext(ctx, q, r.ID, r.CameraID, recordingStreamID(r), r.FilePath, r.Format, timeToDB(r.StartedAt), timeToDB(r.EndedAt), r.Duration, r.FileSize, r.FrameCount, boolToDBInt(r.Merged), mergeStatusFromBool(r.Merged), reconnectedAt, r.GapReason)
+		result, err := insertRecordingIndex(ctx, tx, r, states[r.CameraID], true)
 		if err != nil {
 			return 0, err
 		}
@@ -599,4 +631,20 @@ func (d *DB) UpdateRecordingDuration(ctx context.Context, id string, duration fl
 		d.invalidateRecordingsCache()
 	}
 	return err
+}
+
+func recordingTimeBounds(where []string, args []any, filter model.RecordingFilter) ([]string, []any) {
+	lower, upper := "started_at>=?", "started_at<=?"
+	if filter.Overlap {
+		lower, upper = "ended_at>?", "started_at<?"
+	}
+	if !filter.StartTime.IsZero() {
+		where = append(where, lower)
+		args = append(args, formatTime(filter.StartTime))
+	}
+	if !filter.EndTime.IsZero() {
+		where = append(where, upper)
+		args = append(args, formatTime(filter.EndTime))
+	}
+	return where, args
 }

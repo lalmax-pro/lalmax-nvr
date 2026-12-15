@@ -75,14 +75,12 @@ func TestCovMergeWindows(t *testing.T) {
 		v["ended_at"] = nil
 	})
 
-	// Archived segments are not filtered by the query, so expect all three
-	// pending closed segments (merged/open ones are excluded).
+	// Archived, merged and open segments cannot enter an active merge.
 	segments, err := db.ListMergeableSegments(ctx, "cam1", base.Add(-time.Minute), base.Add(time.Hour))
 	require.NoError(t, err)
-	require.Len(t, segments, 3)
+	require.Len(t, segments, 2)
 	require.Equal(t, "seg-a", segments[0].ID)
-	require.Equal(t, "seg-archived", segments[1].ID)
-	require.Equal(t, "seg-b", segments[2].ID)
+	require.Equal(t, "seg-b", segments[1].ID)
 
 	other, err := db.ListMergeableSegments(ctx, "cam-other", base.Add(-time.Minute), base.Add(time.Hour))
 	require.NoError(t, err)
@@ -91,10 +89,25 @@ func TestCovMergeWindows(t *testing.T) {
 	windows, err := db.ListCameraMergeWindows(ctx, "cam1", 0, time.Hour)
 	require.NoError(t, err)
 	require.Len(t, windows, 1)
-	require.Equal(t, 3, windows[0].SegmentCount, "the archived pending segment is counted too")
+	require.Equal(t, len(segments), windows[0].SegmentCount, "active window must count only eligible active segments")
 	require.Equal(t, string(model.FormatH264), windows[0].Format)
 	require.False(t, windows[0].StartTime.IsZero())
 	require.False(t, windows[0].EndTime.IsZero())
+
+	// One archived segment cannot borrow active peers in the same bucket.
+	archived, err := db.ListArchivedCameraMergeWindows(ctx, "cam1", 0, time.Hour)
+	require.NoError(t, err)
+	require.Empty(t, archived)
+	covInsertRawRecording(t, db, "seg-archived-b", "cam1", base.Add(6*time.Minute), func(v map[string]any) {
+		v["archived"] = 1
+	})
+	archived, err = db.ListArchivedCameraMergeWindows(ctx, "cam1", 0, time.Hour)
+	require.NoError(t, err)
+	require.Len(t, archived, 1)
+	require.Equal(t, 2, archived[0].SegmentCount)
+	active, err := db.ListCameraMergeWindows(ctx, "cam1", 0, time.Hour)
+	require.NoError(t, err)
+	require.Equal(t, windows, active)
 
 	// A large minimum age excludes every window.
 	stale, err := db.ListCameraMergeWindows(ctx, "cam1", 48*time.Hour, time.Hour)
@@ -504,4 +517,54 @@ func TestCovMergeStatsClosedDB(t *testing.T) {
 	require.Error(t, err)
 	_, err = db.GetAllLastRecordingTimes(ctx)
 	require.Error(t, err)
+}
+
+func TestIssue259MergeUTC(t *testing.T) {
+	db := newTestDB(t)
+	ctx := context.Background()
+	covInsertCameraRow(t, db, "cam", "Cam")
+	now := time.Now().UTC()
+	for _, id := range []string{"old", "recent"} {
+		at := now.Add(-6 * time.Minute)
+		if id == "old" {
+			at = now.Add(-2 * time.Hour)
+		}
+		for _, suffix := range []string{"a", "b"} {
+			covInsertRawRecording(t, db, id+suffix, "cam", at, func(v map[string]any) { v["archived"] = 1 })
+		}
+		covInsertRawRecording(t, db, id, "cam", at, nil)
+	}
+	windows, err := db.ListArchivedCameraMergeWindows(ctx, "cam", time.Hour, time.Hour)
+	require.NoError(t, err)
+	require.Len(t, windows, 1)
+	require.WithinDuration(t, now.Add(-2*time.Hour), windows[0].StartTime, time.Second)
+	rows, err := db.ListSingletonPendingRecordings(ctx, "cam", time.Hour, time.Hour)
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	require.Equal(t, "old", rows[0].ID)
+}
+
+func TestIssue259StreamOrphans(t *testing.T) {
+	db := newTestDB(t)
+	ctx := context.Background()
+	covInsertCameraRow(t, db, "cam", "Cam")
+	at := time.Now().UTC().Truncate(time.Hour).Add(-48 * time.Hour)
+	for _, id := range []string{"cam", "derived"} {
+		covInsertRawRecording(t, db, id, "cam", at, func(v map[string]any) { v["stream_id"] = id })
+	}
+	windows, err := db.ListCameraMergeWindows(ctx, "cam", time.Hour, time.Hour)
+	require.NoError(t, err)
+	require.Empty(t, windows)
+	rows, err := db.ListSingletonPendingRecordings(ctx, "cam", time.Hour, time.Hour)
+	require.NoError(t, err)
+	require.Len(t, rows, 2)
+	covInsertRawRecording(t, db, "legacy", "cam", at.Add(time.Minute), func(v map[string]any) { v["stream_id"] = "" })
+	windows, err = db.ListCameraMergeWindows(ctx, "cam", time.Hour, time.Hour)
+	require.NoError(t, err)
+	require.Len(t, windows, 1)
+	require.Equal(t, 2, windows[0].SegmentCount)
+	rows, err = db.ListSingletonPendingRecordings(ctx, "cam", time.Hour, time.Hour)
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	require.Equal(t, "derived", rows[0].ID)
 }

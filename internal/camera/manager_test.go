@@ -1068,7 +1068,7 @@ func TestStartCamera_StartsMediaPullForRTSP(t *testing.T) {
 
 func TestStopCamera_StopsMediaPull(t *testing.T) {
 	mgr, _, _, _ := newTestManager(t)
-	engine := &stubMediaEngine{}
+	engine := &relaySessionEngine{current: "sess-cam-h264"}
 	mgr.SetMediaEngine(engine)
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -1872,4 +1872,174 @@ func TestConcurrentStartCameras(t *testing.T) {
 		require.NoError(t, err)
 	}
 	assert.Equal(t, 3, mgr.RecorderCount())
+}
+
+type relaySessionEngine struct {
+	stubMediaEngine
+	current string
+}
+
+func (e *relaySessionEngine) GetStream(_ context.Context, id string) (*media.StreamInfo, error) {
+	return &media.StreamInfo{StreamID: id, AppName: "live", Publisher: &media.SessionInfo{SessionID: e.current}}, nil
+}
+func TestIssue259DelayedPullStop(t *testing.T) {
+	cm, _, _, _ := newTestManager(t)
+	ctx := context.Background()
+	engine := &relaySessionEngine{current: "replacement"}
+	cm.SetMediaEngine(engine)
+	cam := config.CameraConfig{ID: "pull", Protocol: "rtmp-pull", URL: "rtmp://127.0.0.1/live/pull"}
+	require.NoError(t, cm.startMediaPullLocked(ctx, cam))
+	require.Len(t, engine.startPulls, 1)
+	require.NoError(t, cm.stopMediaPullLocked(ctx, cam.ID))
+	require.Empty(t, engine.stopPulls, "stale cleanup must not stop replacement")
+	require.NoError(t, cm.startMediaPullLocked(ctx, cam))
+	engine.current = "sess-pull"
+	require.NoError(t, cm.stopMediaPullLocked(ctx, cam.ID))
+	require.Equal(t, []string{"pull"}, engine.stopPulls)
+}
+
+func TestIssue259LatePublisherStop(t *testing.T) {
+	cm := cam2NewManager(&config.Config{Cameras: []config.CameraConfig{{ID: "C", StreamID: "A", Protocol: "rtsp", Enabled: true}}})
+	e := &relaySessionEngine{current: "replacement"}
+	cm.SetMediaEngine(e)
+	rec := &cam2Recorder{status: model.StatusRecording}
+	cm.recorders["C"] = rec
+	cm.handleStreamEvent(context.Background(), media.Event{Type: media.EventPublisherStopped, StreamID: "A", SessionID: "old"})
+	require.Same(t, rec, cm.recorders["C"])
+	require.Empty(t, e.stopPulls)
+}
+
+type inheritedRelay struct{ stubMediaEngine }
+
+func (e *inheritedRelay) StopPullSession(_ context.Context, stream, session string) error {
+	e.stopPulls = append(e.stopPulls, stream+":"+session)
+	return nil
+}
+
+func TestIssue259InheritedPull(t *testing.T) {
+	ctx := t.Context()
+	cm, _, db, _ := newTestManager(t)
+	engine := &inheritedRelay{}
+	cm.SetMediaEngine(engine)
+	cam := config.CameraConfig{ID: "A", Protocol: "rtmp-pull", URL: "rtmp://127.0.0.1/live/A", Enabled: true}
+	cm.cfg.Cameras = append(cm.cfg.Cameras, cam)
+	for _, id := range []string{"A", "B"} {
+		require.NoError(t, db.UpsertCamera(ctx, id, id, "rtmp-pull", "h264", "", "", "", true, "", "", ""))
+	}
+	require.NoError(t, db.SetCameraStream(ctx, "A", "A"))
+	require.NoError(t, cm.startMediaPullLocked(ctx, cam))
+	require.Len(t, engine.startPulls, 1)
+	require.NoError(t, db.SetCameraStream(ctx, "A", "Y"))
+	require.NoError(t, db.SetCameraStream(ctx, "B", "A"))
+	require.NoError(t, cm.ArchiveCamera(ctx, "A"))
+	b, err := db.GetStreamBinding(ctx, "A")
+	require.NoError(t, err)
+	require.Equal(t, "B", b.CameraID)
+	require.Empty(t, engine.stopPulls)
+	_, owned := cm.pullSessions.Load([2]string{"A", "A"})
+	require.False(t, owned)
+}
+
+type takeoverEngine struct {
+	lookupErr error
+	active    bool
+	inheritedRelay
+	current string
+}
+
+func (e *takeoverEngine) GetStream(_ context.Context, id string) (*media.StreamInfo, error) {
+	return &media.StreamInfo{StreamID: id, Active: e.active, Publisher: &media.SessionInfo{SessionID: e.current}}, e.lookupErr
+}
+func TestIssue259PullTakeover(t *testing.T) {
+	for _, current := range []string{"sess-A", "replacement", ""} {
+		t.Run("session_"+current, func(t *testing.T) {
+			ctx := t.Context()
+			cm, _, db, _ := newTestManager(t)
+			e := &takeoverEngine{current: current}
+			cm.SetMediaEngine(e)
+			a := config.CameraConfig{ID: "A", Protocol: "rtmp-pull", URL: "rtmp://127.0.0.1/live/A", Enabled: true}
+			b := a
+			b.ID = "B"
+			b.StreamID = "A"
+			cm.cfg.Cameras = append(cm.cfg.Cameras, a, b)
+			for _, id := range []string{"A", "B"} {
+				require.NoError(t, db.UpsertCamera(ctx, id, id, "rtmp-pull", "h264", "", "", "", true, "", "", ""))
+			}
+			require.NoError(t, db.SetCameraStream(ctx, "A", "A"))
+			require.NoError(t, cm.startMediaPullLocked(ctx, a))
+			require.NoError(t, db.SetCameraStream(ctx, "A", "Y"))
+			require.NoError(t, db.SetCameraStream(ctx, "B", "A"))
+			e.startErr = errors.New("in stream already exist at group")
+			require.NoError(t, cm.startMediaPullLocked(ctx, b))
+			require.NoError(t, cm.ArchiveCamera(ctx, "A"))
+			require.Empty(t, e.stopPulls)
+			require.NoError(t, cm.StopCamera(ctx, "B"))
+			require.NoError(t, cm.StopCamera(ctx, "B"))
+			if current == "sess-A" {
+				require.Equal(t, []string{"A:sess-A"}, e.stopPulls)
+			} else {
+				require.Empty(t, e.stopPulls)
+			}
+		})
+	}
+}
+
+func TestIssue259RelayRecovery(t *testing.T) {
+	for _, mode := range []string{"rtsp", "timeout", "retry_stop", "replacement"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx := t.Context()
+			cm, _, db, _ := newTestManager(t)
+			e := &takeoverEngine{}
+			cm.SetMediaEngine(e)
+			w := recorder.NewGroupWriter(nil, db, nil, nil, time.Hour)
+			defer w.Close()
+			cm.SetGroupWriter(w)
+			proto, url := "rtmp-pull", "rtmp://127.0.0.1/live/A"
+			if mode == "rtsp" {
+				proto, url = "rtsp", "rtsp://127.0.0.1:15554/source"
+			}
+			a := config.CameraConfig{ID: "A", Protocol: proto, URL: url, Encoding: "h264", Enabled: true}
+			b := a
+			b.ID = "B"
+			b.StreamID = "A"
+			cm.cfg.Cameras = append(cm.cfg.Cameras, a, b)
+			for _, id := range []string{"A", "B"} {
+				require.NoError(t, db.UpsertCamera(ctx, id, id, proto, "h264", "", "", "", true, "", "", ""))
+			}
+			require.NoError(t, db.SetCameraStream(ctx, "A", "A"))
+			require.NoError(t, cm.StartCamera(ctx, "A"))
+			require.NoError(t, db.SetCameraStream(ctx, "A", "Y"))
+			require.NoError(t, db.SetCameraStream(ctx, "B", "A"))
+			e.active = true
+			e.current = "sess-A"
+			if mode != "rtsp" {
+				e.lookupErr = context.DeadlineExceeded
+				require.NoError(t, cm.ArchiveCamera(ctx, "A"))
+				e.startErr = errors.New("in stream already exist at group")
+				if mode != "retry_stop" {
+					e.lookupErr = nil
+				}
+				if mode == "replacement" {
+					e.current = "replacement"
+				}
+			}
+			require.NoError(t, cm.StartCamera(ctx, "B"))
+			require.Empty(t, e.stopPulls)
+			if mode == "rtsp" || mode == "timeout" {
+				session, ok := cm.pullSessions.Load([2]string{"B", "A"})
+				require.True(t, ok)
+				require.Equal(t, "sess-A", session)
+			}
+			if mode == "retry_stop" {
+				require.ErrorIs(t, cm.StopCamera(ctx, "B"), context.DeadlineExceeded)
+				e.lookupErr = nil
+			}
+			require.NoError(t, cm.StopCamera(ctx, "B"))
+			if mode == "replacement" {
+				require.Empty(t, e.stopPulls)
+			} else {
+				require.Equal(t, []string{"A:sess-A"}, e.stopPulls)
+			}
+		})
+	}
 }

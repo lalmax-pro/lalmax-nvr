@@ -11,11 +11,11 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/q191201771/lalmax/gb28181/mpegps"
-
 	"github.com/pion/rtp"
 	"github.com/q191201771/lal/pkg/base"
 	"github.com/q191201771/lal/pkg/logic"
+	"github.com/q191201771/lalmax/gb28181/mpegps"
+	"github.com/q191201771/lalmax/recordaudio"
 	"github.com/q191201771/naza/pkg/nazalog"
 )
 
@@ -35,6 +35,8 @@ type Conn struct {
 	conn       net.Conn
 	r          io.Reader
 	check      bool
+	raw        recordaudio.Publisher
+	videoClock bool
 	demuxer    *mpegps.PsDemuxer
 	streamName string
 	lalServer  logic.ILalServer
@@ -71,7 +73,19 @@ func NewConn(conn net.Conn, observer IGbObserver, lal logic.ILalServer) *Conn {
 		done:      make(chan struct{}),
 	}
 
+	c.demuxer.OnPrivate96 = func(b []byte, pts uint64) {
+		origin := c.videoFrame.initDts
+		if !c.videoClock {
+			origin = pts
+		}
+		if c.raw.Send(c.streamName, "gb96", int64(pts)-int64(origin), b) && !c.videoClock {
+			c.videoClock = true
+			c.videoFrame.initDts = origin
+			c.videoFrame.initPts = origin
+		}
+	}
 	c.demuxer.OnFrame = c.OnFrame
+	c.demuxer.OnVideoNalu = c.onFrame
 
 	return c
 }
@@ -115,6 +129,7 @@ func (c *Conn) Serve() (err error) {
 
 	var expectedSSRC uint32
 	var loggedMismatch bool
+	var seq psSequence
 	for {
 		if c.readTimeout > 0 {
 			c.conn.SetReadDeadline(time.Now().Add(c.readTimeout))
@@ -228,7 +243,9 @@ func (c *Conn) Serve() (err error) {
 			if c.psDumpFile != nil {
 				c.psDumpFile.WriteWithType(pkt.Payload, base.DumpTypePsRtpData)
 			}
-			c.demuxer.Input(pkt.Payload)
+			if seq.accept(pkt.SequenceNumber, pkt.Payload, c.demuxer) {
+				c.demuxer.Input(pkt.Payload)
+			}
 		}
 	}
 }
@@ -265,6 +282,10 @@ func (c *Conn) Demuxer(data []byte) error {
 }
 
 func (c *Conn) OnFrame(frame []byte, cid mpegps.PsStreamType, pts uint64, dts uint64) {
+	c.onFrame(frame, cid, pts, dts, false)
+}
+
+func (c *Conn) onFrame(frame []byte, cid mpegps.PsStreamType, pts uint64, dts uint64, continues bool) {
 	if c.lalSession == nil {
 		return
 	}
@@ -301,14 +322,16 @@ func (c *Conn) OnFrame(frame []byte, cid mpegps.PsStreamType, pts uint64, dts ui
 		c.lalSession.FeedAvPacket(pkt)
 
 	} else {
-		if c.videoFrame.initPts == 0 {
+		if !c.videoClock {
+			c.videoClock = true
 			c.videoFrame.initPts = pts
-		}
-
-		if c.videoFrame.initDts == 0 {
 			c.videoFrame.initDts = dts
 		}
 
+		if dts < c.videoFrame.initDts || pts < c.videoFrame.initPts {
+			c.videoFrame.initDts = dts
+			c.videoFrame.initPts = pts
+		}
 		// 塞入lal中
 		c.videoFrame.pts = pts - c.videoFrame.initPts
 		c.videoFrame.dts = dts - c.videoFrame.initDts
@@ -317,6 +340,7 @@ func (c *Conn) OnFrame(frame []byte, cid mpegps.PsStreamType, pts uint64, dts ui
 		pkt.Timestamp = int64(c.videoFrame.dts)
 		pkt.Pts = int64(c.videoFrame.pts)
 		pkt.Payload = frame
+		pkt.VideoAccessUnitContinues = continues
 		c.lalSession.FeedAvPacket(pkt)
 	}
 }
@@ -358,4 +382,34 @@ func splitPsPackets(data []byte) [][]byte {
 	packets = append(packets, data[start:])
 
 	return packets
+}
+
+// A late packet cannot repair a PS group already handed to the demuxer.
+type psSequence struct {
+	seen, waiting bool
+	last          uint16
+}
+
+func (q *psSequence) accept(seq uint16, b []byte, d *mpegps.PsDemuxer) bool {
+	if q.seen {
+		if seq == q.last || q.last-seq < 128 {
+			return false
+		}
+		if seq != q.last+1 {
+			if !q.waiting {
+				nazalog.Warnf("GB28181 PS discontinuity: last=%d received=%d; waiting for clean random access", q.last, seq)
+			}
+			d.Discontinuity()
+			q.waiting = true
+		}
+	}
+	q.last = seq
+	q.seen = true
+	if q.waiting {
+		if !bytes.HasPrefix(b, []byte{0, 0, 1, 0xba}) {
+			return false
+		}
+		q.waiting = false
+	}
+	return true
 }

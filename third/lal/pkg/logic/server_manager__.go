@@ -722,8 +722,7 @@ func (sm *ServerManager) OnNewRtspSubSessionPlay(session *rtsp.SubSession) error
 	defer sm.mutex.Unlock()
 
 	group := sm.getOrCreateGroup(session.AppName(), session.StreamName())
-	group.HandleNewRtspSubSessionPlay(session)
-	return nil
+	return group.HandleNewRtspSubSessionPlay(session)
 }
 
 func (sm *ServerManager) OnDelRtspSubSession(session *rtsp.SubSession) {

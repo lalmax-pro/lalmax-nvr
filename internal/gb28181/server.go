@@ -51,6 +51,14 @@ func NewServer(cfg *Config, mediaEngine media.Engine, db storage.GB28181Reposito
 
 // NewServerChecked binds UDP and TCP before reporting the SIP service ready.
 func NewServerChecked(cfg *Config, mediaEngine media.Engine, db storage.GB28181Repository) (*Server, error) {
+	return NewServerWithRecoveryGuard(cfg, mediaEngine, db, nil)
+}
+
+// RecoveryGuard is installed before listeners start. A read failure defers
+// recovery; false without an error retires the obsolete demand.
+type RecoveryGuard func(context.Context, PlayInput) (bool, error)
+
+func NewServerWithRecoveryGuard(cfg *Config, mediaEngine media.Engine, db storage.GB28181Repository, guard RecoveryGuard) (*Server, error) {
 	hub := NewWSHub()
 	store := NewDeviceStore(db, hub)
 
@@ -105,6 +113,7 @@ func NewServerChecked(cfg *Config, mediaEngine media.Engine, db storage.GB28181R
 	}
 
 	api = NewGB28181API(cfg, store, client, mediaEngine)
+	api.recoveryGuard = guard
 	api.svr = s
 	s.gb = api
 
@@ -636,6 +645,7 @@ func (s *Server) ListDevices() []map[string]interface{} {
 		streams = s.gb.streams
 	}
 	s.store.RangeDevices(func(deviceID string, dev *Device) bool {
+		route := dev.messagingSnapshot()
 		channels := make([]map[string]interface{}, 0)
 		dev.Channels.Range(func(k, v any) bool {
 			ch := v.(*Channel)
@@ -648,7 +658,13 @@ func (s *Server) ListDevices() []map[string]interface{} {
 			if found && session.InternalID != "" {
 				streamID = session.InternalID
 			}
+			request, playRequested := dev.liveRequests.Load(ch.ChannelID)
+			if playRequested && !found && !route.online {
+				v, watched := dev.liveOfflineViewers.Load(ch.ChannelID)
+				playRequested = watched && v.(liveViewerEvidence).request == request && time.Now().Before(v.(liveViewerEvidence).until)
+			}
 			chInfo := map[string]interface{}{
+				"play_requested": playRequested,
 				"channel_id": ch.ChannelID,
 				"name":       ch.Name,
 				"is_playing": state.State == "playing" && !state.DialogClosed,
@@ -669,6 +685,7 @@ func (s *Server) ListDevices() []map[string]interface{} {
 			chInfo["stop_state"] = state.State
 			chInfo["dialog_closed"] = state.DialogClosed
 			chInfo["cleanup_pending"] = state.Retryable
+			chInfo["media_stopped"] = state.MediaStopped
 			if found && state.MediaStopped {
 				chInfo["media_active"] = false
 			}
@@ -679,8 +696,8 @@ func (s *Server) ListDevices() []map[string]interface{} {
 		// Get device info from database
 		deviceInfo := map[string]interface{}{
 			"device_id":  deviceID,
-			"is_online":  dev.IsOnline,
-			"address":    dev.Address,
+			"is_online":  route.online,
+			"address":    route.address,
 			"gb_version": string(dev.GBVersion),
 			"channels":   channels,
 		}

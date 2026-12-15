@@ -84,7 +84,14 @@ export interface ArchiveListResponse {
 
 // --- Recordings ---
 
-export async function listRecordings(params: {
+export type RecordingScope = { archived?: boolean; stream_id?: string };
+
+function applyScope(q: URLSearchParams, scope: RecordingScope) {
+  if (scope.archived !== undefined) q.set('archived', String(scope.archived));
+  if (scope.stream_id) q.set('stream_id', scope.stream_id);
+}
+
+export async function listRecordings(params: RecordingScope & {
   camera_id?: string;
   format?: string;
   merged?: boolean;
@@ -95,7 +102,6 @@ export async function listRecordings(params: {
   sort_by?: string;
   order?: string;
   search?: string;
-  archived?: boolean;
   signal?: AbortSignal;
 } = {}): Promise<RecordingListResponse> {
   const queryParams = new URLSearchParams();
@@ -110,7 +116,7 @@ export async function listRecordings(params: {
   if (params.sort_by) queryParams.set('sort_by', params.sort_by);
   if (params.order) queryParams.set('order', params.order);
   if (params.search) queryParams.set('search', params.search);
-  if (params.archived !== undefined) queryParams.set('archived', String(params.archived));
+  applyScope(queryParams, params);
 
   const query = queryParams.toString();
   const endpoint = query ? `/recordings?${query}` : '/recordings';
@@ -184,20 +190,24 @@ export async function getRecordingsTimeline(
   cameraId: string,
   start: string,
   end: string,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  scope: RecordingScope = {}
 ): Promise<TimelineEntry[]> {
   const q = new URLSearchParams({ camera_id: cameraId, start, end });
+  applyScope(q, scope);
   const res = await apiRequest<{ entries: TimelineEntry[] }>(`/recordings/timeline?${q}`, { signal });
   return res.entries || [];
 }
 
-export function getVodPlaylistUrl(cameraId: string, start: string, end: string): string {
+export function getVodPlaylistUrl(cameraId: string, start: string, end: string, scope: RecordingScope = {}): string {
   const q = new URLSearchParams({ start, end });
+  applyScope(q, scope);
   return `/api/cameras/${encodeURIComponent(cameraId)}/playback/playlist.m3u8?${q}`;
 }
 
-export function getVodExportUrl(cameraId: string, start: string, end: string): string {
+export function getVodExportUrl(cameraId: string, start: string, end: string, scope: RecordingScope = {}): string {
   const q = new URLSearchParams({ start, end });
+  applyScope(q, scope);
   const creds = getCredentials();
   if (creds) q.set('token', btoa(`${creds.username}:${creds.password}`));
   return `/api/cameras/${encodeURIComponent(cameraId)}/playback/export.m3u8?${q}`;

@@ -2,6 +2,8 @@ package recorder
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"sync/atomic"
 	"testing"
@@ -209,4 +211,36 @@ func TestScheduler_PlanOffStopsTask(t *testing.T) {
 
 	s.check(ctx)
 	require.False(t, tasks.Running("bare-push"))
+}
+
+func TestIssue259RTSPMode(t *testing.T) {
+	db := newSchedulerTestDB(t)
+	ctx := context.Background()
+	srv := newTestRTSPServer(t)
+	defer srv.close()
+	api := httptest.NewServer(http.NotFoundHandler())
+	defer api.Close()
+	engine, err := media.NewLalmaxHTTP(media.LalmaxHTTPConfig{BaseURL: api.URL})
+	require.NoError(t, err)
+	tasks := NewTaskManager(engine, newHXStore(t), nil, nil, nil, time.Hour)
+	defer tasks.StopAll()
+	tasks.SetRecordingRoute("", "rtsp", true)
+	tasks.SetOwnerFunc(func(string) StreamOwner { return StreamOwner{CameraID: "cam", Encoding: "h264", RTSPURL: srv.rtspURL} })
+	planner := NewRecordingPlanner(db)
+	tasks.SetPlanMode(planner.Mode)
+	s := NewRecordingScheduler(db)
+	s.SetPlanner(planner)
+	s.SetTasks(tasks)
+	s.SetAliveStreams(func(context.Context) ([]string, error) { return []string{"cam"}, nil })
+	for _, mode := range []string{storage.RecordingModeAdaptive, storage.RecordingModeContinuous, storage.RecordingModeAdaptive} {
+		require.NoError(t, db.UpsertRecordingPlan(ctx, &storage.RecordingPlan{StreamID: "cam", Enabled: true, Mode: mode}))
+		require.NoError(t, planner.Refresh(ctx))
+		s.check(ctx)
+		rec := tasks.Recorder("cam")
+		require.NotNil(t, rec)
+		srv.waitPlay(t, 3*time.Second)
+		require.Equal(t, mode == storage.RecordingModeAdaptive, rec.(*H264Recorder).cfg.Adaptive != nil)
+		s.check(ctx)
+		require.Same(t, rec, tasks.Recorder("cam"))
+	}
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"hash/fnv"
 	"log/slog"
 	"net/url"
 	"strings"
@@ -30,6 +31,7 @@ func escapeLike(input string) string {
 }
 
 type DB struct {
+	relayLocks   [128]sync.Mutex
 	path         string
 	driver       DatabaseDriver
 	db           *sql.DB
@@ -38,6 +40,28 @@ type DB struct {
 	notifyEvent  func(model.Event)
 	notifyEventM sync.Mutex
 	recCache     recordingsQueryCache
+}
+
+// LockRelayStream orders relay cleanup against claims of the same stream.
+// Take it before opening a transaction; never hold SQL resources across engine calls.
+func (d *DB) LockRelayStream(stream string) func() {
+	h := fnv.New32a()
+	_, _ = h.Write([]byte(stream))
+	mu := &d.relayLocks[h.Sum32()%uint32(len(d.relayLocks))]
+	mu.Lock()
+	return mu.Unlock
+}
+
+// Restore and legacy import discover the stream IDs inside their transaction.
+func (d *DB) lockAllRelays() func() {
+	for i := range d.relayLocks {
+		d.relayLocks[i].Lock()
+	}
+	return func() {
+		for i := range d.relayLocks {
+			d.relayLocks[i].Unlock()
+		}
+	}
 }
 
 // DB returns the underlying *sql.DB for advanced queries.
@@ -210,6 +234,9 @@ func (d *DB) Init(ctx context.Context) error {
 		return err
 	}
 	if _, err := d.execContext(ctx, recSQL); err != nil {
+		return err
+	}
+	if err := d.initMergeReceipts(ctx); err != nil {
 		return err
 	}
 	// GB28181 tables
@@ -425,6 +452,12 @@ func (d *DB) Init(ctx context.Context) error {
 		FOREIGN KEY (camera_id) REFERENCES cameras(id)
 	);`
 	if _, err := d.execContext(ctx, streamBindingsSQL); err != nil {
+		return err
+	}
+	if _, err := d.execContext(ctx, "ALTER TABLE stream_bindings ADD COLUMN binding_revision VARCHAR(36) NOT NULL DEFAULT ''"); err != nil {
+		return err
+	}
+	if _, err := d.execContext(ctx, "ALTER TABLE recordings ADD COLUMN source_snapshot TEXT"); err != nil {
 		return err
 	}
 	_, _ = d.execContext(ctx, "CREATE INDEX IF NOT EXISTS idx_stream_bindings_camera ON stream_bindings(camera_id)")
@@ -738,7 +771,12 @@ func (d *DB) Init(ctx context.Context) error {
 			}
 		}
 	}
-	_, _ = d.execContext(ctx, "UPDATE schema_meta SET value='33' WHERE key='schema_version'")
+	// Migration v33 → v34: record manual camera pause separately from stream plans.
+	// New and existing databases both use the same idempotent migration.
+	if _, err := d.execContext(ctx, `ALTER TABLE cameras ADD COLUMN manual_recording_paused INTEGER NOT NULL DEFAULT 0`); err != nil {
+		return err
+	}
+	_, _ = d.execContext(ctx, "UPDATE schema_meta SET value='34' WHERE key='schema_version'")
 	return nil
 
 }

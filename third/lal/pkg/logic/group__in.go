@@ -289,6 +289,16 @@ func (group *Group) DelRtmpPullSession(session *rtmp.PullSession) {
 func (group *Group) DelRtspPullSession(session *rtsp.PullSession) {
 	group.mutex.Lock()
 	defer group.mutex.Unlock()
+	// One clean DESCRIBE/SETUP for a replacement source on a previously
+	// healthy connection is not a network-error retry. Rate-limit the
+	// allowance so an unstable SSRC cannot bypass the configured budget.
+	proxy := group.pullProxy
+	now := time.Now()
+	if proxy.rtspSession == session && session.SourceChanged() &&
+		proxy.startCount > 0 && now.Sub(proxy.lastRTPRefresh) >= 5*time.Second {
+		proxy.startCount--
+		proxy.lastRTPRefresh = now
+	}
 	group.delPullSession(session)
 
 	var info base.PullStopInfo

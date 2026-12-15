@@ -3,6 +3,7 @@ package mpegps
 //单元来源于https://github.com/yapingcat/gomedia
 import (
 	"errors"
+
 	"github.com/q191201771/lal/pkg/avc"
 	"github.com/q191201771/lal/pkg/hevc"
 	"github.com/q191201771/naza/pkg/nazalog"
@@ -24,6 +25,13 @@ func newPsStream(sid uint8, cid PsStreamType) *psStream {
 	}
 }
 func (p *psStream) setCid(cid PsStreamType) {
+	if p.cid == cid {
+		return
+	}
+	if p.cid == PsStreamH264 || p.cid == PsStreamH265 {
+		p.clearBuf()
+		p.pts, p.dts = 0, 0
+	}
 	p.cid = cid
 }
 
@@ -32,11 +40,16 @@ func (p *psStream) clearBuf() {
 }
 
 type PsDemuxer struct {
-	streamMap map[uint8]*psStream
-	pkg       *PsPacket
-	mpeg1     bool
-	cache     []byte
-	OnFrame   func(frame []byte, cid PsStreamType, pts uint64, dts uint64)
+	needRandomAccess bool
+	streamMap        map[uint8]*psStream
+	pkg              *PsPacket
+	mpeg1            bool
+	cache            []byte
+	OnPrivate96      func([]byte, uint64)
+	OnFrame          func(frame []byte, cid PsStreamType, pts uint64, dts uint64)
+	// OnVideoNalu receives the existing per-NAL output instead of OnFrame
+	// when installed, with a hint for the WebRTC RTP marker.
+	OnVideoNalu func(nal []byte, cid PsStreamType, pts, dts uint64, continues bool)
 	//解ps包过程中，解码回调psm，system header，pes包等
 	//decodeResult 解码ps包时的产生的错误
 	//这个回调主要用于debug，查看是否ps包存在问题
@@ -237,6 +250,10 @@ func (psDemuxer *PsDemuxer) guessCodecid(stream *psStream) {
 
 func (psDemuxer *PsDemuxer) demuxPespacket(stream *psStream, pes *PesPacket) error {
 	switch stream.cid {
+	case 0x96:
+		if stream.sid >= 0xc0 && stream.sid <= 0xdf && psDemuxer.OnPrivate96 != nil {
+			psDemuxer.OnPrivate96(pes.PesPayload, pes.Pts/90)
+		}
 	case PsStreamAac, PsStreamG711A, PsStreamG711U:
 		return psDemuxer.demuxAudio(stream, pes)
 	case PsStreamH264, PsStreamH265:
@@ -267,30 +284,7 @@ func (psDemuxer *PsDemuxer) demuxH26x(stream *psStream, pes *PesPacket) error {
 	} else if stream.pts == pes.Pts || pes.Pts == 0 {
 		stream.streamBuf = append(stream.streamBuf, pes.PesPayload...)
 	} else {
-		start, sc := FindStartCode(stream.streamBuf, 0)
-		for start >= 0 && start < len(stream.streamBuf) {
-			end, sc2 := FindStartCode(stream.streamBuf, start+int(sc))
-			if end < 0 {
-				end = len(stream.streamBuf)
-			}
-			if stream.cid == PsStreamH264 {
-				naluType := H264NaluType(stream.streamBuf[start:])
-				if naluType != avc.NaluTypeAud {
-					if psDemuxer.OnFrame != nil {
-						psDemuxer.OnFrame(stream.streamBuf[start:end], stream.cid, stream.pts/90, stream.dts/90)
-					}
-				}
-			} else if stream.cid == PsStreamH265 {
-				naluType := H265NaluType(stream.streamBuf[start:])
-				if naluType != hevc.NaluTypeAud {
-					if psDemuxer.OnFrame != nil {
-						psDemuxer.OnFrame(stream.streamBuf[start:end], stream.cid, stream.pts/90, stream.dts/90)
-					}
-				}
-			}
-			start = end
-			sc = sc2
-		}
+		psDemuxer.emitVideoNALs(stream)
 		stream.streamBuf = nil
 		stream.streamBuf = append(stream.streamBuf, pes.PesPayload...)
 		stream.pts = pes.Pts
@@ -298,4 +292,162 @@ func (psDemuxer *PsDemuxer) demuxH26x(stream *psStream, pes *PesPacket) error {
 	}
 
 	return nil
+}
+
+// Emit the buffered PTS group without changing the per-NAL output used by
+// the remuxer. Only the optional callback receives the RTP boundary hint.
+func (psDemuxer *PsDemuxer) emitVideoNALs(stream *psStream) {
+	// Some PS senders switch elementary video without writing another PSM.
+	// Decide on the assembled PTS group before parsing any NAL with the old
+	// codec. A complete parameter-set + random-access group is required;
+	// slices, AUD, or a single apparent parameter set are not enough.
+	codec, first := videoRandomAccessCodec(stream.streamBuf)
+	if psDemuxer.needRandomAccess {
+		if codec == PsStreamUnknow {
+			return
+		}
+		stream.streamBuf = stream.streamBuf[first:]
+		first = 0
+		psDemuxer.needRandomAccess = false
+	}
+	if codec != PsStreamUnknow && codec != stream.cid {
+		nazalog.Infof("GB28181 PS video codec changed in-band: stream_id=%#x from=%#x to=%#x", stream.sid, stream.cid, codec)
+		stream.cid = codec
+		// If the source reused the previous PTS, don't relabel any old
+		// NALs that preceded the new parameter sets in this group.
+		stream.streamBuf = stream.streamBuf[first:]
+	}
+	lastRTPNalu := -1
+	if psDemuxer.OnVideoNalu != nil {
+		lastRTPNalu = lastVideoRTPNalu(stream.streamBuf, stream.cid)
+	}
+	start, sc := FindStartCode(stream.streamBuf, 0)
+	for start >= 0 && start < len(stream.streamBuf) {
+		end, sc2 := FindStartCode(stream.streamBuf, start+int(sc))
+		if end < 0 {
+			end = len(stream.streamBuf)
+		}
+		nal := stream.streamBuf[start:end]
+		isAUD := (stream.cid == PsStreamH264 && H264NaluType(nal) == avc.NaluTypeAud) ||
+			(stream.cid == PsStreamH265 && H265NaluType(nal) == hevc.NaluTypeAud)
+		if !isAUD {
+			if psDemuxer.OnVideoNalu != nil {
+				psDemuxer.OnVideoNalu(nal, stream.cid, stream.pts/90, stream.dts/90, start < lastRTPNalu)
+			} else if psDemuxer.OnFrame != nil {
+				psDemuxer.OnFrame(nal, stream.cid, stream.pts/90, stream.dts/90)
+			}
+		}
+		start = end
+		sc = sc2
+	}
+}
+
+func videoRandomAccessCodec(buf []byte) (PsStreamType, int) {
+	const (
+		avcSPS = 1 << iota
+		avcPPS
+		avcIDR
+		hevcVPS
+		hevcSPS
+		hevcPPS
+		hevcIRAP
+	)
+	const avcSets = avcSPS | avcPPS
+	const hevcSets = hevcVPS | hevcSPS | hevcPPS
+	flags := 0
+	avcStart, hevcStart := -1, -1
+	start, sc := FindStartCode(buf, 0)
+	for start >= 0 {
+		header := start + int(sc)
+		next, nextSC := FindStartCode(buf, header)
+		end := next
+		if end < 0 {
+			end = len(buf)
+		}
+		nalu := buf[header:end]
+		if len(nalu) >= 2 && nalu[0]&0x80 == 0 {
+			if nalu[0]&0x60 != 0 {
+				switch avc.ParseNaluType(nalu[0]) {
+				case avc.NaluTypeSps, avc.NaluTypePps:
+					if avcStart < 0 {
+						avcStart = start
+					}
+					if avc.ParseNaluType(nalu[0]) == avc.NaluTypeSps {
+						flags |= avcSPS
+					} else {
+						flags |= avcPPS
+					}
+				case avc.NaluTypeIdrSlice:
+					if flags&avcSets == avcSets {
+						flags |= avcIDR
+					}
+				}
+			}
+			// Only base-layer HEVC with a valid temporal_id_plus1 qualifies.
+			if len(nalu) >= 3 && nalu[0]&1 == 0 && nalu[1]&0xf8 == 0 && nalu[1]&7 != 0 {
+				switch kind := hevc.ParseNaluType(nalu[0]); kind {
+				case hevc.NaluTypeVps, hevc.NaluTypeSps, hevc.NaluTypePps:
+					if hevcStart < 0 {
+						hevcStart = start
+					}
+					flags |= hevcVPS << (kind - hevc.NaluTypeVps)
+				default:
+					if kind >= 16 && kind <= 21 && flags&hevcSets == hevcSets {
+						flags |= hevcIRAP
+					}
+				}
+			}
+		}
+		start, sc = next, nextSC
+	}
+	switch flags & (avcIDR | hevcIRAP) {
+	case avcIDR:
+		return PsStreamH264, avcStart
+	case hevcIRAP:
+		return PsStreamH265, hevcStart
+	default:
+		return PsStreamUnknow, 0
+	}
+}
+
+// Parameter sets become RTMP sequence headers, AUD is skipped, and SEI is
+// filtered by the WHEP packers. None can carry this access unit's marker.
+func lastVideoRTPNalu(buf []byte, cid PsStreamType) int {
+	last := -1
+	for start, sc := FindStartCode(buf, 0); start >= 0; start, sc = FindStartCode(buf, start+int(sc)) {
+		header := buf[start+int(sc):]
+		if len(header) == 0 {
+			break
+		}
+		if cid == PsStreamH264 {
+			switch avc.ParseNaluType(header[0]) {
+			case avc.NaluTypeAud, avc.NaluTypeSps, avc.NaluTypePps, avc.NaluTypeSei:
+				continue
+			}
+		} else {
+			if len(header) < 2 {
+				break
+			}
+			switch hevc.ParseNaluType(header[0]) {
+			case hevc.NaluTypeAud, hevc.NaluTypeVps, hevc.NaluTypeSps, hevc.NaluTypePps, hevc.NaluTypeSei, hevc.NaluTypeSeiSuffix:
+				continue
+			}
+		}
+		last = start
+	}
+	return last
+}
+
+// Discontinuity discards partial PES and access units, retaining only the map.
+// Never join the tail of a lost IDR to a later packet.
+func (d *PsDemuxer) Discontinuity() {
+	d.pkg = new(PsPacket)
+	d.cache = nil
+	d.verifyBuf = nil
+	d.needRandomAccess = true
+	for _, s := range d.streamMap {
+		s.streamBuf = nil
+		s.pts = 0
+		s.dts = 0
+	}
 }

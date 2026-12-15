@@ -947,3 +947,21 @@ func TestStartAcceptLoopRejectsConnectionsAfterStop(t *testing.T) {
 	client.Close()
 	s.Stop()
 }
+
+func TestIssue259GrantLifetime(t *testing.T) {
+	const ch = "1003_1"
+	s := &Server{terminals: map[string]*Terminal{"1003": {Online: true, Authenticated: true}}}
+	s.grant(grantLive, ch)
+	_, first := s.PublicationGrant(ch)
+	s.grant(grantLive, ch)
+	if _, id := s.PublicationGrant(ch); id != first || id == 0 {
+		t.Fatal("refresh lost grant")
+	}
+	s.revoke(grantLive, ch)
+	s.grant(grantPB, ch)
+	s.revoke(grantPB, ch)
+	s.grant(grantLive, ch)
+	if dst, id := s.PublicationGrant(ch); dst != ch || id == first {
+		t.Fatal("old grant reused")
+	}
+}

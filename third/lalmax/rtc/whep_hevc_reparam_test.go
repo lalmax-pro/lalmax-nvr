@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"testing"
 
+	"github.com/pion/webrtc/v4"
 	"github.com/q191201771/lal/pkg/base"
 	"github.com/q191201771/lal/pkg/hevc"
 )
@@ -58,6 +59,55 @@ func TestWHEPLegacyHEVCInSessionPPSUpdate(t *testing.T) {
 			conn.sendMediaMessage(base.RtmpMsg{Header: header, Payload: truncated}, false)
 			if !bytes.Equal(encoder.pps, changedPPS) {
 				t.Fatal("truncated input replaced the valid PPS")
+			}
+		})
+	}
+}
+
+func TestWHEPCodecSwitchRetiresNegotiatedTrack(t *testing.T) {
+	for _, tc := range []struct {
+		name, mime string
+		same, next byte
+	}{
+		{"H264_to_H265", webrtc.MimeTypeH264, base.RtmpAvcKeyFrame, base.RtmpHevcKeyFrame},
+		{"H265_to_H264", webrtc.MimeTypeH265, base.RtmpHevcKeyFrame, base.RtmpAvcKeyFrame},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			track, err := webrtc.NewTrackLocalStaticRTP(webrtc.RTPCodecCapability{MimeType: tc.mime}, "video", "test")
+			if err != nil {
+				t.Fatal(err)
+			}
+			newSession := func() *whepSession {
+				return &whepSession{videoTrack: track, msgChan: make(chan base.RtmpMsg, 4),
+					done: make(chan struct{}), closeChan: make(chan bool, 1)}
+			}
+			msg := func(codec, packetType byte) base.RtmpMsg {
+				return base.RtmpMsg{Header: base.RtmpHeader{MsgTypeId: base.RtmpTypeIdVideo},
+					Payload: []byte{codec, packetType, 0, 0, 0, 1}}
+			}
+			live := newSession()
+			live.OnMsg(msg(tc.same, 0))
+			if live.closing.Load() || len(live.msgChan) != 1 {
+				t.Fatal("same-codec sequence header must still be forwarded")
+			}
+			live.OnMsg(msg(tc.next, 1))
+			if live.closing.Load() || len(live.msgChan) != 1 {
+				t.Fatal("unannounced different-codec frame was forwarded or closed the session")
+			}
+			live.replayPending.Store(true)
+			live.OnMsg(msg(tc.next, 0))
+			if !live.closing.Load() || len(live.msgChan) != 1 {
+				t.Fatal("codec change during replay did not close the old viewer before enqueueing")
+			}
+			select {
+			case <-live.done:
+			default:
+				t.Fatal("old WHEP session did not signal shutdown")
+			}
+			snapshot := newSession()
+			snapshot.sendMediaMessage(msg(tc.next, 0), true)
+			if !snapshot.closing.Load() {
+				t.Fatal("cached codec disagrees with SDP but old WHEP session stayed open")
 			}
 		})
 	}

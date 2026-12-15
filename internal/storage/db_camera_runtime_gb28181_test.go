@@ -138,11 +138,18 @@ func TestCheckCameraStreamBinding(t *testing.T) {
 	require.ErrorIs(t, db.CheckCameraStreamBinding(ctx, id, id), ErrCameraStreamBindingChanged)
 
 	// Older cameras can have a binding index entry and no stream ID in extras.
+	require.NoError(t, db.UnbindStreamFromCamera(ctx, id))
 	require.NoError(t, db.BindStreamToCamera(ctx, id, id))
 	require.NoError(t, db.CheckCameraStreamBinding(ctx, id, id))
 
 	// A stale index entry must not override an explicit stream ID in extras.
 	require.NoError(t, db.SaveCameraExtras(ctx, config.CameraConfig{ID: id, StreamID: alias}))
+	require.NoError(t, db.CheckCameraStreamBinding(ctx, id, id), "stale ordinary save cannot change ownership")
+	// Simulate an inconsistent pre-upgrade database, not a regular settings write.
+	raw, err := marshalCameraExtras(config.CameraConfig{ID: id, StreamID: alias})
+	require.NoError(t, err)
+	_, err = db.execContext(ctx, "UPDATE cameras SET extras_json=? WHERE id=?", raw, id)
+	require.NoError(t, err)
 	require.ErrorIs(t, db.CheckCameraStreamBinding(ctx, id, id), ErrCameraStreamBindingChanged)
 	require.NoError(t, db.BindStreamToCamera(ctx, alias, id))
 	require.NoError(t, db.CheckCameraStreamBinding(ctx, id, alias))

@@ -4,7 +4,9 @@ export interface GB28181Channel {
   channel_id: string;
   name?: string;
   is_playing?: boolean;
+  play_requested?: boolean;
   media_active?: boolean;
+  media_stopped?: boolean;
   stop_state?: 'playing' | 'stop_pending' | 'cleanup_pending' | 'cleanup_failed' | 'stopped';
   dialog_closed?: boolean;
   cleanup_pending?: boolean;
@@ -13,11 +15,11 @@ export interface GB28181Channel {
   encode_type?: string;
 }
 
-export function gb28181CleanupLabel(state: GB28181Channel['stop_state']): string | undefined {
+export function gb28181CleanupLabel(state: GB28181Channel['stop_state'], offlineMediaStopped = false): string | undefined {
   switch (state) {
-    case 'stop_pending': return '停止中';
-    case 'cleanup_pending': return '会话清理待完成';
-    case 'cleanup_failed': return '会话清理失败';
+    case 'stop_pending': return offlineMediaStopped ? '本地已停流' : '停止中';
+    case 'cleanup_pending': return offlineMediaStopped ? '本地已停流' : '会话清理待完成';
+    case 'cleanup_failed': return offlineMediaStopped ? '本地已停流' : '会话清理失败';
   }
 }
 

@@ -121,7 +121,7 @@ type Group struct {
 	rtmpSubSessionSet    map[*rtmp.ServerSession]struct{}
 	httpflvSubSessionSet map[*httpflv.SubSession]struct{}
 	httptsSubSessionSet  map[*httpts.SubSession]struct{}
-	rtspSubSessionSet    map[*rtsp.SubSession]struct{} // 注意，使用这个容器时，一定要注意 session 的 Stage 属性
+	rtspSubSessionSet    map[*rtsp.SubSession]*sdp.LogicContext // SDP promised at DESCRIBE; nil while waiting
 	hlsSubSessionSet     map[*hls.SubSession]struct{}
 	// push
 	pushEnable    bool
@@ -167,7 +167,7 @@ func NewGroup(appName string, streamName string, config *Config, option GroupOpt
 		rtmpSubSessionSet:          make(map[*rtmp.ServerSession]struct{}),
 		httpflvSubSessionSet:       make(map[*httpflv.SubSession]struct{}),
 		httptsSubSessionSet:        make(map[*httpts.SubSession]struct{}),
-		rtspSubSessionSet:          make(map[*rtsp.SubSession]struct{}),
+		rtspSubSessionSet:          make(map[*rtsp.SubSession]*sdp.LogicContext),
 		hlsSubSessionSet:           make(map[*hls.SubSession]struct{}),
 		rtmpGopCache:               remux.NewGopCache("rtmp", uk, config.RtmpConfig.GopNum, config.RtmpConfig.SingleGopMaxFrameNum),
 		httpflvGopCache:            remux.NewGopCache("httpflv", uk, config.HttpflvConfig.GopNum, config.HttpflvConfig.SingleGopMaxFrameNum),

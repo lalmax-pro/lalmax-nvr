@@ -1,5 +1,10 @@
 # Configuration Reference
 
+> External recording migration: `media.recording_route` defaults to `auto` (RTMP, HTTP-FLV, HTTP-fMP4). Explicitly set `rtsp` for validated RTSP-only or adaptive plans. For audio-enabled auto tasks, missing audio blocks recording unless `media.recording_audio: allow_video_only` is set. Check actual media endpoints before rollout.
+
+> Set `media.recording_engine: legacy` for a verified older external engine to exclude fMP4 and reject explicit fMP4 routes. Use `v4` or omit the field to probe all three candidates. This is an operator-selected capability class, not automatic version detection.
+
+
 lalmax-nvr uses a YAML file for all modules. Layers, ports, and data paths: [Architecture](architecture.md). Install: [Getting Started](getting-started.md).
 
 Example file: [`config/config.example.yaml`](../../config/config.example.yaml). The binary default is `config/lalmax-nvr.yaml`.
@@ -587,6 +592,10 @@ HLS playback is independent of recording pulls: disabling `hls.enabled` or using
 - **Type**: string
 - **Default**: `"http://127.0.0.1:12090"`
 - **Description**: lalmax HTTP API address
+
+In `embedded` mode, `media.lalmax_http_addr` is the NVR’s internal control URL and must reach the embedded lalmax listener (normally `lalmax.http_config.http_listen_addr` in the media JSON). If the listener binds only to `127.0.0.1:12090`, use `http://127.0.0.1:12090` for the internal URL, not the LAN IP. Configure the public playback address separately in `media.lalmax_public_url`.
+
+If the media startup probe fails, the startup log shows the listener, probe endpoint, and failure cause. `/api/readyz` returns HTTP 503 while the management UI and liveness endpoint `/api/health` remain available.
 
 ### `media.lalmax_public_url`
 - **Type**: string

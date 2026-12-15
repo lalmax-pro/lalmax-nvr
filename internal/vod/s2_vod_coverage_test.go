@@ -279,15 +279,15 @@ func TestS2BoxWriterFailurePaths(t *testing.T) {
 			func(w *mp4.Writer) error { return writeFtyp(w, "h264") },
 			func(w *mp4.Writer) error { return writeFtyp(w, "h265") },
 			func(w *mp4.Writer) error { return writeInitMoov(w, h264) },
-			func(w *mp4.Writer) error { return writeInitMvhd(w) },
-			func(w *mp4.Writer) error { return writeInitTrak(w, h264) },
-			func(w *mp4.Writer) error { return writeInitMdia(w, h264) },
-			func(w *mp4.Writer) error { return writeInitMinf(w, h265) },
-			func(w *mp4.Writer) error { return writeInitStbl(w, h264) },
-			func(w *mp4.Writer) error { return writeInitStbl(w, h265) },
+			func(w *mp4.Writer) error { return writeInitMvhd(w, audioTrackID) },
+			func(w *mp4.Writer) error { return writeInitTrak(w, h264, videoTrackID) },
+			func(w *mp4.Writer) error { return writeInitMdia(w, h264, videoTrackID) },
+			func(w *mp4.Writer) error { return writeInitMinf(w, h265, videoTrackID) },
+			func(w *mp4.Writer) error { return writeInitStbl(w, h264, videoTrackID) },
+			func(w *mp4.Writer) error { return writeInitStbl(w, h265, videoTrackID) },
 			func(w *mp4.Writer) error { return writeH264Entry(w, h264) },
 			func(w *mp4.Writer) error { return writeH265Entry(w, h265) },
-			func(w *mp4.Writer) error { return writeMvex(w) },
+			func(w *mp4.Writer) error { return writeMvex(w, false) },
 		}
 		for _, call := range calls {
 			err := call(mp4.NewWriter(&s2FailSeeker{allowed: budget}))

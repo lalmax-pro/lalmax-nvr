@@ -14,6 +14,7 @@
   let {
     cameraId,
     cameraName,
+    showNameBar = true,
     expanded = false,
     tabVisible = true,
     whepUrl = '',
@@ -22,6 +23,7 @@
   }: {
     cameraId: string;
     cameraName: string;
+    showNameBar?: boolean;
     expanded?: boolean;
     tabVisible?: boolean;
     whepUrl?: string;
@@ -532,7 +534,12 @@ let destroyed = false;
           videoEl.srcObject = current;
         }
         videoEl.play().catch(() => {});
-        if (event.track.kind === 'video') watchFirstVideoFrame(peerConnection, epoch);
+        if (event.track.kind === 'video') {
+          watchFirstVideoFrame(peerConnection, epoch);
+          event.track.addEventListener('ended', () => {
+            if (isCurrent(peerConnection)) scheduleReconnect();
+          }, { once: true });
+        }
       };
 
       // Handle connection state changes
@@ -580,6 +587,7 @@ let destroyed = false;
             break;
           case 'closed':
             stopQualityStats?.();
+            scheduleReconnect();
             break;
         }
       };
@@ -833,15 +841,17 @@ let destroyed = false;
     title={dotTitle}
   ></span>
 
-  <!-- Camera name bar -->
-  <div
-    class="absolute bottom-0 left-0 right-0 bg-gradient-to-t from-black/70 to-transparent px-3 py-2 z-10"
-  >
-    <div class="flex items-center gap-2">
-      <span class="text-white text-sm font-medium truncate">{cameraName || cameraId}</span>
-      <span class="text-white/50 text-xs">WebRTC</span>
+  {#if showNameBar}
+    <!-- Camera name bar -->
+    <div
+      class="absolute bottom-0 left-0 right-0 bg-gradient-to-t from-black/70 to-transparent px-3 py-2 z-10"
+    >
+      <div class="flex items-center gap-2">
+        <span class="text-white text-sm font-medium truncate">{cameraName || cameraId}</span>
+        <span class="text-white/50 text-xs">WebRTC</span>
+      </div>
     </div>
-  </div>
+  {/if}
 
   <!-- Mute/Unmute button -->
   <button

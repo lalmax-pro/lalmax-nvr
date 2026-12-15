@@ -5,6 +5,7 @@ import (
 	"context"
 	"net"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -783,7 +784,7 @@ func TestPublishBareNALGetsStartCode(t *testing.T) {
 	}
 	got := session.(*fakePub).snapshot()
 	if len(got) != 1 || !bytes.Equal(got[0].Payload, []byte{0x00, 0x00, 0x00, 0x01, 0x67, 0x42}) {
-		t.Fatalf("payload=%x", got)
+		t.Fatalf("payload=%v", got)
 	}
 }
 
@@ -806,5 +807,375 @@ func TestRawG711HiSiliconEnvelope(t *testing.T) {
 				t.Fatalf("got % x; want % x", got, tc.want)
 			}
 		})
+	}
+}
+
+type playbackGrant struct{}
+
+func (playbackGrant) AllowStream(string) bool        { return true }
+func (playbackGrant) Publication(name string) string { return "jt-playback-" + name }
+
+func TestIssue259PlaybackPublication(t *testing.T) {
+	host := newFakeHost()
+	s := NewServer(":0", host)
+	defer s.Shutdown()
+	s.SetAuthorizer(AnyAuthorizer(NewAllowlistAuthorizer([]string{"1003_1"}), playbackGrant{}))
+	s.handleDatagram(encodePacket(t, Packet{Flag: Flag{V: 2, CC: 1, M: 1, PT: PTH264}, Sim: "1003", LogicChannel: 1, DataType: DataTypeI, SubcontractType: SubcontractTypeAtomic, Timestamp: 50, Body: []byte{0, 0, 0, 1, 0x65}}))
+	if host.pub("1003_1") != nil || host.pub("jt-playback-1003_1") == nil {
+		t.Fatal("terminal playback entered live group")
+	}
+}
+
+// Establish that the preceding epoch has actually reached the publisher
+// before testing a transition; queued packets are no longer grandfathered.
+func waitPublication(t *testing.T, host *fakeHost, name string, count int) {
+	t.Helper()
+	for deadline := time.Now().Add(time.Second); time.Now().Before(deadline); time.Sleep(time.Millisecond) {
+		if p := host.pub(name); p != nil && len(p.snapshot()) >= count {
+			return
+		}
+	}
+	t.Fatal("missing publication before transition", name)
+}
+
+func TestIssue259UDPBoundary(t *testing.T) {
+	host := newFakeHost()
+	s := NewServer(":0", host)
+	defer s.Shutdown()
+	s.SetAuthorizer(playbackGrant{})
+	send := func(seq uint16, part SubcontractType, value byte) {
+		s.handleDatagram(encodePacket(t, Packet{Flag: Flag{V: 2, CC: 1, M: 1, PT: PTG711A}, Sim: "1003", LogicChannel: 1, Seq: seq, DataType: DataTypeA, SubcontractType: part, Timestamp: uint64(value) * 20, Body: []byte{value}}))
+	}
+	send(65532, SubcontractTypeFirst, 1)
+	send(65534, SubcontractTypeLast, 3)   // missing middle
+	send(65533, SubcontractTypeMiddle, 2) // late
+	send(65535, SubcontractTypeAtomic, 4)
+	send(0, SubcontractTypeAtomic, 5)
+	send(65535, SubcontractTypeAtomic, 4) // duplicate after wrap
+	send(1, SubcontractTypeAtomic, 6)
+	waitPublication(t, host, "jt-playback-1003_1", 3)
+	s.SetAuthorizer(NewAllowlistAuthorizer([]string{"1003_1"}))
+	send(2, SubcontractTypeAtomic, 7) // delayed playback must not become live
+	if host.pub("1003_1") != nil {
+		t.Fatal("late playback became live")
+	}
+	pub := host.pub("jt-playback-1003_1")
+	if pub == nil {
+		t.Fatal("playback not published")
+	}
+	for until := time.Now().Add(time.Second); time.Now().Before(until); time.Sleep(time.Millisecond) {
+		a := pub.snapshot()
+		if len(a) > 0 && a[len(a)-1].Payload[0] == 6 {
+			if len(a) != 3 || a[0].Payload[0] != 4 || a[1].Payload[0] != 5 {
+				t.Fatalf("unexpected output: %+v", a)
+			}
+			return
+		}
+	}
+	t.Fatal("no clean recovery after loss")
+}
+
+func TestIssue259UDPReuse(t *testing.T) {
+	s := NewServer(":0", newFakeHost(), WithUDP("127.0.0.1:0", time.Second))
+	defer s.Shutdown()
+	now := time.Now()
+	p := Packet{Sim: "1003", LogicChannel: 1, DataType: DataTypeI, Seq: 10}
+	if !s.acceptUDP("old", "jt-playback-1003_1", p, now, udpGrant{}) {
+		t.Fatal("first grant refused")
+	}
+	p.Seq++
+	if s.acceptUDP("old", "1003_1", p, now.Add(time.Millisecond), udpGrant{}) {
+		t.Fatal("changed purpose on a hot endpoint")
+	}
+	if !s.acceptUDP("new", "1003_1", p, now.Add(2*time.Millisecond), udpGrant{}) {
+		t.Fatal("independent live endpoint blocked")
+	}
+	s.expireUDPFlows(now.Add(2 * time.Second))
+	if len(s.udpFlows) != 0 || !s.acceptUDP("old", "1003_1", p, now.Add(3*time.Second), udpGrant{}) {
+		t.Fatal("quiet sender could not start a fresh session")
+	}
+}
+
+type rotatingGrant struct{ serial int }
+
+func (g *rotatingGrant) AllowStream(string) bool                    { return true }
+func (g *rotatingGrant) PublicationGrant(name string) (string, int) { return name, g.serial }
+
+func TestIssue259UDPGrantABA(t *testing.T) {
+	for _, dynamic := range []bool{false, true} {
+		host := newFakeHost()
+		s := NewServer(":0", host)
+		defer s.Shutdown()
+		send := func(peer string, seq uint16, value byte) {
+			s.handleDatagramFrom(peer, encodePacket(t, Packet{Flag: Flag{V: 2, CC: 1, M: 1, PT: PTG711A}, Sim: "1003", LogicChannel: 1, Seq: seq, DataType: DataTypeA, SubcontractType: SubcontractTypeAtomic, Timestamp: uint64(seq) * 20, Body: []byte{value}}))
+		}
+		live := NewAllowlistAuthorizer([]string{"1003_1"})
+		g := &rotatingGrant{1}
+		if dynamic {
+			s.SetAuthorizer(AnyAuthorizer(live, g))
+		} else {
+			s.SetAuthorizer(live)
+		}
+		send("old", 1, 1)
+		waitPublication(t, host, "1003_1", 1)
+		if dynamic {
+			// Control-plane transitions can occur without a single intervening packet.
+			g.serial = 3
+		} else {
+			s.SetAuthorizer(playbackGrant{})
+			send("playback", 100, 2)
+			s.SetAuthorizer(live)
+		}
+		send("new", 20, 4)
+		send("old", 3, 5)
+		send("new", 21, 6)
+		pub := host.pub("1003_1")
+		if pub == nil {
+			t.Fatal("no live publication")
+		}
+		deadline := time.Now().Add(time.Second)
+		for {
+			packets := pub.snapshot()
+			if len(packets) > 0 && packets[len(packets)-1].Payload[0] == 6 {
+				if len(packets) != 3 || packets[0].Payload[0] != 1 || packets[1].Payload[0] != 4 {
+					t.Fatalf("dynamic=%t: unexpected live sequence: %+v", dynamic, packets)
+				}
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatal("new sender blocked")
+			}
+			time.Sleep(time.Millisecond)
+		}
+	}
+}
+
+type channelGrant bool
+
+func (channelGrant) AllowStream(string) bool { return true }
+func (g channelGrant) Publication(name string) string {
+	if g && name == "1003_1" {
+		return "jt-playback-" + name
+	}
+	return name
+}
+func TestIssue259TCPChannelIsolation(t *testing.T) {
+	for _, playback := range []bool{false, true} {
+		host := newFakeHost()
+		s := NewServer(":0", host)
+		s.SetAuthorizer(channelGrant(playback))
+		a, b := net.Pipe()
+		defer b.Close()
+		b.SetDeadline(time.Now().Add(4 * time.Second))
+		done := make(chan struct{})
+		go func() { defer close(done); s.handleConn(context.Background(), a) }()
+		send := func(channel uint8, n byte) {
+			raw := encodePacket(t, Packet{Flag: Flag{V: 2, CC: 1, M: 1, PT: PTG711A}, Sim: "1003", LogicChannel: channel, Seq: uint16(n), DataType: DataTypeA, SubcontractType: SubcontractTypeAtomic, Timestamp: uint64(n) * 20, Body: []byte{n}})
+			if _, err := b.Write(raw); err != nil {
+				t.Fatal(err)
+			}
+		}
+		wait := func(name string, n int) *fakePub {
+			deadline := time.Now().Add(time.Second)
+			for time.Now().Before(deadline) {
+				if p := host.pub(name); p != nil && len(p.snapshot()) == n {
+					return p
+				}
+				time.Sleep(time.Millisecond)
+			}
+			t.Fatalf("missing %d packets for %s", n, name)
+			return nil
+		}
+		old, target := "1003_1", "jt-playback-1003_1"
+		if playback {
+			old, target = target, old
+		}
+		send(1, 1)
+		send(2, 1)
+		first := wait(old, 1)
+		wait("1003_2", 1)
+		s.SetAuthorizer(channelGrant(!playback))
+		send(1, 2)
+		send(1, 3)
+		send(2, 2)
+		wait("1003_2", 2)
+		s.SetAuthorizer(channelGrant(playback))
+		send(1, 4)
+		send(2, 3)
+		wait("1003_2", 3)
+		if host.pub(target) != nil || len(first.snapshot()) != 1 || host.pub(old) != nil {
+			t.Fatal("old channel survived or was relabeled")
+		}
+		b.Close()
+		<-done
+		s.Shutdown()
+	}
+}
+
+type silentGrant struct{ serial atomic.Int32 }
+
+func (*silentGrant) AllowStream(string) bool { return true }
+func (g *silentGrant) PublicationGrant(name string) (string, int) {
+	if name != "1003_1" {
+		return name, 1
+	}
+	n := int(g.serial.Load())
+	if n == 2 {
+		return "jt-playback-" + name, n
+	}
+	return name, n
+}
+func TestIssue259TCPGrantABA(t *testing.T) {
+	host := newFakeHost()
+	s := NewServer(":0", host)
+	defer s.Shutdown()
+	grant := &silentGrant{}
+	grant.serial.Store(1)
+	s.SetAuthorizer(grant)
+	connect := func() net.Conn {
+		a, b := net.Pipe()
+		b.SetDeadline(time.Now().Add(5 * time.Second))
+		go s.handleConn(context.Background(), a)
+		return b
+	}
+	old := connect()
+	defer old.Close()
+	fresh := connect()
+	defer fresh.Close()
+	send := func(c net.Conn, channel uint8, n byte) {
+		raw := encodePacket(t, Packet{Flag: Flag{V: 2, CC: 1, M: 1, PT: PTG711A}, Sim: "1003", LogicChannel: channel, Seq: uint16(n), DataType: DataTypeA, SubcontractType: SubcontractTypeAtomic, Timestamp: uint64(n) * 20, Body: []byte{n}})
+		if _, err := c.Write(raw); err != nil {
+			t.Fatal(err)
+		}
+	}
+	wait := func(name string, want ...byte) {
+		deadline := time.Now().Add(time.Second)
+		for time.Now().Before(deadline) {
+			if p := host.pub(name); p != nil {
+				var got []byte
+				for _, v := range p.snapshot() {
+					got = append(got, v.Payload...)
+				}
+				if len(got) >= len(want) {
+					if !bytes.Equal(got, want) {
+						t.Fatalf("%s received %v, want %v", name, got, want)
+					}
+					return
+				}
+			}
+			time.Sleep(time.Millisecond)
+		}
+		t.Fatal("timed out", name, want)
+	}
+	send(old, 1, 1)
+	send(old, 2, 1)
+	wait("1003_1", 1)
+	wait("1003_2", 1)
+	grant.serial.Store(2)
+	send(old, 2, 2)
+	wait("1003_2", 1, 2)
+	grant.serial.Store(3)
+	send(fresh, 1, 4)
+	wait("1003_1", 1, 4)
+	send(old, 1, 5)
+	send(old, 2, 6)
+	wait("1003_2", 1, 2, 6)
+	grant.serial.Store(3)
+	send(fresh, 1, 7)
+	wait("1003_1", 1, 4, 7)
+}
+
+func TestIssue259GrantPublication(t *testing.T) {
+	for _, mode := range []string{"udp", "peer", "tcp"} {
+		t.Run(mode, func(t *testing.T) {
+			host := newFakeHost()
+			s := NewServer(":0", host)
+			defer s.Shutdown()
+			g := &silentGrant{}
+			g.serial.Store(1)
+			s.SetAuthorizer(g)
+			connect := func() net.Conn {
+				a, b := net.Pipe()
+				b.SetDeadline(time.Now().Add(4 * time.Second))
+				go s.handleConn(context.Background(), a)
+				return b
+			}
+			packet := func(n byte, ts uint64, part SubcontractType) []byte {
+				return encodePacket(t, Packet{Flag: Flag{V: 2, CC: 1, M: 1, PT: PTG711A}, Sim: "1003", LogicChannel: 1, Seq: uint16(n), Timestamp: ts, DataType: DataTypeA, SubcontractType: part, Body: []byte{n}})
+			}
+			wait := func(last byte) []base.AvPacket {
+				deadline := time.Now().Add(time.Second)
+				for time.Now().Before(deadline) {
+					if pub := host.pub("1003_1"); pub != nil {
+						v := pub.snapshot()
+						if len(v) > 0 && bytes.Equal(v[len(v)-1].Payload, []byte{last}) {
+							return v
+						}
+					}
+					time.Sleep(time.Millisecond)
+				}
+				t.Fatal("publication timeout")
+				return nil
+			}
+			if mode == "tcp" {
+				old, fresh := connect(), connect()
+				defer old.Close()
+				defer fresh.Close()
+				for i := 0; i < 2; i++ {
+					if _, err := old.Write(packet(byte(i+1), 120000+uint64(i)*20, SubcontractTypeAtomic)); err != nil {
+						t.Fatal(err)
+					}
+				}
+				wait(2)
+				g.serial.Store(2)
+				g.serial.Store(3)
+				for i := 0; i < 3; i++ {
+					if _, err := fresh.Write(packet(byte(i+3), uint64(i)*20, SubcontractTypeAtomic)); err != nil {
+						t.Fatal(err)
+					}
+				}
+				v := wait(5)
+				if len(v) != 5 || v[3].Timestamp-v[2].Timestamp != 20 || v[4].Timestamp-v[3].Timestamp != 20 {
+					t.Fatalf("clock: %+v", v)
+				}
+				return
+			}
+			s.handleDatagramFrom("old", packet(10, 1000, SubcontractTypeFirst))
+			if mode == "udp" {
+				g.serial.Store(2)
+				g.serial.Store(3)
+			}
+			s.handleDatagramFrom("new", packet(11, 1000, SubcontractTypeLast))
+			s.handleDatagramFrom("new", packet(12, 1020, SubcontractTypeAtomic))
+			if v := wait(12); len(v) != 1 {
+				t.Fatalf("mixed fragments: %+v", v)
+			}
+		})
+	}
+}
+
+func TestIssue259QueuedGrant(t *testing.T) {
+	host := newFakeHost()
+	s := NewServer(":0", host)
+	defer s.Shutdown()
+	g := &silentGrant{}
+	g.serial.Store(1)
+	s.SetAuthorizer(g)
+	name, old := s.destination("1003_1")
+	pub, err := host.AddCustomizePubSession(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ch := make(chan Packet, 2)
+	pkt := Packet{Sim: "1003", LogicChannel: 1, DataType: DataTypeA, Flag: Flag{PT: PTG711A}, SubcontractType: SubcontractTypeAtomic, Body: []byte{1}, grant: old, server: s}
+	ch <- pkt
+	g.serial.Store(3)
+	_, pkt.grant = s.destination("1003_1")
+	pkt.Body = []byte{3}
+	ch <- pkt
+	close(ch)
+	publish(host, pub, name, ch)
+	if got := pub.(*fakePub).snapshot(); len(got) != 1 || !bytes.Equal(got[0].Payload, []byte{3}) {
+		t.Fatalf("stale queued packet: %+v", got)
 	}
 }

@@ -29,6 +29,10 @@ type PullSessionOption struct {
 	OverTcp bool // 是否使用interleaved模式，也即是否通过rtsp command tcp连接传输rtp/rtcp数据
 
 	DigestAuthorizationBuilder DigestAuthorizationBuilder
+
+	// RestartOnSourceChange ends this pull when a track's SSRC changes.
+	// The relay owner can then reconnect with fresh SDP and unpackers.
+	RestartOnSourceChange bool
 }
 
 var defaultPullSessionOption = PullSessionOption{
@@ -68,6 +72,13 @@ func NewPullSession(observer IPullSessionObserver, modOptions ...ModPullSessionO
 	})
 	s.baseInSession = baseInSession
 	s.cmdSession = cmdSession
+	if option.RestartOnSourceChange {
+		baseInSession.onRTPSourceChange = func() {
+			Log.Infof("[%s] RTSP source changed; restarting relay pull", s.UniqueKey())
+			// The triggering packet may be on the command session's reader.
+			go func() { _ = s.Dispose() }()
+		}
+	}
 	Log.Infof("[%s] lifecycle new rtsp PullSession. session=%p", baseInSession.UniqueKey(), s)
 	return s
 }
@@ -128,6 +139,11 @@ func (session *PullSession) Pull(rawUrl string) error {
 	}()
 
 	return nil
+}
+
+// SourceChanged reports that this pull ended to renegotiate a replacement RTP source.
+func (session *PullSession) SourceChanged() bool {
+	return session.baseInSession.sourceChanged.Load()
 }
 
 func (session *PullSession) GetSdp() sdp.LogicContext {

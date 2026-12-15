@@ -10,7 +10,7 @@ import (
 )
 
 func newUnitFrameSub(rawSize, frameSize int) *embeddedFrameSub {
-	return &embeddedFrameSub{raw: make(chan base.RtmpMsg, rawSize), frames: make(chan MediaFrame, frameSize), errc: make(chan error, 1)}
+	return &embeddedFrameSub{raw: make(chan ingressMessage, rawSize), frames: make(chan MediaFrame, frameSize), errc: make(chan error, 1)}
 }
 
 func TestEmbeddedFrameSubClonesDropsAndCloses(t *testing.T) {
@@ -71,4 +71,21 @@ func TestEmbeddedSubscribeFramesValidationAndCancelledWait(t *testing.T) {
 	defer cancel()
 	_, err = waitLalmaxGroup(ctx, "unit-absent-stream-74", "live")
 	require.ErrorIs(t, err, context.DeadlineExceeded)
+}
+
+func TestIssue259AdapterOverflowAndWrap(t *testing.T) {
+	s := newUnitFrameSub(1, 4)
+	msg := base.RtmpMsg{Header: base.RtmpHeader{MsgTypeId: 9, TimestampAbs: 0xfffffff0}, Payload: []byte{0x17, 1, 0, 0, 0, 0, 0, 0, 2, 0x65, 1}}
+	s.OnMsg(msg)
+	s.OnMsg(msg)
+	go s.convertLoop(true)
+	first := <-s.frames
+	require.False(t, first.GapBefore)
+	require.False(t, first.ReceivedAt.IsZero())
+	msg.Header.TimestampAbs = 24
+	s.OnMsg(msg)
+	s.OnStop()
+	second := <-s.frames
+	require.True(t, second.GapBefore)
+	require.Equal(t, 40*time.Millisecond, second.DTS-first.DTS)
 }

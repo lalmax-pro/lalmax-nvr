@@ -77,3 +77,17 @@ func TestSchedulerSkipsActiveEvent(t *testing.T) {
 	require.True(t, tasks.Running("cam-event"))
 	require.False(t, tasks.Running("cam-off"))
 }
+
+func TestEventRenewalRejectsLateTimeout(t *testing.T) {
+	m := NewEventManager(time.Minute, time.Hour, nil, nil, nil)
+	defer m.Stop()
+	m.Trigger("cam", "motion")
+	m.mu.Lock()
+	old := m.sessions["cam"]
+	m.mu.Unlock()
+	m.Trigger("cam", "motion")
+	m.expire("cam", "timeout", old)
+	require.True(t, m.IsActive("cam"))
+	m.End("cam", "explicit")
+	require.False(t, m.IsActive("cam"))
+}

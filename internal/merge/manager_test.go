@@ -44,7 +44,7 @@ func (e *mergeTestEnv) close(t *testing.T) {
 }
 
 // insertMergeableRecording creates a real MP4 file and inserts a recording into the DB.
-func (e *mergeTestEnv) insertMergeableRecording(t *testing.T, id string, cameraID string, startedAt, endedAt time.Time) string {
+func (e *mergeTestEnv) insertMergeableRecording(t *testing.T, id string, cameraID string, startedAt, endedAt time.Time, source ...*model.RecordingSource) string {
 	t.Helper()
 	ctx := context.Background()
 
@@ -79,6 +79,9 @@ func (e *mergeTestEnv) insertMergeableRecording(t *testing.T, id string, cameraI
 		FileSize:   fi.Size(),
 		FrameCount: 2,
 		Merged:     false,
+	}
+	if len(source) > 0 {
+		rec.Source = source[0]
 	}
 	require.NoError(t, e.db.InsertRecording(ctx, rec))
 
@@ -790,7 +793,7 @@ func TestReconcileJournal_RestoresWhenSegmentPending(t *testing.T) {
 	camID := "cam-journal"
 	require.NoError(t, env.db.UpsertCamera(ctx, camID, "J", "rtsp", "h264", "rtsp://x", "", "", true, "", "", "", "tcp"))
 	env.insertMergeableRecording(t, "j1", camID, hour.Add(time.Minute), hour.Add(90*time.Second))
-	env.insertMergeableRecording(t, "j2", camID, hour.Add(2*time.Minute), hour.Add(150*time.Second))
+	env.insertMergeableRecording(t, "j2", camID, hour.Add(90*time.Second), hour.Add(120*time.Second))
 
 	cfg := config.MergeConfig{Enabled: true, MinSegmentsToMerge: 2, BatchLimit: 100, MinSegmentAge: "0s"}
 	mgr := newTestMergeManager(env.db, env.store, cfg, []config.CameraConfig{{ID: camID, Enabled: true}})
@@ -805,7 +808,7 @@ func TestReconcileJournal_RestoresWhenSegmentPending(t *testing.T) {
 	info, err := ParseSegmentTables(path)
 	require.NoError(t, err)
 
-	pendingPath := env.insertMergeableRecording(t, "j3", camID, hour.Add(4*time.Minute), hour.Add(270*time.Second))
+	pendingPath := env.insertMergeableRecording(t, "j3", camID, hour.Add(120*time.Second), hour.Add(150*time.Second))
 	require.NoError(t, writeMergeJournal(path, mergeJournal{
 		mdatOffset: info.MdatOffset,
 		moovOffset: info.MoovOffset,
@@ -823,4 +826,23 @@ func TestReconcileJournal_RestoresWhenSegmentPending(t *testing.T) {
 	require.Equal(t, snap, got)
 	_, err = os.Stat(journalPath(path))
 	require.True(t, os.IsNotExist(err))
+}
+
+func TestIssue259MergePrefix(t *testing.T) {
+	e := newMergeTestEnv(t)
+	defer e.close(t)
+	ctx := context.Background()
+	start := time.Now().UTC().Truncate(time.Hour).Add(-2 * time.Hour)
+	for i, off := range []int{0, 1000, 1066, 1132} {
+		at := start.Add(time.Duration(off) * time.Millisecond)
+		e.insertMergeableRecording(t, fmt.Sprint(i), "cam", at, at.Add(66*time.Millisecond))
+	}
+	m := newTestMergeManager(e.db, e.store, config.MergeConfig{Enabled: true, MinSegmentAge: "1m", BatchLimit: 2, MinSegmentsToMerge: 2}, nil)
+	require.NoError(t, m.RunOnce(ctx))
+	require.Equal(t, 2, m.Status().SegmentsMerged)
+	for _, id := range []string{"0", "3"} {
+		r, err := e.db.GetRecording(ctx, id)
+		require.NoError(t, err)
+		require.NotNil(t, r)
+	}
 }

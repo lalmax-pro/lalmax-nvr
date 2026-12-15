@@ -3,6 +3,7 @@ package storage
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"time"
 
@@ -11,6 +12,7 @@ import (
 
 // MergeWindow represents a group of consecutive recordings eligible for merging.
 type MergeWindow struct {
+	StreamID     string    `json:"stream_id,omitempty"`
 	StartTime    time.Time `json:"start_time"`
 	EndTime      time.Time `json:"end_time"`
 	SegmentCount int       `json:"segment_count"`
@@ -29,15 +31,26 @@ func (d *DB) MergeAndReplaceRecordings(ctx context.Context, merged *model.Record
 	}
 	defer tx.Rollback()
 
-	q := `INSERT INTO recordings(id, camera_id, stream_id, file_path, format, started_at, ended_at, duration, file_size, frame_count, merged, merge_status) VALUES(?,?,?,?,?,?,?,?,?,?,?,?);`
-	_, err = tx.ExecContext(ctx, q, merged.ID, merged.CameraID, recordingStreamID(merged), merged.FilePath, merged.Format, timeToDB(merged.StartedAt), timeToDB(merged.EndedAt), merged.Duration, merged.FileSize, merged.FrameCount, 1, model.MergeStatusMerged)
+	archived, _, err := lockCameraArchiveState(ctx, tx, merged.CameraID)
+	if err != nil {
+		return err
+	}
+	if merged.Archived && !archived {
+		return fmt.Errorf("archive merge: camera no longer archived")
+	}
+	recording := *merged
+	recording.Merged = true
+	_, err = insertRecordingIndex(ctx, tx, &recording, archived, false)
 	if err != nil {
 		return err
 	}
 
+	recording.Archived = archived
 	for _, id := range oldIDs {
-		_, err = tx.ExecContext(ctx, `DELETE FROM recordings WHERE id = ?;`, id)
-		if err != nil {
+		if err := recordReplacement(ctx, tx, id, &recording); err != nil {
+			return err
+		}
+		if err := consumeOriginal(ctx, tx, id, merged.CameraID, recordingStreamID(merged), archived); err != nil {
 			return err
 		}
 	}
@@ -52,9 +65,17 @@ func (d *DB) MergeAndReplaceRecordings(ctx context.Context, merged *model.Record
 // ListMergeableSegments returns recordings for a camera within a time window,
 // excluding merged and incomplete segments.
 func (d *DB) ListMergeableSegments(ctx context.Context, cameraID string, windowStart, windowEnd time.Time) ([]*model.Recording, error) {
+	return d.listMergeableSegments(ctx, cameraID, windowStart, windowEnd, false)
+}
+
+func (d *DB) ListArchivedMergeableSegments(ctx context.Context, cameraID string, windowStart, windowEnd time.Time) ([]*model.Recording, error) {
+	return d.listMergeableSegments(ctx, cameraID, windowStart, windowEnd, true)
+}
+
+func (d *DB) listMergeableSegments(ctx context.Context, cameraID string, windowStart, windowEnd time.Time, archived bool) ([]*model.Recording, error) {
 	rows, err := d.queryContext(ctx,
-		`SELECT id, camera_id, file_path, format, started_at, ended_at, duration, file_size, frame_count, merged, merge_status, archived FROM recordings WHERE camera_id = ? AND merge_status = 'pending' AND ended_at IS NOT NULL AND started_at >= ? AND started_at < ? ORDER BY started_at ASC;`,
-		cameraID, formatTime(windowStart), formatTime(windowEnd))
+		`SELECT `+recordingSelectCols+` FROM recordings WHERE camera_id = ? AND COALESCE(locked,0)=0 AND COALESCE(archived,0)=? AND merge_status = 'pending' AND ended_at IS NOT NULL AND started_at >= ? AND started_at < ? ORDER BY started_at ASC;`,
+		cameraID, boolToDBInt(archived), formatTime(windowStart), formatTime(windowEnd))
 	if err != nil {
 		return nil, err
 	}
@@ -62,11 +83,10 @@ func (d *DB) ListMergeableSegments(ctx context.Context, cameraID string, windowS
 	var res []*model.Recording
 	for rows.Next() {
 		var r model.Recording
-		var startedAtStr, endedAtStr, mergeStatusStr sql.NullString
-		if err := rows.Scan(&r.ID, &r.CameraID, &r.FilePath, &r.Format, &startedAtStr, &endedAtStr, &r.Duration, &r.FileSize, &r.FrameCount, &r.Merged, &mergeStatusStr, &r.Archived); err != nil {
+		if err := scanRecordingRow(rows, &r); err != nil {
 			return nil, err
 		}
-		scanRecording(&r, startedAtStr, endedAtStr, mergeStatusStr, sql.NullString{})
+		r.StreamID = recordingStreamID(&r)
 		res = append(res, &r)
 	}
 	return res, nil
@@ -83,10 +103,19 @@ func mergeWindowSeconds(window time.Duration) int64 {
 // ListCameraMergeWindows returns merge windows for a camera with 2+ segments.
 // Windows are UTC epoch buckets of `window` (default 1h). Only includes recordings older than minAge.
 func (d *DB) ListCameraMergeWindows(ctx context.Context, cameraID string, minAge, window time.Duration) ([]MergeWindow, error) {
-	cutoff := time.Now().Add(-minAge).Format(sqliteTimeFormat)
+	return d.listCameraMergeWindows(ctx, cameraID, minAge, window, false)
+}
+
+func (d *DB) ListArchivedCameraMergeWindows(ctx context.Context, cameraID string, minAge, window time.Duration) ([]MergeWindow, error) {
+	return d.listCameraMergeWindows(ctx, cameraID, minAge, window, true)
+}
+
+func (d *DB) listCameraMergeWindows(ctx context.Context, cameraID string, minAge, window time.Duration, archived bool) ([]MergeWindow, error) {
+	cutoff := formatTime(time.Now().Add(-minAge))
 	secs := mergeWindowSeconds(window)
-	query := `SELECT CAST((CAST(strftime('%s', substr(started_at, 1, 19)) AS INTEGER) / ?) * ? AS BIGINT) as bucket, MIN(started_at), MAX(ended_at), COUNT(*), format FROM recordings WHERE camera_id = ? AND merge_status = 'pending' AND ended_at IS NOT NULL AND ended_at < ? GROUP BY bucket, format HAVING COUNT(*) >= 2 ORDER BY bucket ASC;`
-	rows, err := d.queryContext(ctx, query, secs, secs, cameraID, cutoff)
+	query := `SELECT CAST((CAST(strftime('%s', substr(started_at, 1, 19)) AS INTEGER) / ?) * ? AS BIGINT) as bucket, MIN(started_at), MAX(ended_at), COUNT(*), format,
+ COALESCE(NULLIF(stream_id,''),camera_id) AS effective_stream FROM recordings WHERE camera_id = ? AND COALESCE(archived,0)=? AND COALESCE(locked,0)=0 AND merge_status = 'pending' AND ended_at IS NOT NULL AND ended_at < ? GROUP BY bucket, format, effective_stream HAVING COUNT(*) >= 2 ORDER BY bucket ASC, MIN(started_at), effective_stream;`
+	rows, err := d.queryContext(ctx, query, secs, secs, cameraID, boolToDBInt(archived), cutoff)
 	if err != nil {
 		return nil, err
 	}
@@ -96,7 +125,7 @@ func (d *DB) ListCameraMergeWindows(ctx context.Context, cameraID string, minAge
 		var w MergeWindow
 		var bucket int64
 		var minStart, maxEnd sql.NullString
-		if err := rows.Scan(&bucket, &minStart, &maxEnd, &w.SegmentCount, &w.Format); err != nil {
+		if err := rows.Scan(&bucket, &minStart, &maxEnd, &w.SegmentCount, &w.Format, &w.StreamID); err != nil {
 			return nil, err
 		}
 		w.StartTime = scanTime(minStart)
@@ -114,7 +143,7 @@ func (d *DB) ListHourMergedRecordings(ctx context.Context, cameraID string, hour
 // ListWindowMergedRecordings returns already-merged recordings whose started_at falls in [windowStart, windowEnd).
 func (d *DB) ListWindowMergedRecordings(ctx context.Context, cameraID string, windowStart, windowEnd time.Time) ([]*model.Recording, error) {
 	rows, err := d.queryContext(ctx,
-		`SELECT id, camera_id, file_path, format, started_at, ended_at, duration, file_size, frame_count, merged, merge_status, archived FROM recordings WHERE camera_id = ? AND merge_status = 'merged' AND COALESCE(archived,0) = 0 AND ended_at IS NOT NULL AND started_at >= ? AND started_at < ? ORDER BY started_at ASC;`,
+		`SELECT `+recordingSelectCols+` FROM recordings WHERE camera_id = ? AND COALESCE(locked,0)=0 AND COALESCE(archived,0)=0 AND merge_status = 'merged' AND COALESCE(archived,0) = 0 AND ended_at IS NOT NULL AND started_at >= ? AND started_at < ? ORDER BY started_at ASC;`,
 		cameraID, formatTime(windowStart), formatTime(windowEnd))
 	if err != nil {
 		return nil, err
@@ -123,11 +152,10 @@ func (d *DB) ListWindowMergedRecordings(ctx context.Context, cameraID string, wi
 	var res []*model.Recording
 	for rows.Next() {
 		var r model.Recording
-		var startedAtStr, endedAtStr, mergeStatusStr sql.NullString
-		if err := rows.Scan(&r.ID, &r.CameraID, &r.FilePath, &r.Format, &startedAtStr, &endedAtStr, &r.Duration, &r.FileSize, &r.FrameCount, &r.Merged, &mergeStatusStr, &r.Archived); err != nil {
+		if err := scanRecordingRow(rows, &r); err != nil {
 			return nil, err
 		}
-		scanRecording(&r, startedAtStr, endedAtStr, mergeStatusStr, sql.NullString{})
+		r.StreamID = recordingStreamID(&r)
 		res = append(res, &r)
 	}
 	return res, nil
@@ -157,12 +185,22 @@ type TimelineEntry struct {
 
 // ListRecordingTimeline returns a compact projection of recordings in [start, end], capped at limit.
 func (d *DB) ListRecordingTimeline(ctx context.Context, cameraID string, start, end time.Time, limit int) ([]TimelineEntry, error) {
+	return d.ListRecordingTimelineForStream(ctx, cameraID, "", false, start, end, limit)
+}
+
+// ListRecordingTimelineForStream filters before limiting so older bindings
+// cannot displace the requested stream from the timeline.
+func (d *DB) ListRecordingTimelineForStream(ctx context.Context, cameraID, streamID string, archived bool, start, end time.Time, limit int) ([]TimelineEntry, error) {
 	if limit <= 0 || limit > 10000 {
 		limit = 10000
 	}
-	rows, err := d.queryContext(ctx,
-		`SELECT id, camera_id, started_at, ended_at, duration, format, merged, COALESCE(gap_reason,''), COALESCE(locked,0) FROM recordings WHERE camera_id = ? AND COALESCE(archived,0) = 0 AND ended_at IS NOT NULL AND started_at < ? AND ended_at > ? ORDER BY started_at ASC LIMIT ?;`,
-		cameraID, formatTime(end), formatTime(start), limit)
+	q := `SELECT id, camera_id, started_at, ended_at, duration, format, merged, COALESCE(gap_reason,''), COALESCE(locked,0) FROM recordings WHERE camera_id = ? AND COALESCE(archived,0) = ? AND ended_at IS NOT NULL AND started_at < ? AND ended_at > ?`
+	args := []any{cameraID, boolToDBInt(archived), formatTime(end), formatTime(start)}
+	if streamID != "" {
+		q += ` AND (stream_id=? OR (COALESCE(stream_id,'')='' AND camera_id=?))`
+		args = append(args, streamID, streamID)
+	}
+	rows, err := d.queryContext(ctx, q+" ORDER BY started_at ASC LIMIT ?", append(args, limit)...)
 	if err != nil {
 		return nil, err
 	}
@@ -237,8 +275,33 @@ func (d *DB) GrowMergedRecording(ctx context.Context, rec *model.Recording, dele
 	}
 	defer tx.Rollback()
 
-	res, err := tx.ExecContext(ctx, `UPDATE recordings SET ended_at=?, duration=?, file_size=?, frame_count=? WHERE id=?;`,
-		timeToDB(rec.EndedAt), rec.Duration, rec.FileSize, rec.FrameCount, rec.ID)
+	var owner, stream string
+	if err := tx.QueryRowContext(ctx, "SELECT camera_id,COALESCE(NULLIF(stream_id,''),camera_id) FROM recordings WHERE id=?", rec.ID).Scan(&owner, &stream); err != nil {
+		if err == sql.ErrNoRows {
+			return fmt.Errorf("merged recording %s not found", rec.ID)
+		}
+		return err
+	}
+	if rec.CameraID != "" && (owner != rec.CameraID || stream != recordingStreamID(rec)) {
+		return fmt.Errorf("merge source changed")
+	}
+	archived, _, err := lockCameraArchiveState(ctx, tx, owner)
+	if err != nil {
+		return err
+	}
+	if archived {
+		return fmt.Errorf("merge owner archived")
+	}
+	var snapshot any
+	if rec.Source != nil {
+		raw, e := json.Marshal(rec.Source)
+		if e != nil {
+			return e
+		}
+		snapshot = string(raw)
+	}
+	res, err := tx.ExecContext(ctx, `UPDATE recordings SET ended_at=?, duration=?, file_size=?, frame_count=?,source_snapshot=COALESCE(?,source_snapshot) WHERE id=? AND COALESCE(locked,0)=0 AND COALESCE(archived,0)=0;`,
+		timeToDB(rec.EndedAt), rec.Duration, rec.FileSize, rec.FrameCount, snapshot, rec.ID)
 	if err != nil {
 		return err
 	}
@@ -249,8 +312,18 @@ func (d *DB) GrowMergedRecording(ctx context.Context, rec *model.Recording, dele
 	if n == 0 {
 		return fmt.Errorf("merged recording %s not found", rec.ID)
 	}
+	var target model.Recording
+	if err := scanRecordingRow(tx.QueryRowContext(ctx, "SELECT "+recordingSelectCols+" FROM recordings WHERE id=?", rec.ID), &target); err != nil {
+		return err
+	}
 	for _, id := range deleteIDs {
-		if _, err := tx.ExecContext(ctx, `DELETE FROM recordings WHERE id = ?;`, id); err != nil {
+		if id == rec.ID {
+			return fmt.Errorf("cannot consume merge target")
+		}
+		if err := recordReplacement(ctx, tx, id, &target); err != nil {
+			return err
+		}
+		if err := consumeOriginal(ctx, tx, id, owner, stream, false); err != nil {
 			return err
 		}
 	}
@@ -289,23 +362,25 @@ func (d *DB) SetMergeStatus(ctx context.Context, ids []string, status string) er
 // ListSingletonPendingRecordings returns pending recordings for a camera that are
 // older than minAge but are NOT part of any multi-segment merge window.
 // These are window-boundary orphans that will never be merged.
+// Count locked neighbors too: they can become mergeable again after unlock.
 func (d *DB) ListSingletonPendingRecordings(ctx context.Context, cameraID string, minAge, window time.Duration) ([]*model.Recording, error) {
-	cutoff := time.Now().Add(-minAge).Format(sqliteTimeFormat)
+	cutoff := formatTime(time.Now().Add(-minAge))
 	secs := mergeWindowSeconds(window)
 	query := `
 		SELECT r.id, r.camera_id, r.file_path, r.format, r.started_at, r.ended_at, r.duration, r.file_size, r.frame_count, r.merged, r.merge_status, r.archived
 		FROM recordings r
-		WHERE r.camera_id = ?
+		WHERE r.camera_id = ? AND COALESCE(r.archived,0)=0 AND COALESCE(r.locked,0)=0
 			AND r.merge_status = 'pending'
 			AND r.ended_at IS NOT NULL
 			AND r.ended_at < ?
 			AND (
 				SELECT COUNT(*)
 				FROM recordings r2
-				WHERE r2.camera_id = r.camera_id
+				WHERE r2.camera_id = r.camera_id AND COALESCE(r2.archived,0)=0
 					AND r2.merge_status = 'pending'
 					AND r2.ended_at IS NOT NULL
 					AND r2.format = r.format
+					AND COALESCE(NULLIF(r2.stream_id,''),r2.camera_id) = COALESCE(NULLIF(r.stream_id,''),r.camera_id)
 					AND (CAST(strftime('%s', substr(r2.started_at, 1, 19)) AS INTEGER) / ?) * ?
 					  = (CAST(strftime('%s', substr(r.started_at, 1, 19)) AS INTEGER) / ?) * ?
 			) = 1;
@@ -326,4 +401,19 @@ func (d *DB) ListSingletonPendingRecordings(ctx context.Context, cameraID string
 		res = append(res, &r)
 	}
 	return res, nil
+}
+
+func consumeOriginal(ctx context.Context, tx *dialectTx, id, owner, stream string, archived bool) error {
+	result, err := tx.ExecContext(ctx, `DELETE FROM recordings WHERE id=? AND camera_id=? AND COALESCE(NULLIF(stream_id,''),camera_id)=? AND COALESCE(locked,0)=0 AND COALESCE(archived,0)=?`, id, owner, stream, boolToDBInt(archived))
+	if err != nil {
+		return err
+	}
+	n, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n != 1 {
+		return fmt.Errorf("merge source %s unavailable or protected", id)
+	}
+	return nil
 }

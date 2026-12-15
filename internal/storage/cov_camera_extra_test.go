@@ -191,11 +191,11 @@ func TestCovCameraStreamBindings(t *testing.T) {
 	require.NotNil(t, binding)
 	require.Equal(t, "cam-2", binding.CameraID)
 
-	// Upsert moves the binding to another camera.
-	require.NoError(t, db.BindStreamToCamera(ctx, "stream-e", "cam-1"))
+	// A direct claim cannot take a stream from another camera.
+	require.ErrorIs(t, db.BindStreamToCamera(ctx, "stream-e", "cam-1"), ErrStreamAlreadyBound)
 	binding, err = db.GetStreamBinding(ctx, "stream-e")
 	require.NoError(t, err)
-	require.Equal(t, "cam-1", binding.CameraID)
+	require.Equal(t, "cam-2", binding.CameraID)
 
 	bindings, err := db.ListStreamBindings(ctx)
 	require.NoError(t, err)

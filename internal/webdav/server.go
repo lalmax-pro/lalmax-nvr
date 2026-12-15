@@ -10,10 +10,12 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/lalmax-pro/lalmax-nvr/internal/camera"
+	"github.com/lalmax-pro/lalmax-nvr/internal/config"
 	"github.com/lalmax-pro/lalmax-nvr/internal/model"
 	"github.com/lalmax-pro/lalmax-nvr/internal/storage"
 	"golang.org/x/net/webdav"
@@ -23,6 +25,7 @@ var webdavLogger = slog.Default().With("component", "webdav")
 
 // Server provides a WebDAV server for browsing and optionally uploading camera recordings.
 type Server struct {
+	createMu   sync.Mutex
 	store      *storage.Manager
 	pathPrefix string
 	authMW     func(http.Handler) http.Handler
@@ -193,19 +196,28 @@ func (s *Server) handlePut(w http.ResponseWriter, r *http.Request, davHandler *w
 
 // resolveOrCreateCamera finds an existing camera by name or creates a new one.
 func (s *Server) resolveOrCreateCamera(ctx context.Context, name string) string {
-	// Try finding by name across all cameras
+	s.createMu.Lock()
+	defer s.createMu.Unlock()
 	cameras, err := s.db.ListCameras(ctx)
-	if err == nil {
-		for _, c := range cameras {
-			if c.Name == name {
-				return c.ID
+	if err != nil {
+		webdavLogger.Warn("camera lookup failed", "error", err)
+		return ""
+	}
+	var match string
+	for _, c := range cameras {
+		if c.Name == name {
+			if match != "" {
+				webdavLogger.Warn("ambiguous camera name", "name", name)
+				return ""
 			}
+			match = c.ID
 		}
 	}
-
-	// Create a new camera
+	if match != "" {
+		return match
+	}
 	id := camera.GenerateCameraID()
-	err = s.db.UpsertCamera(ctx, id, name, string(model.ProtoHTTPJPEG), "", "", "", "", true, "", "", "")
+	err = s.db.CreateCameraWithBinding(ctx, config.CameraConfig{ID: id, StreamID: id, Name: name, Protocol: string(model.ProtoHTTPJPEG), Enabled: true}, storage.CameraCreateMetadata{})
 	if err != nil {
 		webdavLogger.Warn("failed to auto-create camera", "id", id, "name", name, "error", err)
 		return ""

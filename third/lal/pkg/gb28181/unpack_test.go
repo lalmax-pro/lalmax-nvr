@@ -190,3 +190,31 @@ func TestRtpLossPacket(t *testing.T) {
 		unpacker.FeedRtpPacket(rtp)
 	}
 }
+
+func TestPsCodecSwitchDoesNotReuseBufferedVideo(t *testing.T) {
+	p := NewPsUnpacker()
+	psm := func(streamType byte) []byte {
+		return []byte{0, 14, 0xe0, 0xff, 0, 0, 0, 4, streamType, 0xe0, 0, 0, 0, 0, 0, 0}
+	}
+	for _, codec := range []struct {
+		streamType byte
+		payloadType base.AvPacketPt
+	}{
+		{StreamTypeH264, base.AvPacketPtAvc},
+		{StreamTypeH265, base.AvPacketPtHevc},
+		{StreamTypeH264, base.AvPacketPtAvc},
+	} {
+		p.parsePsm(psm(codec.streamType), 0)
+		if len(p.videoBuf) != 0 || p.preVideoPts != -1 || p.preVideoRtpts != -1 ||
+			!p.waitSpsFlag || p.videoPayloadType != codec.payloadType {
+			t.Fatalf("old video survives PSM switch to %v", codec.payloadType)
+		}
+		p.videoBuf = []byte{0, 0, 0, 1, 0xff}
+		p.preVideoPts, p.preVideoDts, p.preVideoRtpts = 90, 90, 90
+		p.waitSpsFlag = false
+		p.parsePsm(psm(codec.streamType), 0)
+		if len(p.videoBuf) == 0 || p.preVideoPts != 90 || p.waitSpsFlag {
+			t.Fatal("repeated same-codec PSM cleared in-flight video")
+		}
+	}
+}

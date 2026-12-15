@@ -139,6 +139,10 @@ type Packet struct {
 	PhoneLenConfident bool
 
 	headEnd int
+	// Ingress-only metadata, never serialized.
+	source packetSource
+	grant  udpGrant
+	server *Server
 }
 
 func StreamName(sim string, channel uint8) string {

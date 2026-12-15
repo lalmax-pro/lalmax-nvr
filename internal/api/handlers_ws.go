@@ -42,19 +42,23 @@ func (h *Handler) handleStreamWS(w http.ResponseWriter, r *http.Request) {
 
 	// On-demand registration: if WebSocket stream not registered, register it
 	if !h.wsMgr.IsActive(id) {
-		if h.camMgr == nil {
-			writeError(w, http.StatusNotFound, "WebSocket stream not active")
-			return
-		}
-		rec := h.camMgr.GetRecorder(id)
+		var rec model.Recorder
 		var codec model.Format
 		var sps, pps, vps []byte
 		var hub *model.StreamHub
-		if rec != nil {
-			codec, sps, pps, vps = getCodecParams(rec)
-			hub = getStreamHub(rec)
-		} else if h.groupStreamSource != nil {
+		if h.groupStreamSource != nil {
 			codec, sps, pps, vps, hub, _ = h.groupStreamSource.StreamInfo(id)
+		}
+		if hub == nil {
+			if h.camMgr == nil {
+				writeError(w, http.StatusNotFound, "WebSocket stream not active")
+				return
+			}
+			rec = h.camMgr.GetRecorder(id)
+			if rec != nil {
+				codec, sps, pps, vps = getCodecParams(rec)
+				hub = getStreamHub(rec)
+			}
 		}
 		if hub == nil {
 			slog.Warn("WS: live frame source not running", "camera_id", id)
@@ -74,16 +78,18 @@ func (h *Handler) handleStreamWS(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		} else {
-			// Fresh registration — attach audio track if the recorder has one.
+			var audio string
+			var cfg []byte
 			if rec != nil {
-				if aCodec, aConfig := getAudioParams(rec); aCodec != "" {
-					if aci, ok := wsstream.BuildAudioCodecInfo(aCodec, aConfig); ok {
-						if err := h.wsMgr.SetAudioConfig(id, aci); err != nil {
-							slog.Warn("WS: failed to attach audio", "camera_id", id, "error", err)
-						}
-					} else {
-						slog.Warn("WS: unusable audio config", "camera_id", id, "codec", aCodec)
-					}
+				audio, cfg = getAudioParams(rec)
+			} else if provider, ok := h.groupStreamSource.(interface {
+				LiveAudioInfo(string, *model.StreamHub) (string, []byte)
+			}); ok {
+				audio, cfg = provider.LiveAudioInfo(id, hub)
+			}
+			if aci, ok := wsstream.BuildAudioCodecInfo(audio, cfg); ok {
+				if err := h.wsMgr.SetAudioConfig(id, aci); err != nil {
+					slog.Warn("WS: failed to attach audio", "camera_id", id, "error", err)
 				}
 			}
 		}

@@ -169,17 +169,7 @@ A new segment waits for a keyframe and for SPS. After `storage.segment_duration`
 3. `aliveRecordingStreams`
 4. For each live stream: `want = desired[id] || eventActive(id)`
 
-When `SetWriteSwitch` is set, that function runs first. The `App.Start` implementation:
-
-```text
-cam = CameraManager.CameraByStream(streamID)
-cam is nil, or groupWriter.Covers(cam) is false → return false and leave it to TaskManager
-otherwise groupWriter.SetWriting(cam.ID, want)
-          groupWriter.AttachCamera(cam)
-          return true
-```
-
-A true return means the group writer owns the stream, and `check` does not call `tasks.Ensure`. A false return with `want` true calls `Ensure`.
+Binding commits, plan changes and publisher transitions wake the scheduler. The write switch rechecks the current binding under the camera lifecycle lock, and a camera's manual pause overrides an active plan. The group writer waits for the automatic standalone task to finish before taking over; contention or an unfinished handoff triggers a retry. Automatic task-backed recording closes the old generation before using a changed owner. A plan does not move to another stream on rebind. Startup reads the committed binding, plan and camera-scoped manual pause before writers can start. Only an explicit camera resume clears that override.
 
 Running record tasks are handled separately: `Stop(id, stream_down)` when the stream is gone, and `Stop(id, plan_inactive)` when `want` is false. A group-covered stream is not in `RunningIDs`, so turning a plan off only calls `SetWriting(false)`. The subscriber stays.
 
@@ -218,13 +208,13 @@ When `RecordsViaTask` is true and the group writer does not cover the camera (`a
 
 | Action | Group-covered camera | Record-task camera | MJPEG / HTTP JPEG / timelapse |
 |--------|----------------------|--------------------|-------------------------------|
-| `PauseRecording` | `SetWriting(false)`, pull stays, `pausedRecorders` is set | `TaskManager.Stop(plan_inactive)`, pull stays | Recorder `Pause`, or the recorder is stopped |
-| `ResumeRecording` | Clear the pause flag, `SetWriting(true)`, `AttachCamera` again | `TaskManager.Ensure` | Recorder `Resume`, or a new recorder |
+| `PauseRecordingManually` | Persist the override; `SetWriting(false)`, pull stays | `TaskManager.Stop(plan_inactive)`, pull stays | Recorder `Pause`, or the recorder is stopped |
+| `ResumeRecordingManually` | Clear the persisted pause and wake the plan scheduler | Clear the pause and wake the plan scheduler | Recorder `Resume`, or a new recorder |
 | `StopCamera` | Stop the pull, `Detach`, then `stopRecordTask(device_stopped)` | Stop the pull, `Stop(device_stopped)` | Stop the pull and the recorder |
 | Stream-stop event | `Detach`. If the pull retries, `Attach` when the group returns | `Stop(stream_down)`, then `Ensure` again if the plan still wants disk | The device recorder's own reconnect |
 | Process exit | `Close`: `RemoveSubscriber` for every session, wait up to 5 seconds for segments | `StopAll(shutdown)` | Stops with the camera manager |
 
-`PauseRecording` and `ResumeRecording` are the manual pause on a camera. A plan window ending, or a plan API turning recording off, goes through the scheduler's `SetWriteSwitch` and does not set `pausedRecorders`. The UI pause state reads `GroupWriter.State`: attached with `writing` false is shown as paused.
+The camera pause/resume endpoints retain their stream-plan toggle for existing plans, but the manual override belongs to the camera, not the plan. A plan window ending or an event expiring does not create a durable pause; an active plan or a new event cannot clear it.
 
 ## What a record task still owns
 
@@ -233,10 +223,8 @@ When `RecordsViaTask` is true and the group writer does not cover the camera (`a
 1. Returns when `SetSkip` is true.
 2. Returns when a task for that `stream_id` is already running.
 3. `newRecorder` reads the live codec from `engine.GetStream` and accepts only H.264 / H.265.
-4. An `adaptive` plan attaches `AdaptiveGate`. Calm periods keep keyframes at the device's `adaptive.timelapse_interval`; active periods write full rate.
-5. `Recorder.Start`. Frames come from `engine.SubscribeFrames`.
-
-`SubscribeFrames` on the embedded engine (`internal/media/frames_subscribe.go`) is also `group.AddSubscriber`. The subscriber id looks like `nvr-record-{streamID}-{nanoseconds}` and the protocol is `NVR-RECORD`. It converts `RtmpMsg` to `MediaFrame` and keeps `msg.Pts()` as the only timestamp. In HTTP mode, `SubscribeFrames` returns `ErrFramesNotSupported`, and the recorder pulls the RTSP play URL from `BuildPlayURL`.
+4. An `adaptive` plan attaches `AdaptiveGate`. Calm periods keep keyframes at the device's `adaptive.timelapse_interval`; active periods write full rate. For the external lalmax RTSP relay with AAC or no audio, switches take effect at the next random-access frame so active recording keeps whole GOPs. A calm picture is held on the RTP timeline while AAC continues.
+5. Embedded tasks use frame subscriptions with separate DTS and PTS where available. The HTTP engine has no in-process subscription. External tasks now try RTMP, HTTP-FLV and HTTP-fMP4 in order. Set `media.recording_route: rtsp` explicitly for validated RTSP-only deployments and external adaptive plans. Audio-enabled external auto tasks require audio unless `media.recording_audio: allow_video_only` is set.
 
 The group writer and this frame subscription must not both sit on the same group. `SetSkip` and the `SetWriteSwitch` return value are what keep them apart.
 
@@ -251,3 +239,7 @@ MP4Muxer.WriteTimedSample(trackID, nalu, dts, pts, duration)
 Video `duration` is the DTS delta of this access unit from the previous frame. Later NALs in the same access unit use 1ms. `cts = pts - dts`. The `ctts` box is omitted when every CTS is 0, and it is omitted for audio. `stss` lists H.264 NAL type 5 and H.265 IRAP types 16–21. The box is omitted when there are no sync samples, or when every sample is a sync sample (the spec treats a missing `stss` as "every sample is sync").
 
 Hour merge in `internal/merge` reads segments that are already closed. `merge.Manager` subscribes to `segment.completed`. With `merge.rolling_enabled`, once `rolling_debounce` (default 5s) passes with no newer segment for that id, short files in the current UTC hour are appended to the hour file and moov is rewritten. The periodic pass (`merge.enabled`) backfills older pending segments. A segment must be older than `min_segment_age`, and a window needs at least `min_segments_to_merge` segments. Merge groups by the event's `camera_id`. For the group writer that field is the camera id.
+
+## HLS playback across recording files
+
+Playback and export playlists put recordings with AAC or no audio on one media timeline. Each recording keeps its own init segment, discontinuity, and program date/time. The fragment URLs carry the playlist-specific clock shift; only the fragment decode times change, not the samples or their composition offsets. This prevents clients that do not reset their decoder clock at an HLS discontinuity from dropping media when the next file starts. Playlists that include on-demand G.711-to-AAC conversion still use per-recording clocks.

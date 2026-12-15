@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/lalmax-pro/lalmax-nvr/internal/adapter/streamhook"
 	"github.com/lalmax-pro/lalmax-nvr/internal/config"
 	lalmaxserver "github.com/q191201771/lalmax/server"
 	"github.com/stretchr/testify/require"
@@ -128,10 +129,10 @@ func TestAppRecordTaskCallbacksWithCamera(t *testing.T) {
 
 func TestAppGBWHEPGuards(t *testing.T) {
 	app := &App{}
-	require.False(t, app.gbWHEPEligible("34020000002000000001", "34020000001320000001"))
-	require.ErrorContains(t, app.startGBWHEP("34020000002000000001", "34020000001320000001", "stream"), "disabled")
+	require.False(t, testGBOnDemandEligible(app, "34020000002000000001", "34020000001320000001"))
+	require.ErrorContains(t, testGBOnDemandStart(app, "34020000002000000001", "34020000001320000001", "stream"), "disabled")
 
-	hook := newGBWHEPOnDemandHook(nil, nil)
+	hook := streamhook.NewGBOnDemand(nil, nil)
 	require.Equal(t, "nvr-gb28181-whep-on-demand", hook.Name())
 	hook.SetEnabled(true)
 	// Eligible/start callbacks are nil, so a known channel is still ignored.
@@ -161,8 +162,8 @@ func TestRestartGB28181CreatesServer(t *testing.T) {
 	require.NoError(t, app.RestartGB28181(context.Background(), gbCfg))
 	require.NotNil(t, app.CurrentGB28181Server())
 	// Devices that never registered cannot be pulled on demand.
-	require.False(t, app.gbWHEPEligible("34020000002000000001", "34020000001320000001"))
-	require.ErrorContains(t, app.startGBWHEP("34020000002000000001", "34020000001320000001", "stream"), "not online")
+	require.False(t, testGBOnDemandEligible(app, "34020000002000000001", "34020000001320000001"))
+	require.ErrorContains(t, testGBOnDemandStart(app, "34020000002000000001", "34020000001320000001", "stream"), "not online")
 
 	// Occupying the SIP port makes a restart fail without losing the old server.
 	occupied, err := net.Listen("tcp", "0.0.0.0:0")

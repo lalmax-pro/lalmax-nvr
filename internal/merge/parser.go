@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"time"
 
 	"github.com/abema/go-mp4"
+	"github.com/lalmax-pro/lalmax-nvr/internal/g726"
 )
 
 // SegmentInfo contains parsed metadata and sample table from an MP4 segment.
@@ -28,7 +30,21 @@ type SegmentInfo struct {
 	Samples       []SampleEntry
 	FilePath      string // source file path for data reading
 
-	// Audio track fields (populated when segment contains audio).
+	// Timeline offsets map media decode zero onto movie time for players.
+	// Only the common leading-empty plus unit-rate start edit is supported.
+	VideoTimelineOffset time.Duration
+	AudioTimelineOffset time.Duration
+
+	// UnsupportedAudio is distinct from silence: regrouping this segment
+	// with the AAC-only writer would otherwise discard existing audio.
+	UnsupportedAudio bool
+	// G711 indicates a sole A-law or mu-law track eligible for VOD derivation.
+	G711 bool
+	G726 bool // private packet archive; requires continuous predictor history
+	// AudioData is playback-only derived AAC; sample offsets index this slice.
+	AudioData []byte
+
+	// Audio track fields (populated for a supported AAC track).
 	HasAudio         bool
 	AudioConfig      []byte // AAC AudioSpecificConfig bytes
 	AudioTimescale   uint32
@@ -38,16 +54,18 @@ type SegmentInfo struct {
 
 // SampleEntry describes a single media sample within mdat.
 type SampleEntry struct {
-	Offset     int64  // absolute file offset of sample data
-	Size       uint32 // size of sample data
-	Duration   uint32 // in timescale units
-	IsKeyFrame bool
+	Offset            int64  // absolute file offset of sample data
+	Size              uint32 // size of sample data
+	Duration          uint32 // in timescale units
+	IsKeyFrame        bool
+	CompositionOffset int64 // PTS minus DTS in track ticks; ctts v0 is unsigned.
 }
 
 // trackAccum collects per-track data during MP4 box structure walking.
 type trackAccum struct {
 	handlerType [4]byte // 'vide' or 'soun'
 	timescale   uint32
+	edit        *mp4.Elst
 
 	// Video codec fields
 	codec         string
@@ -57,12 +75,18 @@ type trackAccum struct {
 
 	// Audio codec fields
 	audioConfig []byte
+	isAAC       bool
+	audioEntry  string
+	entryCount  uint32
 
 	// Sample table fields
 	sttsEntries []mp4.SttsEntry
+	ctts        *mp4.Ctts
+	stss        *mp4.Stss
 	stszSizes   []uint32 // per-sample sizes (used when SampleSize == 0)
 	stszUniform uint32   // uniform size (when SampleSize != 0)
 	sampleCount uint32
+	hasStsz     bool
 	stscEntries []mp4.StscEntry
 	stcoOffsets []uint32
 	co64Offsets []uint64
@@ -75,8 +99,7 @@ func ParseSegment(filePath string) (*SegmentInfo, error) {
 }
 
 // ParseSegmentTables reads codec config and sample tables without scanning
-// each sample for keyframes. Merge uses this on hour files, where the media
-// payload is not copied and keyframe flags are not written into the output.
+// the media payload for keyframes. It uses the sync sample table instead.
 func ParseSegmentTables(filePath string) (*SegmentInfo, error) {
 	return parseSegment(filePath, false)
 }
@@ -97,12 +120,13 @@ func parseSegment(filePath string, detectKeys bool) (*SegmentInfo, error) {
 
 	// Per-track accumulators.
 	var (
-		mdatOffset int64
-		mdatSize   int64
-		moovOffset int64
-		moovSize   int64
-		tracks     []*trackAccum
-		current    *trackAccum
+		mdatOffset     int64
+		mdatSize       int64
+		moovOffset     int64
+		moovSize       int64
+		movieTimescale uint32
+		tracks         []*trackAccum
+		current        *trackAccum
 	)
 
 	_, err = mp4.ReadBoxStructure(f, func(h *mp4.ReadHandle) (interface{}, error) {
@@ -124,7 +148,7 @@ func parseSegment(filePath string, detectKeys bool) (*SegmentInfo, error) {
 
 		// Track new trak boxes — creates a new accumulator per trak.
 		// DFS order ensures children of trak N are processed before trak N+1.
-		if boxType == "trak" {
+		if boxType == "trak" && len(h.Path) == 2 && h.Path[0] == mp4.BoxTypeMoov() {
 			current = &trackAccum{}
 			tracks = append(tracks, current)
 			return h.Expand()
@@ -136,6 +160,11 @@ func parseSegment(filePath string, detectKeys bool) (*SegmentInfo, error) {
 				boxType, h.BoxInfo.Size, fileSize)
 		}
 
+		if current != nil && len(h.Path) == 7 && h.Path[0] == mp4.BoxTypeMoov() &&
+			h.Path[1] == mp4.BoxTypeTrak() && h.Path[2] == mp4.BoxTypeMdia() &&
+			h.Path[5] == mp4.BoxTypeStsd() {
+			current.audioEntry = boxType
+		}
 		if !h.BoxInfo.IsSupportedType() {
 			return nil, nil
 		}
@@ -145,8 +174,22 @@ func parseSegment(filePath string, detectKeys bool) (*SegmentInfo, error) {
 			return nil, err
 		}
 
-		// Only accumulate data when inside a trak.
-		if current == nil {
+		if len(h.Path) == 2 && h.Path[0] == mp4.BoxTypeMoov() {
+			if mvhd, ok := box.(*mp4.Mvhd); ok {
+				movieTimescale = mvhd.Timescale
+			}
+		}
+		if current != nil && len(h.Path) == 4 && h.Path[0] == mp4.BoxTypeMoov() &&
+			h.Path[1] == mp4.BoxTypeTrak() && h.Path[2] == mp4.BoxTypeEdts() {
+			if edit, ok := box.(*mp4.Elst); ok {
+				current.edit = edit
+			}
+		}
+
+		// Only read track media fields from moov/trak/mdia. A file-level
+		// metadata handler (moov/udta/meta/hdlr) is not a media track.
+		if current == nil || len(h.Path) < 3 || h.Path[0] != mp4.BoxTypeMoov() ||
+			h.Path[1] != mp4.BoxTypeTrak() || h.Path[2] != mp4.BoxTypeMdia() {
 			return h.Expand()
 		}
 
@@ -163,10 +206,20 @@ func parseSegment(filePath string, detectKeys bool) (*SegmentInfo, error) {
 		case *mp4.Mdhd:
 			current.timescale = b.Timescale
 
+		case *mp4.Stsd:
+			current.entryCount = b.EntryCount
+
 		case *mp4.Stts:
 			current.sttsEntries = b.Entries
 
+		case *mp4.Ctts:
+			current.ctts = b
+
+		case *mp4.Stss:
+			current.stss = b
+
 		case *mp4.Stsz:
+			current.hasStsz = true
 			current.sampleCount = b.SampleCount
 			if b.SampleSize != 0 {
 				current.stszUniform = b.SampleSize
@@ -216,6 +269,11 @@ func parseSegment(filePath string, detectKeys bool) (*SegmentInfo, error) {
 
 		case *mp4.Esds:
 			for _, d := range b.Descriptors {
+				if cfg := d.DecoderConfigDescriptor; d.Tag == mp4.DecoderConfigDescrTag && cfg != nil {
+					// MPEG-4 Audio and the three MPEG-2 AAC object type indications.
+					oti := cfg.ObjectTypeIndication
+					current.isAAC = oti == 0x40 || (oti >= 0x66 && oti <= 0x68)
+				}
 				if d.Tag == mp4.DecSpecificInfoTag && len(d.Data) > 0 {
 					current.audioConfig = make([]byte, len(d.Data))
 					copy(current.audioConfig, d.Data)
@@ -231,9 +289,14 @@ func parseSegment(filePath string, detectKeys bool) (*SegmentInfo, error) {
 
 	// Identify video and audio tracks.
 	var videoTrack, audioTrack *trackAccum
+	audioTrackCount := 0
 	for _, tr := range tracks {
 		if bytes.Equal(tr.handlerType[:], []byte("soun")) {
-			audioTrack = tr
+			// Only an explicitly empty sample table proves there's no audio.
+			if !tr.hasStsz || tr.sampleCount > 0 {
+				audioTrack = tr
+				audioTrackCount++
+			}
 		} else {
 			// Default to video for 'vide' or any unrecognized handler.
 			videoTrack = tr
@@ -256,9 +319,23 @@ func parseSegment(filePath string, detectKeys bool) (*SegmentInfo, error) {
 		return nil, fmt.Errorf("build video samples: %w", err)
 	}
 
-	if detectKeys {
+	switch {
+	case videoTrack.stss != nil:
+		for _, number := range videoTrack.stss.SampleNumber {
+			if number == 0 || uint64(number) > uint64(len(videoSamples)) {
+				return nil, fmt.Errorf("invalid sync sample number %d", number)
+			}
+			videoSamples[number-1].IsKeyFrame = true
+		}
+	case detectKeys:
+		// Older recorder files may omit stss even when not all frames are sync.
 		if err := detectKeyframes(f, videoSamples, videoTrack.codec); err != nil {
 			return nil, fmt.Errorf("detect keyframes: %w", err)
+		}
+	default:
+		// ISO BMFF treats a missing sync table as all samples being sync.
+		for i := range videoSamples {
+			videoSamples[i].IsKeyFrame = true
 		}
 	}
 
@@ -268,39 +345,102 @@ func parseSegment(filePath string, detectKeys bool) (*SegmentInfo, error) {
 		totalDur += time.Duration(e.SampleCount) * time.Duration(e.SampleDelta) * time.Second / time.Duration(videoTrack.timescale)
 	}
 
+	rawG726 := g726.Present(f, fileSize)
 	info := &SegmentInfo{
-		Codec:         videoTrack.codec,
-		SPS:           videoTrack.sps,
-		PPS:           videoTrack.pps,
-		VPS:           videoTrack.vps,
-		Timescale:     videoTrack.timescale,
-		Width:         videoTrack.width,
-		Height:        videoTrack.height,
-		SampleCount:   len(videoSamples),
-		TotalDuration: totalDur,
-		MdatOffset:    mdatOffset,
-		MdatSize:      mdatSize,
-		MoovOffset:    moovOffset,
-		MoovSize:      moovSize,
-		Samples:       videoSamples,
-		FilePath:      filePath,
+		G726: rawG726, UnsupportedAudio: rawG726,
+		Codec:               videoTrack.codec,
+		SPS:                 videoTrack.sps,
+		PPS:                 videoTrack.pps,
+		VPS:                 videoTrack.vps,
+		Timescale:           videoTrack.timescale,
+		Width:               videoTrack.width,
+		Height:              videoTrack.height,
+		SampleCount:         len(videoSamples),
+		TotalDuration:       totalDur,
+		MdatOffset:          mdatOffset,
+		MdatSize:            mdatSize,
+		MoovOffset:          moovOffset,
+		MoovSize:            moovSize,
+		Samples:             videoSamples,
+		FilePath:            filePath,
+		VideoTimelineOffset: timelineOffset(videoTrack, movieTimescale),
 	}
 
-	// Build audio sample entries if audio track present.
-	if audioTrack != nil && audioTrack.sampleCount > 0 && len(audioTrack.audioConfig) > 0 {
+	// Never report a populated or unrecognized audio track as silent.
+	if audioTrackCount > 0 && (audioTrackCount != 1 || !audioTrack.isAAC || !audioTrack.hasStsz ||
+		audioTrack.timescale == 0 || len(audioTrack.audioConfig) == 0) {
+		info.UnsupportedAudio = true
+		if audioTrackCount == 1 && audioTrack.hasStsz && audioTrack.sampleCount > 0 &&
+			audioTrack.entryCount == 1 && audioTrack.timescale != 0 &&
+			(audioTrack.audioEntry == "alaw" || audioTrack.audioEntry == "ulaw") {
+			info.G711 = true
+			info.AudioTimelineOffset = timelineOffset(audioTrack, movieTimescale)
+		}
+		return info, nil
+	}
+	if audioTrack != nil {
 		audioSamples, err := buildTrackSamples(audioTrack)
 		if err != nil {
 			return nil, fmt.Errorf("build audio samples: %w", err)
 		}
 
+		if len(audioSamples) != int(audioTrack.sampleCount) {
+			info.UnsupportedAudio = true
+			return info, nil
+		}
 		info.HasAudio = true
 		info.AudioConfig = audioTrack.audioConfig
 		info.AudioTimescale = audioTrack.timescale
+		info.AudioTimelineOffset = timelineOffset(audioTrack, movieTimescale)
 		info.AudioSampleCount = len(audioSamples)
 		info.AudioSamples = audioSamples
 	}
 
 	return info, nil
+}
+
+// timelineOffset handles the unit-rate edit generated by our recorder (an
+// optional delay followed by the media) and the common encoder-start edit.
+// This is a timestamp translation, not a request to drop AAC priming packets.
+func timelineOffset(track *trackAccum, movieTimescale uint32) time.Duration {
+	edit := track.edit
+	if edit == nil || movieTimescale == 0 || track.timescale == 0 {
+		return 0
+	}
+	var leading time.Duration
+	for i, entry := range edit.Entries {
+		if entry.MediaRateInteger != 1 || entry.MediaRateFraction != 0 {
+			return 0
+		}
+		mediaTime := edit.GetMediaTime(i)
+		if mediaTime == -1 {
+			d, ok := editDuration(edit.GetSegmentDuration(i), movieTimescale)
+			if !ok || d > math.MaxInt64-leading {
+				return 0
+			}
+			leading += d
+			continue
+		}
+		if mediaTime < 0 || i != len(edit.Entries)-1 {
+			return 0
+		}
+		trim, ok := editDuration(uint64(mediaTime), track.timescale)
+		if !ok {
+			return 0
+		}
+		return leading - trim
+	}
+	return 0
+}
+
+func editDuration(ticks uint64, timescale uint32) (time.Duration, bool) {
+	scale := uint64(timescale)
+	sec, rem := ticks/scale, ticks%scale
+	frac := rem * uint64(time.Second) / scale
+	if sec > (math.MaxInt64-frac)/uint64(time.Second) {
+		return 0, false
+	}
+	return time.Duration(sec*uint64(time.Second) + frac), true
 }
 
 // buildTrackSamples builds per-sample file offsets, sizes, and durations
@@ -327,7 +467,39 @@ func buildTrackSamples(tr *trackAccum) ([]SampleEntry, error) {
 		}
 	}
 
-	return buildSampleEntries(stszSizes, tr.stscEntries, chunkOffsets, tr.sttsEntries)
+	samples, err := buildSampleEntries(stszSizes, tr.stscEntries, chunkOffsets, tr.sttsEntries)
+	if err != nil {
+		return nil, err
+	}
+	if err := applyCompositionOffsets(samples, tr.ctts); err != nil {
+		return nil, err
+	}
+	return samples, nil
+}
+
+// applyCompositionOffsets expands ctts runs in decode order. Reject malformed
+// tables rather than writing a result with partially reset timestamps.
+func applyCompositionOffsets(samples []SampleEntry, ctts *mp4.Ctts) error {
+	if ctts == nil {
+		return nil
+	}
+	if ctts.GetVersion() > 1 {
+		return fmt.Errorf("unsupported ctts version %d", ctts.GetVersion())
+	}
+	at := 0
+	for i, entry := range ctts.Entries {
+		if entry.SampleCount == 0 || uint64(entry.SampleCount) > uint64(len(samples)-at) {
+			return fmt.Errorf("invalid ctts run at entry %d", i)
+		}
+		offset := ctts.GetSampleOffset(i)
+		for end := at + int(entry.SampleCount); at < end; at++ {
+			samples[at].CompositionOffset = offset
+		}
+	}
+	if at != len(samples) {
+		return fmt.Errorf("ctts covers %d of %d samples", at, len(samples))
+	}
+	return nil
 }
 
 // buildSampleEntries computes per-sample file offsets, sizes, and durations

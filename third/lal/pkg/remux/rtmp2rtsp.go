@@ -68,8 +68,6 @@ func NewRtmp2RtspRemuxer(onSdp OnSdp, onRtpPacket OnRtpPacket) *Rtmp2RtspRemuxer
 
 // FeedRtmpMsg @param msg: 函数调用结束后，内部不持有`msg`内存块
 func (r *Rtmp2RtspRemuxer) FeedRtmpMsg(msg base.RtmpMsg) {
-	var err error
-
 	switch msg.Header.MsgTypeId {
 	case base.RtmpTypeIdMetadata:
 		if meta, err := rtmp.ParseMetadata(msg.Payload); err == nil {
@@ -130,19 +128,13 @@ func (r *Rtmp2RtspRemuxer) FeedRtmpMsg(msg base.RtmpMsg) {
 	// 我们把前面这个阶段叫做Analyze分析阶段
 
 	if !r.analyzeDone {
-		if msg.IsAvcKeySeqHeader() || msg.IsHevcKeySeqHeader() {
-			if msg.IsAvcKeySeqHeader() {
-				r.sps, r.pps, err = avc.ParseSpsPpsFromSeqHeader(msg.Payload)
-				Log.Assert(nil, err)
-			} else if msg.IsHevcKeySeqHeader() {
-				if msg.IsEnhanced() {
-					r.vps, r.sps, r.pps, err = hevc.ParseVpsSpsPpsFromEnhancedSeqHeader(msg.Payload)
-				} else {
-					r.vps, r.sps, r.pps, err = hevc.ParseVpsSpsPpsFromSeqHeader(msg.Payload)
-				}
-
-				Log.Assert(nil, err)
+		if msg.IsVideoKeySeqHeader() {
+			pt, vps, sps, pps, err := parseRtspVideoHeader(msg)
+			if err != nil {
+				Log.Warnf("invalid RTSP video sequence header: %v", err)
+				return
 			}
+			r.videoPt, r.vps, r.sps, r.pps = pt, vps, sps, pps
 			r.doAnalyze()
 			return
 		}
@@ -160,26 +152,63 @@ func (r *Rtmp2RtspRemuxer) FeedRtmpMsg(msg base.RtmpMsg) {
 
 	// 正常阶段
 
-	// 音视频头已通过sdp回调，rtp数据中不再包含音视频头
-	// TODO(chef): [opt] RtspRemuxerAddSpsPps2KeyFrameFlag 开启时，考虑更新sps 202207
-	if msg.IsAvcKeySeqHeader() || msg.IsHevcKeySeqHeader() || msg.IsAacSeqHeader() {
+	if msg.IsVideoKeySeqHeader() {
+		r.switchVideoCodec(msg)
+		return
+	}
+	if msg.IsAacSeqHeader() {
+		return
+	}
+	r.remux(msg)
+}
+
+func parseRtspVideoHeader(msg base.RtmpMsg) (pt base.AvPacketPt, vps, sps, pps []byte, err error) {
+	if msg.IsAvcKeySeqHeader() {
+		sps, pps, err = avc.ParseSpsPpsFromSeqHeader(msg.Payload)
+		return base.AvPacketPtAvc, nil, sps, pps, err
+	}
+	if msg.IsEnhanced() {
+		vps, sps, pps, err = hevc.ParseVpsSpsPpsFromEnhancedSeqHeader(msg.Payload)
+	} else {
+		vps, sps, pps, err = hevc.ParseVpsSpsPpsFromSeqHeader(msg.Payload)
+	}
+	return base.AvPacketPtHevc, vps, sps, pps, err
+}
+
+func (r *Rtmp2RtspRemuxer) switchVideoCodec(msg base.RtmpMsg) {
+	if (msg.IsAvcKeySeqHeader() && r.videoPt == base.AvPacketPtAvc) ||
+		(msg.IsHevcKeySeqHeader() && r.videoPt == base.AvPacketPtHevc) {
+		return // Preserve existing same-codec behavior.
+	}
+	pt, vps, sps, pps, err := parseRtspVideoHeader(msg)
+	if err != nil {
+		Log.Warnf("invalid RTSP codec change header: %v", err)
 		return
 	}
 
-	r.remux(msg)
+	ctx, err := r.packSdp(pt, vps, sps, pps)
+	if err != nil || ctx.GetVideoPayloadTypeBase() != pt {
+		Log.Warnf("invalid SDP for RTSP codec change: %v", err)
+		return
+	}
+
+	// Publish the new SDP (and retire incompatible subscriptions) before the
+	// first packet from the new RTP packer can be emitted.
+	r.videoPt, r.vps, r.sps, r.pps = pt, vps, sps, pps
+	r.videoPacker = nil
+	r.onSdp(ctx)
+}
+
+func (r *Rtmp2RtspRemuxer) packSdp(pt base.AvPacketPt, vps, sps, pps []byte) (sdp.LogicContext, error) {
+	return sdp.Pack(sdp.VideoInfo{VideoPt: pt, Vps: vps, Sps: sps, Pps: pps}, sdp.AudioInfo{
+		AudioPt: r.audioPt, Asc: r.asc, SamplingFrequency: r.audioSampleRate,
+	})
 }
 
 func (r *Rtmp2RtspRemuxer) doAnalyze() {
 	Log.Assert(false, r.analyzeDone)
 
 	if r.isAnalyzeEnough() {
-		if r.sps != nil && r.pps != nil {
-			if r.vps != nil {
-				r.videoPt = base.AvPacketPtHevc
-			} else {
-				r.videoPt = base.AvPacketPtAvc
-			}
-		}
 		if r.asc != nil {
 			r.audioPt = base.AvPacketPtAac
 			var ascCtx *aac.AscContext
@@ -199,20 +228,7 @@ func (r *Rtmp2RtspRemuxer) doAnalyze() {
 			}
 		}
 
-		// 回调sdp
-		videoInfo := sdp.VideoInfo{
-			VideoPt: r.videoPt,
-			Vps:     r.vps,
-			Sps:     r.sps,
-			Pps:     r.pps,
-		}
-
-		audioInfo := sdp.AudioInfo{
-			AudioPt:           r.audioPt,
-			Asc:               r.asc,
-			SamplingFrequency: r.audioSampleRate,
-		}
-		ctx, err := sdp.Pack(videoInfo, audioInfo)
+		ctx, err := r.packSdp(r.videoPt, r.vps, r.sps, r.pps)
 		Log.Assert(nil, err)
 		r.onSdp(ctx)
 
@@ -264,6 +280,19 @@ func (r *Rtmp2RtspRemuxer) remux(msg base.RtmpMsg) {
 			}
 		}
 	case base.RtmpTypeIdVideo:
+		if !msg.HasCompleteVideoHeader() || len(msg.Payload) <= 5 {
+			return
+		}
+		if msg.IsEnhanced() {
+			if r.videoPt != base.AvPacketPtHevc || msg.VideoCodecId() != base.RtmpCodecIdHevc ||
+				!msg.IsEnchanedHevcNalu() {
+				return
+			}
+		} else if (r.videoPt == base.AvPacketPtAvc && msg.VideoCodecId() != base.RtmpCodecIdAvc) ||
+			(r.videoPt == base.AvPacketPtHevc && msg.VideoCodecId() != base.RtmpCodecIdHevc) ||
+			msg.Payload[1] != base.RtmpAvcPacketTypeNalu {
+			return
+		}
 		packer = r.getVideoPacker()
 		if packer != nil {
 			var payload []byte

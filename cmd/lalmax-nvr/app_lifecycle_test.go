@@ -234,6 +234,44 @@ func TestNewAppFailsOnMediaEngine(t *testing.T) {
 	require.ErrorContains(t, err, "media engine")
 }
 
+func TestStartFailsOnOccupiedHTTPAndClosesDatabase(t *testing.T) {
+	occupied, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	defer occupied.Close()
+	cfg, cfgPath := testConfig(t)
+	useHTTPMedia(cfg)
+	cfg.Server.Listen = occupied.Addr().String()
+	app, err := NewApp(cfg, cfgPath)
+	require.NoError(t, err)
+	require.ErrorContains(t, app.Start(), "listen HTTP")
+	_, err = app.db.ListTranscodeOutputIDs(context.Background())
+	require.ErrorContains(t, err, "database is closed")
+	require.NoError(t, app.Stop())
+}
+
+func TestNewAppRollsBackSIPListenerOnLateFailure(t *testing.T) {
+	cfg, cfgPath := testConfig(t)
+	useHTTPMedia(cfg)
+	enabled := true
+	cfg.GB28181.Enabled = &enabled
+	cfg.GB28181.ID = "34020000002000000001"
+	cfg.GB28181.Password = "test-password"
+	cfg.GB28181.Host = "127.0.0.1"
+	cfg.GB28181.Port = freeTCPPort(t)
+	cfg.GB28181.MediaIP = "127.0.0.1"
+	cfg.Cleanup.CheckInterval = "invalid"
+	app, err := NewApp(cfg, cfgPath)
+	require.Nil(t, app)
+	require.ErrorContains(t, err, "cleanup")
+	addr := net.JoinHostPort(cfg.GB28181.Host, strconv.Itoa(cfg.GB28181.Port))
+	tcp, err := net.Listen("tcp", addr)
+	require.NoError(t, err, "TCP listener must be released")
+	defer tcp.Close()
+	udp, err := net.ListenPacket("udp", addr)
+	require.NoError(t, err, "UDP listener must be released")
+	defer udp.Close()
+}
+
 func TestStartFailsWhenJT808PortIsBusy(t *testing.T) {
 	// The JT808 listener binds 0.0.0.0, so occupy the wildcard address.
 	occupied, err := net.Listen("tcp", "0.0.0.0:0")
@@ -241,6 +279,7 @@ func TestStartFailsWhenJT808PortIsBusy(t *testing.T) {
 	t.Cleanup(func() { occupied.Close() })
 
 	cfg, cfgPath := testConfig(t)
+	cfg.Server.Listen = "127.0.0.1:0"
 	useHTTPMedia(cfg)
 	cfg.JT808.Enabled = true
 	cfg.JT808.Port = occupied.Addr().(*net.TCPAddr).Port
@@ -261,6 +300,7 @@ func TestStartFailsWhenJT808PortIsBusy(t *testing.T) {
 
 func TestStartFailsOnInvalidVoIPConfig(t *testing.T) {
 	cfg, cfgPath := testConfig(t)
+	cfg.Server.Listen = "127.0.0.1:0"
 	useHTTPMedia(cfg)
 	cfg.VoIP.Enable = true
 	cfg.VoIP.SipListenAddr = "not-an-address"
@@ -276,6 +316,7 @@ func TestAppStartAndGracefulShutdown(t *testing.T) {
 	// directory, so keep them out of the repository.
 	t.Chdir(t.TempDir())
 	cfg, cfgPath := testConfig(t)
+	isolateEmbeddedMedia(t, cfg)
 	addr := freeTCPAddr(t)
 	cfg.Server.Listen = addr
 	// The FTP listener's dependency races on start/stop; it is unrelated to the
@@ -298,16 +339,30 @@ func TestAppStartAndGracefulShutdown(t *testing.T) {
 	require.NotNil(t, app.jt808Svr)
 	t.Cleanup(func() { signal.Reset(syscall.SIGTERM) })
 
+	canceled := make(chan struct{})
+	app.httpServer.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.(http.Flusher).Flush()
+		<-r.Context().Done()
+		close(canceled)
+	})
 	done := make(chan error, 1)
 	go func() { done <- app.Start() }()
 	waitForTCP(t, addr)
-
+	resp, err := (&http.Client{Timeout: 10 * time.Second}).Get("http://" + addr + "/events")
+	require.NoError(t, err)
+	defer resp.Body.Close()
 	require.NoError(t, syscall.Kill(os.Getpid(), syscall.SIGTERM))
 	select {
 	case err := <-done:
 		require.NoError(t, err)
-	case <-time.After(30 * time.Second):
+	case <-time.After(6 * time.Second):
 		t.Fatal("Start did not return after SIGTERM")
+	}
+	select {
+	case <-canceled:
+	default:
+		t.Fatal("SSE request was not canceled")
 	}
 }
 

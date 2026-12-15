@@ -12,9 +12,9 @@ func TestRecorderGroupQueueOverflowObservable(t *testing.T) {
 	m := metrics.NewMetrics()
 	session := &recSession{
 		cameraID: "overflow-camera",
-		queue: make(chan base.RtmpMsg, 1),
-		stop: make(chan struct{}),
-		metrics: m,
+		queue:    recordQueue(1),
+		stop:     make(chan struct{}),
+		metrics:  m,
 	}
 	subscriber := &recSubscriber{s: session}
 	subscriber.OnMsg(base.RtmpMsg{})
@@ -34,11 +34,14 @@ func TestRecorderGroupQueueOverflowObservable(t *testing.T) {
 
 func TestRecorderQueueLossWaitsForVideoKeyframe(t *testing.T) {
 	session := &recSession{cameraID: "camera", gop: []base.RtmpMsg{{}}}
-	session.mediaGap.Store(true)
+
 	// Non-video, non-keyframe packets after a loss must not be appended
 	// to a newly opened segment or the cached GOP.
-	session.handle(base.RtmpMsg{})
-	if !session.awaitKeyframe { t.Fatal("lost keyframe resync state") }
-	if len(session.gop) != 0 { t.Fatal("stale GOP retained after overflow") }
-	if session.mediaGap.Load() { t.Fatal("overflow flag not consumed") }
+	session.consume(queuedMedia{gapBefore: true})
+	if !session.awaitKeyframe {
+		t.Fatal("lost keyframe resync state")
+	}
+	if len(session.gop) != 0 {
+		t.Fatal("stale GOP retained after overflow")
+	}
 }

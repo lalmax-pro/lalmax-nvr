@@ -372,7 +372,7 @@
                 <div class="grid gap-2">
                   {#each device.channels as channel}
                     {@const streamKey = `${device.device_id}:${channel.channel_id}`}
-                    {@const cleanupLabel = gb28181CleanupLabel(channel.stop_state)}
+                    {@const cleanupLabel = gb28181CleanupLabel(channel.stop_state, !device.is_online && channel.media_stopped === true)}
                     <div class="p-3 bg-white dark:bg-gray-800 rounded-lg border th-border">
                       <div class="flex items-center justify-between gap-2">
                       <div class="flex items-center gap-2">

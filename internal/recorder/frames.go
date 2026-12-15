@@ -42,3 +42,42 @@ func streamIDOrCameraID(streamID, cameraID string) string {
 	}
 	return cameraID
 }
+
+// Do not let video packets keep a stalled mandatory audio track alive.
+// Both timers belong to this generation; stop joins it before reconnecting.
+func watchRTSP(ctx context.Context, timeout time.Duration, video, audio, stop <-chan struct{}, done chan struct{}, required bool, paused func() bool, fail func(string)) {
+	defer close(done)
+	deadline := time.NewTimer(timeout)
+	defer deadline.Stop()
+	var noAudio <-chan time.Time
+	var timer *time.Timer
+	if required {
+		timer = time.NewTimer(12 * time.Second)
+		defer timer.Stop()
+		noAudio = timer.C
+	} else {
+		audio = nil
+	}
+	for {
+		select {
+		case <-audio:
+			timer.Reset(3 * time.Second)
+		case <-noAudio:
+			if paused() {
+				timer.Reset(12 * time.Second)
+				continue
+			}
+			fail("audio_stalled")
+			return
+		case <-video:
+			deadline.Reset(timeout)
+		case <-deadline.C:
+			fail("video_stalled")
+			return
+		case <-stop:
+			return
+		case <-ctx.Done():
+			return
+		}
+	}
+}

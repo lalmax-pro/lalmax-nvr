@@ -9,6 +9,7 @@
 package logic
 
 import (
+	"github.com/q191201771/lal/pkg/base"
 	"github.com/q191201771/lal/pkg/hls"
 	"github.com/q191201771/lal/pkg/httpflv"
 	"github.com/q191201771/lal/pkg/httpts"
@@ -80,7 +81,7 @@ func (group *Group) HandleNewRtspSubSessionDescribe(session *rtsp.SubSession) (o
 	group.mutex.Lock()
 	defer group.mutex.Unlock()
 
-	group.rtspSubSessionSet[session] = struct{}{}
+	group.rtspSubSessionSet[session] = group.sdpCtx
 
 	if group.sdpCtx == nil {
 		Log.Warnf("[%s] [%s] rtsp subSession describe but sdp not exist.", group.UniqueKey, session.UniqueKey())
@@ -90,17 +91,22 @@ func (group *Group) HandleNewRtspSubSessionDescribe(session *rtsp.SubSession) (o
 	return true, group.sdpCtx.RawSdp
 }
 
-func (group *Group) HandleNewRtspSubSessionPlay(session *rtsp.SubSession) {
+func (group *Group) HandleNewRtspSubSessionPlay(session *rtsp.SubSession) error {
 	Log.Debugf("[%s] [%s] rtsp sub play.", group.UniqueKey, session.UniqueKey())
 
 	group.mutex.Lock()
 	defer group.mutex.Unlock()
+
+	if _, ok := group.rtspSubSessionSet[session]; !ok {
+		return base.ErrRtspClosedByObserver
+	}
 
 	if group.stat.VideoCodec == "" {
 		session.ShouldWaitVideoKeyFrame = false
 	}
 
 	group.addSub()
+	return nil
 }
 
 func (group *Group) DelRtmpSubSession(session *rtmp.ServerSession) {

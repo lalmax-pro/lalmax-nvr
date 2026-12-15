@@ -12,6 +12,7 @@ import (
 	"encoding/hex"
 	"net"
 	"sync"
+	"sync/atomic"
 
 	"github.com/q191201771/naza/pkg/nazaatomic"
 
@@ -69,6 +70,13 @@ type BaseInSession struct {
 
 	audioUnpacker rtprtcp.IRtpUnpacker
 	videoUnpacker rtprtcp.IRtpUnpacker
+
+	// Optional relay-only guard. Track SSRCs separately; zero is a valid SSRC.
+	onRTPSourceChange func()
+	sourceChangeOnce  sync.Once
+	sourceChanged     atomic.Bool
+	audioSource       atomic.Uint64
+	videoSource       atomic.Uint64
 
 	audioSsrc nazaatomic.Uint32
 	videoSsrc nazaatomic.Uint32
@@ -349,6 +357,29 @@ func (session *BaseInSession) handleRtcpPacket(b []byte, rAddr *net.UDPAddr) err
 	return nil
 }
 
+// acceptRTPSource prevents a new publisher's packets from entering the old
+// unpacker's sequence and A/V clock state. Only relay pulls opt into reopening
+// the input connection so consumers of the upstream group are not touched.
+func (session *BaseInSession) acceptRTPSource(audio bool, ssrc uint32) bool {
+	if session.onRTPSourceChange == nil {
+		return true
+	}
+	if session.sourceChanged.Load() {
+		return false
+	}
+	track := &session.videoSource
+	if audio {
+		track = &session.audioSource
+	}
+	key := uint64(ssrc) + 1
+	if track.CompareAndSwap(0, key) || track.Load() == key {
+		return !session.sourceChanged.Load()
+	}
+	session.sourceChanged.Store(true)
+	session.sourceChangeOnce.Do(session.onRTPSourceChange)
+	return false
+}
+
 func (session *BaseInSession) handleRtpPacket(b []byte) error {
 	session.sessionStat.AddReadBytes(len(b))
 
@@ -367,6 +398,10 @@ func (session *BaseInSession) handleRtpPacket(b []byte) error {
 	if err != nil {
 		Log.Errorf("[%s] handleRtpPacket invalid rtp packet. err=%+v", session.UniqueKey(), err)
 		return err
+	}
+
+	if !session.acceptRTPSource(session.sdpCtx.IsAudioPayloadTypeOrigin(packetType), h.Ssrc) {
+		return nil
 	}
 
 	var pkt rtprtcp.RtpPacket

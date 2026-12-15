@@ -18,14 +18,18 @@ const (
 )
 
 // MediaFrame is one annex-b NALU (video) or one raw audio access unit from the
-// media engine. Video Data includes a 4-byte start code. H.264 access-unit
+// media engine. Video Data includes a 4-byte start code. H.264/H.265 access-unit
 // subscribers receive NALUs instead of Data for coded video.
 type MediaFrame struct {
+	ReceivedAt  time.Time // Captured before either embedded queue.
+	GapBefore   bool
 	Kind        FrameKind
 	Codec       string // h264, h265, aac, g711
 	IsKey       bool
 	IsSeqHeader bool
 	PTS         time.Duration
+	DTS         time.Duration // valid when HasDTS, including zero
+	HasDTS      bool
 	Data        []byte
 	NALUs       [][]byte
 }
@@ -37,9 +41,10 @@ type FrameSubscription interface {
 }
 
 type SubscribeFramesRequest struct {
-	StreamID        string
-	AppName         string
-	H264AccessUnits bool
+	StreamID         string
+	AppName          string
+	H264AccessUnits  bool // legacy alias
+	VideoAccessUnits bool
 }
 
 // FrameWaitTimeout is how long SubscribeFrames waits for the lalmax group to appear.

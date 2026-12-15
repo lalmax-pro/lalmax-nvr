@@ -128,11 +128,13 @@ func TestMain3RouterAIDetectionCallback(t *testing.T) {
 }
 
 // TestMain3RouterRestoresTranscodeOutputs covers the internal stream registry
-// restore loop of buildRouter.
+// bootstrap recovery before any media endpoint starts.
 func TestMain3RouterRestoresTranscodeOutputs(t *testing.T) {
 	app := main3AuthedApp(t, nil)
 	require.NoError(t, app.db.RegisterTranscodeOutput(context.Background(), "out-1", "cam1"))
 
+	require.NoError(t, app.restoreTranscodeOutputs(context.Background()))
+	require.True(t, app.mediaAuth.InternalPlaybackRequired("out-1"))
 	handler := app.buildRouter()
 	require.NotNil(t, handler)
 
@@ -144,9 +146,8 @@ func TestMain3RouterRestoresTranscodeOutputs(t *testing.T) {
 	require.Equal(t, http.StatusOK, rec.Code)
 }
 
-// TestMain3RouterWithoutMediaRegistry covers the fail-closed router built when
-// the internal output registry cannot be read.
-func TestMain3RouterWithoutMediaRegistry(t *testing.T) {
+// The output registry must be readable before wiring transcode or serving.
+func TestMain3BootstrapWithoutMediaRegistry(t *testing.T) {
 	app := main3AuthedApp(t, nil)
 	closed, err := storage.Open(context.Background(), storage.DatabaseOptions{
 		Driver: storage.DriverSQLite,
@@ -157,28 +158,26 @@ func TestMain3RouterWithoutMediaRegistry(t *testing.T) {
 
 	original := app.db
 	app.db = closed
-	handler := app.buildRouter()
+	err = app.restoreTranscodeOutputs(context.Background())
 	app.db = original
-
-	rec := httptest.NewRecorder()
-	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/cameras", nil))
-	require.Equal(t, http.StatusServiceUnavailable, rec.Code)
+	require.ErrorContains(t, err, "load internal output registry")
 }
 
-// TestMain3RouterRebuildsPullManagerAndWatcher covers the Emby pull-manager
-// bootstrap branch and the config watcher wiring of buildRouter.
-func TestMain3RouterRebuildsPullManagerAndWatcher(t *testing.T) {
+// Rebuilding mounts must not replace owners of live media or HLS sessions.
+func TestMain3RouterReusesOptionalRuntimeAndWatcher(t *testing.T) {
 	app := main3AuthedApp(t, nil)
-	require.NotNil(t, app.iptvSvc)
+	manager, service, adapter := app.transcodeManager, app.transcodeService, app.transcodeAdapter
+	puller, iptv, emby := app.hlsPuller, app.iptvSvc, app.embySvc
 
 	watcher, err := config.NewWatcher(app.cfg, app.configPath)
 	require.NoError(t, err)
 	app.watcher = watcher
 
-	app.embySvc = nil
-	app.hlsPuller = nil
-	handler := app.buildRouter()
-	require.NotNil(t, handler)
-	require.NotNil(t, app.hlsPuller)
-	require.NotNil(t, app.embySvc)
+	require.NotNil(t, app.buildRouter())
+	require.Same(t, manager, app.transcodeManager)
+	require.Same(t, service, app.transcodeService)
+	require.Same(t, adapter, app.transcodeAdapter)
+	require.Same(t, puller, app.hlsPuller)
+	require.Same(t, iptv, app.iptvSvc)
+	require.Same(t, emby, app.embySvc)
 }

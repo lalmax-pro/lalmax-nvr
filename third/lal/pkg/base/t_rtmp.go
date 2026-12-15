@@ -130,6 +130,7 @@ type RtmpHeader struct {
 	MsgTypeId    uint8  // 8 audio 9 video 18 metadata
 	MsgStreamId  int
 	TimestampAbs uint32 // dts, 经过计算得到的流上的绝对时间戳，单位毫秒
+	VideoAccessUnitContinues bool // in-process H.26x framing hint; not serialized in RTMP
 }
 
 type RtmpMsg struct {

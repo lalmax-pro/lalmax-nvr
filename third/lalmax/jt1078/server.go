@@ -10,6 +10,7 @@ import (
 
 	"github.com/q191201771/lal/pkg/base"
 	"github.com/q191201771/lal/pkg/logic"
+	"github.com/q191201771/lalmax/recordaudio"
 	"github.com/q191201771/naza/pkg/nazalog"
 )
 
@@ -76,17 +77,61 @@ func NewAllowlistAuthorizer(names []string) StreamAuthorizer {
 	})
 }
 
+type authorizerList []StreamAuthorizer
+
+// A terminal playback grant takes priority over a generic live allowlist.
+func publicationFor(a StreamAuthorizer, name string) string {
+	if p, ok := a.(interface{ Publication(string) string }); ok {
+		return p.Publication(name)
+	}
+	if a == nil || a.AllowStream(name) {
+		return name
+	}
+	return ""
+}
+func publicationGrant(a StreamAuthorizer, name string) (string, int) {
+	if v, ok := a.(interface{ PublicationGrant(string) (string, int) }); ok {
+		return v.PublicationGrant(name)
+	}
+	return publicationFor(a, name), 0
+}
+func (a authorizerList) Publication(name string) string {
+	dst, _ := a.PublicationGrant(name)
+	return dst
+}
+func (a authorizerList) PublicationGrant(name string) (string, int) {
+	var result string
+	var serial int
+	for _, v := range a {
+		if v == nil {
+			continue
+		}
+		n, id := publicationGrant(v, name)
+		if n == "" {
+			continue
+		}
+		if n != name {
+			return n, id
+		}
+		if result == "" || id != 0 {
+			result, serial = n, id
+		}
+	}
+	return result, serial
+}
+
 // AnyAuthorizer permits a stream when at least one configured authorizer
 // permits it. With no authorizers, it denies all streams.
 func AnyAuthorizer(authorizers ...StreamAuthorizer) StreamAuthorizer {
-	return StreamAuthorizerFunc(func(name string) bool {
-		for _, authorizer := range authorizers {
-			if authorizer != nil && authorizer.AllowStream(name) {
-				return true
-			}
+	return authorizerList(authorizers)
+}
+func (authorizers authorizerList) AllowStream(name string) bool {
+	for _, authorizer := range authorizers {
+		if authorizer != nil && authorizer.AllowStream(name) {
+			return true
 		}
-		return false
-	})
+	}
+	return false
 }
 
 type Server struct {
@@ -98,12 +143,14 @@ type Server struct {
 	host       customizePubHost
 	hub        *streamHub
 
-	mu         sync.Mutex
-	listener   net.Listener
-	udpConn    net.PacketConn
-	conns      map[net.Conn]struct{}
-	authorizer StreamAuthorizer
-	denied     map[string]struct{}
+	mu               sync.Mutex
+	listener         net.Listener
+	udpConn          net.PacketConn
+	conns            map[net.Conn]struct{}
+	authorizer       StreamAuthorizer
+	authorityVersion uint64
+	denied           map[string]struct{}
+	udpFlows         map[udpFlowKey]*udpFlow
 }
 
 func NewServer(addr string, host customizePubHost, opts ...ServerOption) *Server {
@@ -131,19 +178,31 @@ func NewServer(addr string, host customizePubHost, opts ...ServerOption) *Server
 // SetAuthorizer installs the live/playback allowlist. Nil allows every stream.
 func (s *Server) SetAuthorizer(a StreamAuthorizer) {
 	s.mu.Lock()
+	s.authorityVersion++
 	s.authorizer = a
 	s.mu.Unlock()
 }
 
-func (s *Server) allow(name string) bool {
+func (s *Server) allow(name string) bool { return s.publication(name) != "" }
+func (s *Server) publication(name string) string {
+	dst, _ := s.destination(name)
+	return dst
+}
+
+type udpGrant struct {
+	version uint64
+	serial  int
+}
+
+func (s *Server) destination(name string) (string, udpGrant) {
 	s.mu.Lock()
-	a := s.authorizer
+	a, version := s.authorizer, s.authorityVersion
 	s.mu.Unlock()
-	if a == nil || a.AllowStream(name) {
+	if dst, id := publicationGrant(a, name); dst != "" {
 		s.mu.Lock()
 		delete(s.denied, name)
 		s.mu.Unlock()
-		return true
+		return dst, udpGrant{version, id}
 	}
 	s.mu.Lock()
 	if s.denied == nil {
@@ -157,7 +216,7 @@ func (s *Server) allow(name string) bool {
 	if !seen {
 		nazalog.Warnf("jt1078 reject unauthorized stream. stream=%s", name)
 	}
-	return false
+	return "", udpGrant{}
 }
 
 // Push writes one JT1078 packet to the terminal TCP connection for that stream.
@@ -314,6 +373,7 @@ func (s *Server) runUDP(ctx context.Context) {
 				return
 			case <-ticker.C:
 				s.hub.reapUDP(s.udpIdle)
+				s.expireUDPFlows(time.Now())
 			}
 		}
 	}()
@@ -324,9 +384,9 @@ func (s *Server) runUDP(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
-		n, _, err := pc.ReadFrom(buf)
+		n, peer, err := pc.ReadFrom(buf)
 		if n > 0 {
-			s.handleDatagram(append([]byte(nil), buf[:n]...))
+			s.handleDatagramFrom(peer.String(), append([]byte(nil), buf[:n]...))
 		}
 		if err != nil {
 			if ctx.Err() != nil || errors.Is(err, net.ErrClosed) {
@@ -338,15 +398,28 @@ func (s *Server) runUDP(ctx context.Context) {
 	}
 }
 
+type packetSource struct {
+	tcp  *byte
+	peer string
+}
+
 func (s *Server) handleConn(ctx context.Context, conn net.Conn) {
 	defer conn.Close()
 
+	source := packetSource{tcp: new(byte)}
 	history := make([]byte, 0, readBufSize)
 	buf := make([]byte, readBufSize)
-	active := make(map[string]chan Packet)
+	type channelBinding struct {
+		name    string
+		serial  int
+		packets chan Packet
+	}
+	active := make(map[string]channelBinding)
+	blocked := make(map[string]bool)
 	var lockedPhone int
 	defer func() {
-		for name := range active {
+		for _, binding := range active {
+			name := binding.name
 			s.hub.clearDownlink(name, conn)
 			s.hub.releaseTCP(name)
 		}
@@ -386,22 +459,36 @@ func (s *Server) handleConn(ctx context.Context, conn net.Conn) {
 					lockedPhone = pkt.PhoneLen
 					s.hub.setPhoneLen(pkt.Sim, pkt.PhoneLen)
 				}
-				name := pkt.StreamName()
-				if !s.allow(name) {
+				wire := pkt.StreamName()
+				if blocked[wire] {
 					continue
 				}
-				ch, ok := active[name]
+				name, grant := s.destination(wire)
+				binding, ok := active[wire]
+				// Pin the channel grant, not the server-wide authorizer version:
+				// reconfiguring a sibling must not invalidate this channel.
+				if ok && (binding.name != name || binding.serial != grant.serial) {
+					blocked[wire] = true
+					delete(active, wire)
+					s.hub.clearDownlink(binding.name, conn)
+					s.hub.releaseTCP(binding.name)
+					continue
+				}
+				if name == "" {
+					continue
+				}
 				if !ok {
 					streamCh, acqErr := s.hub.acquire(name, true)
 					if acqErr != nil {
 						nazalog.Errorf("jt1078 acquire stream failed. stream=%s err=%v", name, acqErr)
 						return
 					}
-					ch = streamCh
-					active[name] = ch
+					binding = channelBinding{name: name, serial: grant.serial, packets: streamCh}
+					active[wire] = binding
 					s.hub.bindDownlink(name, conn)
 				}
-				s.hub.send(name, ch, pkt)
+				pkt.server, pkt.grant, pkt.source = s, grant, source
+				s.hub.send(name, binding.packets, pkt)
 				if len(history) == 0 {
 					break
 				}
@@ -418,7 +505,70 @@ func (s *Server) handleConn(ctx context.Context, conn net.Conn) {
 	}
 }
 
-func (s *Server) handleDatagram(data []byte) {
+type udpFlowKey struct{ peer, channel string }
+type udpFlow struct {
+	publication string
+	grant       udpGrant
+	last        time.Time
+	tracks      [2]struct {
+		seen      bool
+		seq       uint16
+		timestamp uint64
+	}
+}
+
+func (s *Server) expireUDPFlows(now time.Time) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for key, f := range s.udpFlows {
+		if now.Sub(f.last) >= s.udpIdle {
+			delete(s.udpFlows, key)
+		}
+	}
+}
+
+// UDP carries no purpose identifier. Pin a sender/channel to its original
+// publication until quiet. A new source port can start immediately.
+func (s *Server) acceptUDP(peer, name string, pkt Packet, now time.Time, grant udpGrant) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if grant.version != s.authorityVersion {
+		return false
+	}
+	key := udpFlowKey{peer, pkt.StreamName()}
+	f := s.udpFlows[key]
+	if f == nil || now.Sub(f.last) >= s.udpIdle {
+		if name == "" {
+			return false
+		}
+		if s.udpFlows == nil {
+			s.udpFlows = make(map[udpFlowKey]*udpFlow)
+		}
+		if f == nil && len(s.udpFlows) >= 16384 {
+			return false
+		}
+		f = &udpFlow{publication: name, grant: grant}
+		s.udpFlows[key] = f
+	}
+	f.last = now
+	if name != f.publication || grant != f.grant {
+		return false
+	}
+	// Track audio and video separately. Some devices send zero for every
+	// atomic packet; accept advancing timestamps from those senders.
+	track := &f.tracks[0]
+	if pkt.DataType == DataTypeA {
+		track = &f.tracks[1]
+	}
+	if track.seen && int16(pkt.Seq-track.seq) <= 0 && !(pkt.Seq == 0 && track.seq == 0 && pkt.Timestamp > track.timestamp && pkt.SubcontractType == SubcontractTypeAtomic) {
+		return false
+	}
+	track.seen, track.seq, track.timestamp = true, pkt.Seq, pkt.Timestamp
+	return true
+}
+
+func (s *Server) handleDatagram(data []byte) { s.handleDatagramFrom("", data) }
+func (s *Server) handleDatagramFrom(peer string, data []byte) {
 	remain := data
 	for len(remain) > 0 {
 		pkt, next, err := s.readPacket(remain, 0)
@@ -443,15 +593,17 @@ func (s *Server) handleDatagram(data []byte) {
 			}
 		}
 		remain = next
-		if !s.allow(pkt.StreamName()) {
+		name, grant := s.destination(pkt.StreamName())
+		if !s.acceptUDP(peer, name, pkt, time.Now(), grant) {
 			continue
 		}
-		ch, acqErr := s.hub.touchUDP(pkt.StreamName())
+		ch, acqErr := s.hub.touchUDP(name)
 		if acqErr != nil {
 			nazalog.Errorf("jt1078 udp acquire failed. stream=%s err=%v", pkt.StreamName(), acqErr)
 			return
 		}
-		s.hub.send(pkt.StreamName(), ch, pkt)
+		pkt.server, pkt.grant, pkt.source = s, grant, packetSource{peer: peer}
+		s.hub.send(name, ch, pkt)
 	}
 }
 
@@ -469,20 +621,55 @@ func (s *Server) readPacket(data []byte, locked int) (Packet, []byte, error) {
 func publish(host customizePubHost, session logic.ICustomizePubSessionContext, name string, ch <-chan Packet) {
 	defer host.DelCustomizePubSession(session)
 
+	var raw recordaudio.Publisher
 	asm := newFrameAssembler()
 	var (
-		startOnce sync.Once
-		startTs   int64
-		lastTs    int64
-		sawADTS   bool
+		clockStarted bool
+		epoch        udpGrant
+		startTs      int64
+		lastTs       int64
+		sawADTS      bool
 	)
 	for pkt := range ch {
+		// Authorizations can change while a slow publisher drains its queue.
+		// Check again here, before either assembling fragments or feeding media.
+		if pkt.server != nil {
+			dst, current := pkt.server.destination(pkt.StreamName())
+			if dst != name || current.serial != pkt.grant.serial || pkt.source.tcp == nil && current.version != pkt.grant.version {
+				continue
+			}
+			// Dynamic authorizers supply channel-local serials. Static
+			// authorizers share one version across both transports.
+			if pkt.grant.serial != 0 {
+				pkt.grant.version = 0
+			}
+			if epoch != pkt.grant {
+				epoch = pkt.grant
+				if sawADTS {
+					session.WithOption(func(o *base.AvPacketStreamOption) { o.AudioFormat = base.AvPacketStreamAudioFormatRawAac })
+				}
+				asm = newFrameAssembler()
+				raw = recordaudio.Publisher{}
+				clockStarted, sawADTS = false, false
+				startTs, lastTs = 0, 0
+			}
+		}
 		if pkt.DataType == DataTypePenetrate {
 			continue
 		}
 		complete, data := asm.push(pkt)
 		if !complete {
 			continue
+		}
+		if pkt.DataType == DataTypeA && pkt.Flag.PT == PTG726 {
+			origin := startTs
+			if !clockStarted {
+				origin = int64(pkt.Timestamp)
+			}
+			if raw.Send(name, "jt8", int64(pkt.Timestamp)-origin, data) {
+				startTs, clockStarted = origin, true
+				continue
+			}
 		}
 		if unsupportedPT(pkt.Flag.PT) {
 			nazalog.Warnf("jt1078 reject unsupported pt. stream=%s pt=%s", name, pkt.Flag.PT)
@@ -505,9 +692,9 @@ func publish(host customizePubHost, session logic.ICustomizePubSessionContext, n
 				option.AudioFormat = base.AvPacketStreamAudioFormatAdtsAac
 			})
 		}
-		startOnce.Do(func() {
-			startTs = int64(pkt.Timestamp)
-		})
+		if !clockStarted {
+			startTs, clockStarted = int64(pkt.Timestamp), true
+		}
 		ts := int64(pkt.Timestamp) - startTs
 		if ts < 0 {
 			ts = lastTs
@@ -526,8 +713,11 @@ func publish(host customizePubHost, session logic.ICustomizePubSessionContext, n
 }
 
 type framePart struct {
-	buf  []byte
-	next uint16
+	source    packetSource
+	pt        PTType
+	timestamp uint64
+	buf       []byte
+	next      uint16
 }
 
 type frameAssembler struct {
@@ -547,13 +737,14 @@ func (a *frameAssembler) push(pkt Packet) (bool, []byte) {
 		return true, append([]byte(nil), pkt.Body...)
 	case SubcontractTypeFirst:
 		a.cur[pkt.DataType] = &framePart{
+			source: pkt.source, pt: pkt.Flag.PT, timestamp: pkt.Timestamp,
 			buf:  append([]byte(nil), pkt.Body...),
 			next: pkt.Seq + 1,
 		}
 		return false, nil
 	case SubcontractTypeMiddle, SubcontractTypeLast:
 		part := a.cur[pkt.DataType]
-		if part == nil || pkt.Seq != part.next || len(part.buf)+len(pkt.Body) > maxFrameBytes {
+		if part == nil || part.source != pkt.source || part.pt != pkt.Flag.PT || part.timestamp != pkt.Timestamp || pkt.Seq != part.next || len(part.buf)+len(pkt.Body) > maxFrameBytes {
 			delete(a.cur, pkt.DataType)
 			return false, nil
 		}

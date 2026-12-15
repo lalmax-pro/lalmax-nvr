@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/lalmax-pro/lalmax-nvr/internal/config"
 	"github.com/lalmax-pro/lalmax-nvr/internal/model"
 	"github.com/lalmax-pro/lalmax-nvr/internal/storage"
 	"github.com/stretchr/testify/require"
@@ -34,7 +35,11 @@ func (r *s2WebDAVRepo) ListCameras(context.Context) ([]storage.CameraRow, error)
 	return r.cameras, nil
 }
 
-func (r *s2WebDAVRepo) UpsertCamera(_ context.Context, id, name, protocol, encoding, url, username, password string, enabled bool, onvifEndpoint, profileToken, streamEncoding string, extras ...string) error {
+func (r *s2WebDAVRepo) CreateCameraWithBinding(_ context.Context, cam config.CameraConfig, _ storage.CameraCreateMetadata) error {
+	id, name, protocol, enabled := cam.ID, cam.Name, cam.Protocol, cam.Enabled
+	if cam.StreamID != id {
+		panic("missing self binding")
+	}
 	r.upserts++
 	r.upsertCalls = append(r.upsertCalls, storage.CameraRow{ID: id, Name: name, Protocol: protocol, Enabled: enabled})
 	return r.upsertErr
@@ -72,9 +77,12 @@ func TestS2ResolveOrCreateCamera(t *testing.T) {
 	require.Equal(t, "cam-2", srv.resolveOrCreateCamera(ctx, "front-door"))
 	require.Equal(t, 0, repo.upserts)
 
-	// A lookup failure falls through to creation.
+	// Never create on a failed lookup.
 	repo = &s2WebDAVRepo{listErr: errors.New("camera table unavailable")}
 	srv, _ = s2Server(t, repo)
+	require.Empty(t, srv.resolveOrCreateCamera(ctx, "new-camera"))
+	require.Zero(t, repo.upserts)
+	repo.listErr = nil
 	id := srv.resolveOrCreateCamera(ctx, "new-camera")
 	require.NotEmpty(t, id)
 	require.Equal(t, 1, repo.upserts)
@@ -170,4 +178,25 @@ func TestS2HandlePutErrorBranches(t *testing.T) {
 		resp.Body.Close()
 		require.Contains(t, []int{http.StatusOK, http.StatusCreated, http.StatusNoContent}, resp.StatusCode)
 	})
+}
+
+func TestWebDAVConcurrentBinding(t *testing.T) {
+	db, err := storage.New(filepath.Join(t.TempDir(), "webdav.db"))
+	require.NoError(t, err)
+	defer db.Close()
+	ctx := context.Background()
+	require.NoError(t, db.Init(ctx))
+	srv, _ := s2Server(t, db)
+	ids := make(chan string, 12)
+	for range cap(ids) {
+		go func() { ids <- srv.resolveOrCreateCamera(ctx, "front") }()
+	}
+	id := <-ids
+	require.NotEmpty(t, id)
+	for range cap(ids) - 1 {
+		require.Equal(t, id, <-ids)
+	}
+	require.NoError(t, db.CheckCameraStreamBinding(ctx, id, id))
+	require.NoError(t, db.CreateCameraWithBinding(ctx, config.CameraConfig{ID: "dup", Name: "front", Protocol: "rtsp"}, storage.CameraCreateMetadata{}))
+	require.Empty(t, srv.resolveOrCreateCamera(ctx, "front"))
 }

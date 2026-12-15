@@ -1371,8 +1371,10 @@ func TestApi2MiscArchiveDeleteRecording(t *testing.T) {
 	rr = doRequest(t, router, "DELETE", "/api/archives/arc-rec-cam/recordings/nope", nil, "", "")
 	require.Equal(t, http.StatusNotFound, rr.Code)
 
-	// Non-archived recording.
+	// Simulate an inconsistent legacy index: normal insertion now inherits archive status.
 	seedRecording(t, db, &model.Recording{ID: "live-rec", CameraID: "arc-rec-cam", Format: "h264", StartedAt: now, EndedAt: now.Add(time.Minute)})
+	_, err = db.DB().ExecContext(ctx, "UPDATE recordings SET archived=0 WHERE id=?", "live-rec")
+	require.NoError(t, err)
 	rr = doRequest(t, router, "DELETE", "/api/archives/arc-rec-cam/recordings/live-rec", nil, "", "")
 	require.Equal(t, http.StatusNotFound, rr.Code)
 

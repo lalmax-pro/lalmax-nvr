@@ -169,17 +169,7 @@ group.AddSubscriber(SubscriberInfo{SubscriberID, Protocol}, recSubscriber)
 3. `aliveRecordingStreams`
 4. 对每条仍在的流：`want = desired[id] || eventActive(id)`
 
-有 `SetWriteSwitch` 时，先走这个函数。`App.Start` 里的实现：
-
-```text
-cam = CameraManager.CameraByStream(streamID)
-cam 为空，或 groupWriter.Covers(cam) 为假 → 返回 false，交给 TaskManager
-否则 groupWriter.SetWriting(cam.ID, want)
-     groupWriter.AttachCamera(cam)
-     返回 true
-```
-
-返回 true 表示这一路已经由组写入器处理，`check` 不再 `tasks.Ensure`。返回 false 且 `want` 为真才 `Ensure`。
+换绑、计划变更和流上线/下线都会唤醒调度器。`SetWriteSwitch` 在相机生命周期锁内复核当前绑定；相机手动暂停时，有效计划也不能启动写入。组写入接管前先结束该流的自动独立任务，锁忙或交接未完成时退避重试。对不经组写入的自动任务，若流的录像归属已变则收段后按新归属重建；旧流的计划不会随绑定迁移。重启在写入器启动前读取持久化的绑定、计划和相机手动暂停状态。只有显式恢复相机录像才会清除手动暂停。
 
 已经在跑的 record task 另有一段：流不在了就 `Stop(id, stream_down)`；`want` 为假就 `Stop(id, plan_inactive)`。组写入器覆盖的流不会出现在 `RunningIDs` 里，所以计划关掉时只拨 `SetWriting(false)`，订阅继续留着。
 
@@ -218,13 +208,13 @@ sequenceDiagram
 
 | 操作 | 组写入器覆盖的相机 | record task 的相机 | MJPEG / HTTP JPEG / 延时摄影 |
 |------|--------------------|--------------------|------------------------------|
-| `PauseRecording` | `SetWriting(false)`，拉流保持，`pausedRecorders` 记一笔 | `TaskManager.Stop(plan_inactive)`，拉流保持 | 录像器 `Pause`，或停掉录像器 |
-| `ResumeRecording` | 清掉暂停标记，`SetWriting(true)`，再 `AttachCamera` | `TaskManager.Ensure` | 录像器 `Resume`，或新建录像器 |
+| `PauseRecordingManually` | `SetWriting(false)`，拉流保持，保存相机手动暂停 | `TaskManager.Stop(plan_inactive)`，拉流保持 | 录像器 `Pause`，或停掉录像器 |
+| `ResumeRecordingManually` | 清掉持久化暂停标记，唤醒计划调度器 | 清掉持久化暂停标记，唤醒计划调度器 | 录像器 `Resume`，或新建录像器 |
 | `StopCamera` | 停拉流，`Detach`，再 `stopRecordTask(device_stopped)` | 停拉流，`Stop(device_stopped)` | 停拉流并停录像器 |
 | 流停止事件 | `Detach`。拉流若会重试，group 再出现时 `Attach` | `Stop(stream_down)`，流回来且仍要录时再 `Ensure` | 设备侧录像器自己的重连 |
 | 进程退出 | `Close`：全部 `RemoveSubscriber`，最多等 5 秒收段 | `StopAll(shutdown)` | 随相机管理器停止 |
 
-`PauseRecording` / `ResumeRecording` 是相机上的手动暂停。计划到点、计划 API 关掉录像，走的是调度器的 `SetWriteSwitch`，不写 `pausedRecorders`。界面上的暂停状态看 `GroupWriter.State`：已订阅且 `writing` 为假，就显示暂停。
+相机暂停/恢复接口仍会开关当前流的已有计划，但手动暂停属于相机，不随流转移。计划到点或事件结束不会产生持久暂停，计划启用或新事件也不能解除手动暂停。
 
 ## record task 仍负责的路径
 
@@ -233,10 +223,8 @@ sequenceDiagram
 1. `SetSkip` 为真则返回。
 2. 同一 `stream_id` 已有 task 则返回。
 3. `newRecorder`：`engine.GetStream` 取实际编码，只接受 H.264 / H.265。
-4. 计划模式是 `adaptive` 时挂 `AdaptiveGate`。平静时按设备的 `adaptive.timelapse_interval` 抽关键帧，活动时全速。
-5. `Recorder.Start`。帧来自 `engine.SubscribeFrames`。
-
-嵌入式引擎的 `SubscribeFrames`（`internal/media/frames_subscribe.go`）也是 `group.AddSubscriber`，订阅者 ID 形如 `nvr-record-{streamID}-{纳秒}`，协议名 `NVR-RECORD`。它把 `RtmpMsg` 转成 `MediaFrame`，PTS 取 `msg.Pts()`，DTS 不再单独保留。HTTP 模式的 `SubscribeFrames` 返回 `ErrFramesNotSupported`，录像器改拉 `BuildPlayURL` 给出的 RTSP 播放地址。
+4. 计划模式是 `adaptive` 时挂 `AdaptiveGate`。平静时按设备的 `adaptive.timelapse_interval` 抽关键帧，活动时全速。 外置 lalmax 的 RTSP 转发在 AAC 或无音频时按随机访问帧切换，保留活动期间的完整 GOP；低频画面沿 RTP 时间轴保持显示，AAC 继续录制。
+5. 内嵌任务使用帧订阅，支持的帧分别提供 DTS 和 PTS。外置 HTTP 引擎不支持进程内订阅；默认顺序探测 RTMP、HTTP-FLV、HTTP-fMP4，RTSP 仅显式选用。外置 adaptive 须显式配置 RTSP，详见[迁移与验收](recording-v4-acceptance.md)。
 
 组写入器和这条订帧路径不要同时挂在同一路 group 上。`SetSkip` 和 `SetWriteSwitch` 的返回值就是为了把两路分开。
 
@@ -251,3 +239,7 @@ MP4Muxer.WriteTimedSample(trackID, nalu, dts, pts, duration)
 视频 `duration` 取本访问单元相对上一帧的 DTS 差；同一访问单元里后面的 NAL 用 1ms。`cts = pts - dts`。CTS 全是 0，或音轨，就不写 `ctts`。`stss` 记录 H.264 NAL type 5 和 H.265 IRAP（type 16–21）。一个都没有，或者每一帧都是同步样本时，省略 `stss`（规范里没有 `stss` 表示全部都是同步样本）。
 
 小时合并 `internal/merge` 读的是已经关闭的片段。`merge.Manager` 订阅 `segment.completed`。`merge.rolling_enabled` 时，同一路在 `rolling_debounce`（默认 5s）内不再来新片段，就把本 UTC 小时窗口里的短片段追加进小时文件并改写 moov。`merge.enabled` 的周期扫描补更早的 pending 片段，片段要老于 `min_segment_age`，且同一窗口至少 `min_segments_to_merge` 段。合并按事件上的 `camera_id` 分组。组写入器发出的这个字段就是相机 ID。
+
+## HLS 跨录像文件回放
+
+当列表里的录像只有 AAC 音轨或无音轨时，回放和导出会将多个录像文件排到同一条媒体时间轴上。各录像仍保留自己的初始化段、断点标记和录像时刻。分片 URL 携带本列表使用的时间平移量，只改分片解码时间，不改样本及其显示时间偏移，避免不在 HLS 断点重置时钟的客户端漏掉后续录像。包含按需 G.711 转 AAC 的列表仍保留每个录像独立的媒体时间轴。

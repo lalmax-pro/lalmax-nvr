@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"maps"
 	"sync"
 	"time"
 
+	"github.com/lalmax-pro/lalmax-nvr/internal/application/recording"
 	"github.com/lalmax-pro/lalmax-nvr/internal/observability"
 	"github.com/lalmax-pro/lalmax-nvr/internal/storage"
 	"go.opentelemetry.io/otel/attribute"
@@ -28,10 +30,11 @@ type RecordingScheduler struct {
 	kick             chan struct{}
 	alive            func(ctx context.Context) ([]string, error)
 	eventActive      func(streamID string) bool
+	deviceEvent      func(streamID, cameraID string) bool
 	sourceReconciler func(ctx context.Context, desired map[string]bool, eventActive func(string) bool) bool
 	// writeSwitch owns disk writing for a stream that is already in lalmax.
-	// Returning true means the task manager must not start or stop that stream.
-	writeSwitch func(streamID string, want bool) bool
+	// handled suppresses starting a separate task; retry requests a bounded recheck.
+	writeSwitch func(ctx context.Context, streamID string, want bool) (handled, retry bool)
 }
 
 func NewRecordingScheduler(db storage.RecordingStateRepository) *RecordingScheduler {
@@ -71,9 +74,26 @@ func (s *RecordingScheduler) SetEventActive(fn func(streamID string) bool) {
 	s.mu.Unlock()
 }
 
+// SetDeviceEventActive evaluates the window for the exact writer owner.
+func (s *RecordingScheduler) SetDeviceEventActive(fn func(string, string) bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.deviceEvent = fn
+}
+
+type eventBindingKey struct{}
+type eventBinding struct{ camera, revision string }
+
+// EventBindingMatches fences both group and task writers. Continuous plans
+// carry no event decision and remain scoped to the stream.
+func EventBindingMatches(ctx context.Context, camera, revision string) bool {
+	b, ok := ctx.Value(eventBindingKey{}).(eventBinding)
+	return !ok || b.camera == camera && b.revision == revision
+}
+
 // SetWriteSwitch flips disk writing for streams the group recorder already subscribes to.
 // A true return tells the scheduler not to start a second record task for that stream.
-func (s *RecordingScheduler) SetWriteSwitch(fn func(streamID string, want bool) bool) {
+func (s *RecordingScheduler) SetWriteSwitch(fn func(context.Context, string, bool) (bool, bool)) {
 	s.mu.Lock()
 	s.writeSwitch = fn
 	s.mu.Unlock()
@@ -173,7 +193,7 @@ func (s *RecordingScheduler) run(ctx context.Context) {
 	}
 }
 
-// check reports whether a desired live stream needs a retry for its codec.
+// check reports whether a codec or a writer handoff is still pending.
 func (s *RecordingScheduler) check(ctx context.Context) bool {
 	ctx, span := observability.StartBusinessSpan(ctx, "recording.scheduler.reconcile")
 	var checkErr error
@@ -184,6 +204,7 @@ func (s *RecordingScheduler) check(ctx context.Context) bool {
 	tasks := s.tasks
 	aliveFn := s.alive
 	eventActive := s.eventActive
+	deviceEvent := s.deviceEvent
 	sourceReconciler := s.sourceReconciler
 	writeSwitch := s.writeSwitch
 	s.mu.Unlock()
@@ -191,6 +212,11 @@ func (s *RecordingScheduler) check(ctx context.Context) bool {
 	if tasks == nil {
 		return false
 	}
+	// Pin instances before reading plans and publisher state: a stale scan
+	// is never authority to stop a task created during either remote read.
+	tasks.mu.Lock()
+	running := maps.Clone(tasks.tasks)
+	tasks.mu.Unlock()
 	if planner != nil {
 		if err := planner.Refresh(ctx); err != nil {
 			schedLogger.Error("failed to refresh recording plans", "error", err)
@@ -198,7 +224,12 @@ func (s *RecordingScheduler) check(ctx context.Context) bool {
 			return false
 		}
 	}
-	desired := s.desiredState(ctx, planner)
+	desired, err := s.desiredState(ctx, planner)
+	if err != nil {
+		schedLogger.Error("failed to get desired recording state", "error", err)
+		checkErr = err
+		return false
+	}
 	if sourceReconciler != nil && sourceReconciler(ctx, desired, eventActive) {
 		time.AfterFunc(time.Second, s.ReconcileNow)
 	}
@@ -219,64 +250,101 @@ func (s *RecordingScheduler) check(ctx context.Context) bool {
 			}
 		}
 	}
+
 	span.SetAttributes(
 		attribute.Int("nvr.recording.desired_stream_count", len(desired)),
 		attribute.Int("nvr.media.alive_stream_count", len(aliveSet)),
-		attribute.Int("nvr.recording.running_task_count", len(tasks.RunningIDs())),
+		attribute.Int("nvr.recording.running_task_count", len(running)),
 	)
 
-	retryCodec := false
-	if aliveKnown {
-		for id := range aliveSet {
-			want := desired[id] || eventOn(eventActive, id)
-			if writeSwitch != nil && writeSwitch(id, want) {
+	streams := make(map[string]bool, len(aliveSet)+len(running))
+	for id := range aliveSet {
+		streams[id] = false
+	}
+	for id := range running {
+		streams[id] = true
+	}
+
+	retry := false
+	for id, taskRunning := range streams {
+		if tasks.Recorder(id) != running[id] {
+			retry = true
+			continue
+		}
+		state := recording.StreamUnknown
+		if aliveKnown {
+			state = recording.StreamDown
+			if aliveSet[id] {
+				state = recording.StreamLive
+			}
+		}
+		in := recording.Input{
+			Stream: state, PlanActive: desired[id], TaskRunning: taskRunning,
+			ExplicitDerived: taskRunning && tasks.IsExplicitDerived(id),
+		}
+		writeCtx := ctx
+		if !in.PlanActive && state != recording.StreamDown && (deviceEvent != nil || eventActive != nil) {
+			owner := tasks.streamOwner(id)
+			if deviceEvent != nil {
+				in.EventActive = deviceEvent(id, owner.CameraID)
+			} else {
+				in.EventActive = eventActive(id)
+			}
+			writeCtx = context.WithValue(ctx, eventBindingKey{}, eventBinding{owner.CameraID, owner.BindingRevision})
+			current := tasks.streamOwner(id)
+			if !EventBindingMatches(writeCtx, current.CameraID, current.BindingRevision) {
+				retry = true
 				continue
 			}
-			if want {
-				if err := tasks.Ensure(ctx, id); err != nil {
-					schedLogger.Debug("record task ensure failed", "stream_id", id, "error", err)
-					if errors.Is(err, ErrStreamCodecNotReady) {
-						retryCodec = true
-					}
+		}
+		d := recording.Decide(in)
+		handled := false
+		if d.UpdateGroup && writeSwitch != nil {
+			var pending bool
+			handled, pending = writeSwitch(writeCtx, id, d.GroupWrites)
+			retry = retry || pending
+		}
+		ensure := d.EnsureTask
+		if d.GroupWrites && !handled && taskRunning && !in.ExplicitDerived {
+			changed, err := tasks.retireStaleOwner(ctx, id)
+			if err != nil {
+				schedLogger.Warn("record task owner handoff pending", "stream_id", id, "error", err)
+				retry = true
+				continue
+			}
+			ensure = ensure || changed
+		}
+		if ensure && !handled {
+			if err := tasks.Ensure(writeCtx, id); err != nil {
+				schedLogger.Debug("record task ensure failed", "stream_id", id, "error", err)
+				if errors.Is(err, ErrStreamCodecNotReady) || errors.Is(err, errEventRebound) {
+					retry = true
 				}
 			}
 		}
-	}
 
-	for _, id := range tasks.RunningIDs() {
-		// An operator-started derived recording is not plan-driven, but an
-		// offline derived publisher must still terminate its recording.
-		want := desired[id] || eventOn(eventActive, id) || tasks.IsExplicitDerived(id)
-		if aliveKnown && !aliveSet[id] {
-			if err := tasks.Stop(ctx, id, ReasonStreamDown); err != nil {
-				schedLogger.Debug("record task stop failed", "stream_id", id, "reason", ReasonStreamDown, "error", err)
-			}
-			continue
+		var reason string
+		switch d.StopTask {
+		case recording.PublisherDown:
+			reason = ReasonStreamDown
+		case recording.RecordingInactive:
+			reason = ReasonPlanInactive
 		}
-		if !want {
-			if err := tasks.Stop(ctx, id, ReasonPlanInactive); err != nil {
-				schedLogger.Debug("record task stop failed", "stream_id", id, "reason", ReasonPlanInactive, "error", err)
+		if reason != "" && running[id] != nil {
+			if err := tasks.stop(ctx, id, reason, running[id]); err != nil {
+				schedLogger.Debug("record task stop failed", "stream_id", id, "reason", reason, "error", err)
 			}
 		}
 	}
-	return retryCodec
+	return retry
 }
 
-func eventOn(fn func(string) bool, streamID string) bool {
-	return fn != nil && fn(streamID)
-}
-
-func (s *RecordingScheduler) desiredState(ctx context.Context, planner *RecordingPlanner) map[string]bool {
+func (s *RecordingScheduler) desiredState(ctx context.Context, planner *RecordingPlanner) (map[string]bool, error) {
 	if planner != nil {
-		return planner.Desired()
+		return planner.Desired(), nil
 	}
 	if s.db == nil {
-		return nil
+		return nil, nil
 	}
-	desired, err := s.db.DesiredRecordingStreams(ctx)
-	if err != nil {
-		schedLogger.Error("failed to get desired recording state", "error", err)
-		return nil
-	}
-	return desired
+	return s.db.DesiredRecordingStreams(ctx)
 }

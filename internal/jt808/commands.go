@@ -156,18 +156,33 @@ type PTZInput struct {
 	Speed   byte
 }
 
-func (s *Server) AllowStream(name string) bool {
+func (s *Server) AllowStream(name string) bool { return s.Publication(name) != "" }
+
+// Publication checks the grant and chooses the destination under the same lock.
+func (s *Server) Publication(name string) string {
+	dst, _ := s.PublicationGrant(name)
+	return dst
+}
+
+// PublicationGrant snapshots the destination and its lifetime under one lock.
+func (s *Server) PublicationGrant(name string) (string, int) {
 	if s == nil || name == "" {
-		return false
+		return "", 0
 	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	sim, _, ok := strings.Cut(name, "_")
 	t := s.terminals[sim]
 	if !ok || s.stopped || t == nil || !t.Online || !t.Authenticated {
-		return false
+		return "", 0
 	}
-	return s.grants[grantLive+name] > 0 || s.grants[grantPB+name] > 0
+	if s.grants[grantPB+name] > 0 {
+		return "jt-playback-" + name, s.grants[grantPB+name]
+	}
+	if s.grants[grantLive+name] > 0 {
+		return name, s.grants[grantLive+name]
+	}
+	return "", 0
 }
 
 func (s *Server) grant(kind, name string) int {
@@ -175,8 +190,23 @@ func (s *Server) grant(kind, name string) int {
 	if s.grants == nil {
 		s.grants = map[string]int{}
 	}
+	other := grantLive
+	if kind == grantLive {
+		other = grantPB
+	}
+	if s.grants[other+name] > 0 {
+		s.mu.Unlock()
+		return -1
+	}
 	previous := s.grants[kind+name]
-	s.grants[kind+name] = 1
+	// Refreshing a live grant must not invalidate its existing sender.
+	if previous == 0 {
+		s.grantSerial++
+		if s.grantSerial <= 0 {
+			s.grantSerial = 1
+		}
+		s.grants[kind+name] = s.grantSerial
+	}
 	s.mu.Unlock()
 	return previous
 }
@@ -276,6 +306,9 @@ func (s *Server) QueryAV(key string) (AVProperties, error) {
 }
 
 func (s *Server) Playback(in PlaybackInput) (string, error) {
+	if s.playbackUnavailable {
+		return "", fmt.Errorf("%w: playback needs an isolated media receiver", ErrBadInput)
+	}
 	unlock := s.lockControl(in.Key)
 	defer unlock()
 	if _, ok := validSIM(in.Key); !ok {
@@ -300,11 +333,14 @@ func (s *Server) Playback(in PlaybackInput) (string, error) {
 	body = append(body, bcdTime(in.End)...)
 	id := StreamID(in.Key, in.Channel)
 	previous := s.grant(grantPB, id)
+	if previous < 0 {
+		return "", fmt.Errorf("%w: channel in use by another media purpose", ErrBadInput)
+	}
 	if err := s.sender.send(in.Key, cmdPlayback, body, s.cfg.TimeoutDuration()); err != nil {
 		s.restoreGrant(grantPB, id, previous)
 		return "", fmt.Errorf("send 0x9201: %w", err)
 	}
-	return id, nil
+	return "jt-playback-" + id, nil
 }
 
 func (s *Server) PlaybackControl(in PlaybackControlInput) error {

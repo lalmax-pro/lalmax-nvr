@@ -306,6 +306,13 @@ func (p *PsUnpacker) parsePsm(rb []byte, index int) int {
 		i += 1
 		// elementary_stream_info_length
 		if streamId >= 0xe0 && streamId <= 0xef {
+			if p.videoStreamType != 0 && p.videoStreamType != streamType {
+				// A pending PES belongs to the old PSM. Never parse its NALs
+				// with the newly announced codec, even if PTS did not change.
+				p.videoBuf = nil
+				p.preVideoPts, p.preVideoDts, p.preVideoRtpts = -1, -1, -1
+				p.waitSpsFlag = true
+			}
 			p.videoStreamType = streamType
 
 			switch p.videoStreamType {

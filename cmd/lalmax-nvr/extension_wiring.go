@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"log/slog"
 
-	"github.com/lalmax-pro/lalmax-nvr/internal/api"
 	"github.com/lalmax-pro/lalmax-nvr/internal/emby"
 	"github.com/lalmax-pro/lalmax-nvr/internal/iptv"
 	"github.com/lalmax-pro/lalmax-nvr/internal/media"
@@ -13,9 +12,20 @@ import (
 	"github.com/lalmax-pro/lalmax-nvr/internal/transcode"
 )
 
-// wireTranscoding restores media identity and assembles the transcoding service
-// before the router can expose playback or write endpoints.
-func (a *App) wireTranscoding(handler *api.Handler) error {
+// Restore internal identities before the media engine can admit publishers or
+// route playback. An unavailable registry must make bootstrap fail closed.
+func (a *App) restoreTranscodeOutputs(ctx context.Context) error {
+	ids, err := a.db.ListTranscodeOutputIDs(ctx)
+	if err != nil {
+		return fmt.Errorf("load internal output registry: %w", err)
+	}
+	for _, id := range ids {
+		a.mediaAuth.RestoreInternalStream(id)
+	}
+	return nil
+}
+
+func (a *App) wireTranscode(ctx context.Context) error {
 	cfg := a.cfg
 	// Capture runtime configuration at bootstrap; changes to executable paths or
 	// media listener settings require a restart before starting new transcodes.
@@ -26,13 +36,8 @@ func (a *App) wireTranscoding(handler *api.Handler) error {
 	for id, token := range cfg.Auth.PlaybackTokens {
 		transcodeCfg.Auth.PlaybackTokens[id] = token
 	}
-	// Restore trusted physical identities before requests or publishers can run.
-	if ids, err := a.db.ListTranscodeOutputIDs(context.Background()); err != nil {
-		return fmt.Errorf("load internal output registry: %w", err)
-	} else {
-		for _, id := range ids {
-			a.mediaAuth.RestoreInternalStream(id)
-		}
+	if err := a.restoreTranscodeOutputs(ctx); err != nil {
+		return err
 	}
 	adapter := &media.TranscodeAdapter{
 		Engine: a.mediaEngine, Auth: a.mediaAuth, Config: &transcodeCfg,
@@ -47,11 +52,8 @@ func (a *App) wireTranscoding(handler *api.Handler) error {
 	a.transcodeAdapter = adapter
 	executor := &transcode.BackendExecutor{Adapter: adapter, Config: cfg.Transcoding}
 	a.transcodeManager = transcode.NewManager(context.Background(), executor, cfg.Transcoding.MaxConcurrent)
-	a.transcodeService = transcode.NewService(a.db, a.transcodeManager, handler.TranscodeProbeService(), cfg.Transcoding)
-	handler.SetTranscodeService(a.transcodeService)
-	handler.SetTranscodePlayback(adapter)
-	handler.SetTranscodePlaybackAuthorization(a.mediaAuth)
-	handler.SetDerivedRecorder(a.recTasks)
+	a.transcodeProbe = transcode.NewProbeService(nil)
+	a.transcodeService = transcode.NewService(a.db, a.transcodeManager, a.transcodeProbe, cfg.Transcoding)
 	if a.relayMgr != nil {
 		a.relayMgr.SetDerivedResolver(func(ctx context.Context, sourceID, jobID string) (string, string, error) {
 			source, physicalID, err := a.transcodeService.PlaybackTarget(ctx, sourceID, jobID)
@@ -68,27 +70,19 @@ func (a *App) wireTranscoding(handler *api.Handler) error {
 	return nil
 }
 
-// wirePlaybackIntegrations keeps the HLS puller shared by IPTV and Emby.
-func (a *App) wirePlaybackIntegrations(handler *api.Handler) {
+// IPTV and Emby share one managed HLS puller, independent of router builds.
+func (a *App) wireLibrarySources(ctx context.Context) {
 	var puller media.HLSPuller
-	if (a.iptvSvc == nil || a.embySvc == nil) && a.mediaEngine != nil {
-		if a.hlsPuller == nil {
-			a.hlsPuller = media.NewHLSPullManager(a.mediaEngine)
-			a.hlsPuller.SetSessionCallback(a.historyMgr.RecordHLSPullSessionState)
-			a.hlsPuller.SetPullErrorCallback(a.historyMgr.RecordHLSPullAttemptError)
-			a.hlsPuller.SetMaxTasks(a.cfg.IPTV.MaxConcurrentPulls)
-		}
+	if a.mediaEngine != nil {
+		a.hlsPuller = media.NewHLSPullManager(a.mediaEngine)
+		a.hlsPuller.SetSessionCallback(a.historyMgr.RecordHLSPullSessionState)
+		a.hlsPuller.SetPullErrorCallback(a.historyMgr.RecordHLSPullAttemptError)
+		a.hlsPuller.SetMaxTasks(a.cfg.IPTV.MaxConcurrentPulls)
 		puller = a.hlsPuller
 	}
-	if a.iptvSvc == nil {
-		a.iptvSvc = iptv.NewService(a.db, puller)
+	a.iptvSvc = iptv.NewService(a.db, puller)
+	a.embySvc = emby.NewService(a.db, puller)
+	if err := a.embySvc.Recover(ctx); err != nil {
+		slog.Warn("Emby publication recovery failed", "error", err)
 	}
-	if a.embySvc == nil {
-		a.embySvc = emby.NewService(a.db, puller)
-		if err := a.embySvc.Recover(context.Background()); err != nil {
-			slog.Warn("Emby publication recovery failed", "error", err)
-		}
-	}
-	handler.SetIPTVService(a.iptvSvc)
-	handler.SetEmbyService(a.embySvc)
 }

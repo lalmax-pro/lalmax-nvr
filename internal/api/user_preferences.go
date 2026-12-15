@@ -50,7 +50,7 @@ func (h *Handler) userPreference(w http.ResponseWriter, r *http.Request) {
    Layout int `json:"layout"`
    Slots []interface{} `json:"slots"`
   }
-  if err := json.Unmarshal(data, &dashboard); err != nil || len(dashboard.Slots) != dashboard.Layout ||
+  if err := json.Unmarshal(data, &dashboard); err != nil || len(dashboard.Slots) < dashboard.Layout || len(dashboard.Slots) > 16 ||
    (dashboard.Layout != 1 && dashboard.Layout != 4 && dashboard.Layout != 6 && dashboard.Layout != 9 && dashboard.Layout != 16) {
    http.Error(w, "invalid dashboard layout", http.StatusBadRequest)
    return

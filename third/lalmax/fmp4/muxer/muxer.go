@@ -125,6 +125,12 @@ func (m *Muxer) Pack(msg base.RtmpMsg) (*PartSample, error) {
 }
 
 func (m *Muxer) FeedVideo(msg base.RtmpMsg) (*PartSample, error) {
+	if !msg.HasCompleteVideoHeader() {
+		return nil, fmt.Errorf("incomplete video header")
+	}
+	// FLV composition offsets are signed 24-bit milliseconds, including
+	// Enhanced HEVC. trun version 1 expects signed ticks, not uint durations.
+	offset := (int32(msg.Cts()<<8) >> 8) * 90
 	if m.VideoTrack == nil {
 		return nil, fmt.Errorf("no video track")
 	}
@@ -166,7 +172,7 @@ func (m *Muxer) FeedVideo(msg base.RtmpMsg) (*PartSample, error) {
 			nalus = append(nalus, nals...)
 		}
 
-		sample = NewPartSampleH26x(int32(durationGoToMp4(TsToTime(msg.Cts()), 90000)), randomAccess, nalus, sample_duration, dts)
+		sample = NewPartSampleH26x(offset, randomAccess, nalus, sample_duration, dts)
 
 	case base.RtmpCodecIdHevc:
 		var nals [][]byte
@@ -187,7 +193,7 @@ func (m *Muxer) FeedVideo(msg base.RtmpMsg) (*PartSample, error) {
 			nalus = append(nalus, nals...)
 		}
 
-		sample = NewPartSampleH26x(int32(durationGoToMp4(TsToTime(msg.Cts()), 90000)), randomAccess, nalus, sample_duration, dts)
+		sample = NewPartSampleH26x(offset, randomAccess, nalus, sample_duration, dts)
 
 	default:
 		return nil, fmt.Errorf("invalid video codec id: %d", msg.VideoCodecId())
@@ -204,7 +210,9 @@ func (m *Muxer) FeedAudio(msg base.RtmpMsg) (*PartSample, error) {
 	}
 
 	if m.AudioDtsDecoder == nil {
-		m.AudioDtsDecoder = utils.NewDtsDecoder(0, time.Duration(m.auidoTimeScale), msg.Dts())
+		// Input is milliseconds. Using a 44.1 kHz decoder here truncates
+		// ticks per millisecond to 44 and accumulates drift across parts.
+		m.AudioDtsDecoder = utils.NewDtsDecoder(0, 1000, msg.Dts())
 	}
 
 	dts := m.AudioDtsDecoder.Decode(msg.Dts())
@@ -213,6 +221,12 @@ func (m *Muxer) FeedAudio(msg base.RtmpMsg) (*PartSample, error) {
 		m.hasinitAudio = true
 	}
 	sample_duration := uint32(durationGoToMp4(dts-m.lastAudioDts, m.auidoTimeScale))
+	if c, ok := m.AudioTrack.Codec.(*CodecAAC); ok && c.Ctx != nil && len(c.AscData) >= 2 && c.Ctx.AudioObjectType == 2 {
+		sample_duration = 1024
+		if c.AscData[1]&4 != 0 {
+			sample_duration = 960
+		}
+	}
 	var payload []byte
 	switch msg.AudioCodecId() {
 	case base.RtmpSoundFormatAac:

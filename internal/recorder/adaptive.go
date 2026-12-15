@@ -89,6 +89,25 @@ func (g *AdaptiveGate) ShouldWrite(isIDR bool, now time.Time) bool {
 	return false
 }
 
+// selectRTSPFrame keeps whole GOPs during activity. A trigger or timeout
+// between keyframes must not write a dependent picture after a sparse gap
+// or cut the current GOP short. full is local to the current writer session.
+func (g *AdaptiveGate) selectRTSPFrame(key, full bool, now time.Time) (write, nextFull bool) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if !key {
+		return full, full
+	}
+	if now.Before(g.activeUntil) {
+		return true, true
+	}
+	if full || g.lastSparseIDR.IsZero() || now.Sub(g.lastSparseIDR) >= g.interval {
+		g.lastSparseIDR = now
+		return true, false
+	}
+	return false, false
+}
+
 func medianInt(vals []int) int {
 	if len(vals) == 0 {
 		return 0

@@ -310,7 +310,7 @@ func (conn *whepSession) playCachedSnapshot(snapshot []base.RtmpMsg) {
 // sendMediaMessage is owned by the viewer's Run goroutine, including codec
 // changes and RTP packetization. It never runs from the publisher's OnMsg.
 func (conn *whepSession) sendMediaMessage(msg base.RtmpMsg, cached bool) {
-	if msg.Header.MsgTypeId == base.RtmpTypeIdVideo && !msg.HasCompleteVideoHeader() {
+	if conn.closing.Load() || (msg.Header.MsgTypeId == base.RtmpTypeIdVideo && !conn.acceptVideoMessage(msg)) {
 		return
 	}
 	if msg.IsVideoKeySeqHeader() {
@@ -360,7 +360,11 @@ func (conn *whepSession) paceReplayMsg(msg base.RtmpMsg) {
 func (conn *whepSession) OnMsg(msg base.RtmpMsg) {
 	// OnMsg is invoked under Group's per-subscriber writeMux. It must
 	// never wait for cached replay pacing or a full viewer queue.
-	if conn.replayPending.Load() || conn.closing.Load() { return }
+	if conn.closing.Load() { return }
+	if msg.Header.MsgTypeId == base.RtmpTypeIdVideo && !conn.acceptVideoMessage(msg) {
+		return
+	}
+	if conn.replayPending.Load() { return }
 	switch msg.Header.MsgTypeId {
 	case base.RtmpTypeIdMetadata:
 		return
@@ -369,9 +373,6 @@ func (conn *whepSession) OnMsg(msg base.RtmpMsg) {
 			conn.enqueue(msg)
 		}
 	case base.RtmpTypeIdVideo:
-		if !msg.HasCompleteVideoHeader() {
-			return
-		}
 		if msg.IsVideoKeySeqHeader() {
 			conn.enqueue(msg)
 			return
@@ -391,6 +392,34 @@ func (conn *whepSession) OnMsg(msg base.RtmpMsg) {
 		}
 		conn.enqueue(msg)
 	}
+}
+
+// A WHEP track is bound to the codec in its SDP answer. Same-codec
+// parameter updates are in-band, but a different codec requires a new offer.
+func (conn *whepSession) acceptVideoMessage(msg base.RtmpMsg) bool {
+	if !msg.HasCompleteVideoHeader() {
+		return false
+	}
+	if conn.videoTrack == nil {
+		return true
+	}
+
+	var mime string
+	switch msg.VideoCodecId() {
+	case base.RtmpCodecIdAvc:
+		mime = webrtc.MimeTypeH264
+	case base.RtmpCodecIdHevc:
+		mime = webrtc.MimeTypeH265
+	}
+	if mime == conn.videoTrack.Codec().MimeType {
+		return true
+	}
+	if msg.IsVideoKeySeqHeader() {
+		nazalog.Infof("WHEP video codec changed; closing subscriber=%s stream=%s from=%s to=%s",
+			conn.subscriberId, conn.streamID, conn.videoTrack.Codec().MimeType, mime)
+		conn.requestClose()
+	}
+	return false
 }
 
 func (conn *whepSession) OnStop() {

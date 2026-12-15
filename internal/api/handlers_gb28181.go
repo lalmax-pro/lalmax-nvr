@@ -8,17 +8,14 @@ import (
 	"log/slog"
 	"net/http"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/gorilla/websocket"
+	"github.com/lalmax-pro/lalmax-nvr/internal/application/gbplay"
 	"github.com/lalmax-pro/lalmax-nvr/internal/gb28181"
 	"github.com/lalmax-pro/lalmax-nvr/internal/media"
-	"github.com/lalmax-pro/lalmax-nvr/internal/storage"
 )
-
-var errGB28181StreamBindingConflict = errors.New("stream already bound to another camera")
 
 // handleGB28181DeleteDevice removes only an offline SIP device and its
 // discovered channels, never camera records, recordings or stream history.
@@ -81,9 +78,19 @@ func (h *Handler) handleGB28181ListDevices(w http.ResponseWriter, r *http.Reques
 	writeJSON(w, http.StatusOK, map[string]any{"devices": devices})
 }
 
+// GBLivePlayback is the inbound contract used by the live-play route.
+// Other GB routes keep their existing dependencies until migrated.
+type GBLivePlayback interface {
+	Available() bool
+	Manual(context.Context, gbplay.Target, bool) (gbplay.Result, error)
+	MediaReady(context.Context, string) (bool, error)
+}
+
+// SetGBLivePlayback is called when the router is assembled, before serving.
+func (h *Handler) SetGBLivePlayback(play GBLivePlayback) { h.gbLivePlayback = play }
+
 func (h *Handler) handleGB28181Play(w http.ResponseWriter, r *http.Request) {
-	gbServer := h.gbServerSnapshot()
-	if gbServer == nil {
+	if h.gbLivePlayback == nil || !h.gbLivePlayback.Available() {
 		writeError(w, http.StatusServiceUnavailable, "GB28181 server not available")
 		return
 	}
@@ -101,69 +108,35 @@ func (h *Handler) handleGB28181Play(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "device_id and channel_id are required")
 		return
 	}
-	channelCameraID := gb28181.StreamID(req.DeviceID, req.ChannelID)
-	if _, ok := gbServer.GetDeviceStore().GetChannel(req.DeviceID, req.ChannelID); !ok {
-		writeError(w, http.StatusNotFound, "GB28181 channel not found")
-		return
-	}
-	if h.camMgr == nil {
-		writeError(w, http.StatusServiceUnavailable, "camera manager unavailable")
-		return
-	}
-	// Validate the camera ID without mutating an archived camera before INVITE.
-	if h.db == nil {
-		writeError(w, http.StatusServiceUnavailable, "database unavailable")
-		return
-	}
-	streamID, err := h.resolveGB28181PlayStream(r.Context(), channelCameraID, req.StreamID)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "GB28181 camera registration failed")
-		return
-	}
-	if _, _, err := h.gb28181CameraForStream(r.Context(), channelCameraID, streamID); err != nil {
-		if errors.Is(err, errGB28181StreamBindingConflict) {
-			writeError(w, http.StatusConflict, err.Error())
-			return
-		}
-		writeError(w, http.StatusInternalServerError, "GB28181 camera registration failed")
-		return
-	}
+	target := gbplay.Target{DeviceID: req.DeviceID, ChannelID: req.ChannelID, StreamID: req.StreamID}
+	result, err := h.gbLivePlayback.Manual(r.Context(), target, req.Ensure)
+	streamID, ssrc := result.StreamID, result.SSRC
 	log := slog.With("device_id", req.DeviceID, "channel_id", req.ChannelID, "stream_id", streamID)
-
-	playInput := &gb28181.PlayInput{
-		DeviceID:   req.DeviceID,
-		ChannelID:  req.ChannelID,
-		StreamMode: 0,
-		InternalID: streamID,
-	}
-
-	ssrc, prepareCamera, err := gbServer.PlayOwned(playInput, req.Ensure)
 	if err != nil {
-		if writeGB28181CleanupError(w, err, http.StatusConflict) {
-			return
-		}
-		if errors.Is(err, gb28181.ErrPlayProvisioning) || errors.Is(err, gb28181.ErrPlaySessionEnded) {
+		switch {
+		case errors.Is(err, gbplay.ErrChannelNotFound):
+			writeError(w, http.StatusNotFound, err.Error())
+		case errors.Is(err, gbplay.ErrUnavailable), errors.Is(err, gbplay.ErrCamerasMissing), errors.Is(err, gbplay.ErrBindingsMissing):
+			writeError(w, http.StatusServiceUnavailable, err.Error())
+		case errors.Is(err, gbplay.ErrInvite):
+			if writeGB28181CleanupError(w, err, http.StatusConflict) {
+				return
+			}
+			if errors.Is(err, gbplay.ErrSessionConflict) {
+				writeError(w, http.StatusConflict, err.Error())
+				return
+			}
+			log.Warn("[GB28181][PLAY]", "phase", "invite", "result", "failed")
+			writeError(w, http.StatusInternalServerError, err.Error())
+		case errors.Is(err, gbplay.ErrSessionConflict), errors.Is(err, gbplay.ErrBindingConflict), errors.Is(err, gbplay.ErrBindingChanged):
 			writeError(w, http.StatusConflict, err.Error())
-			return
+		default:
+			log.Warn("[GB28181][PLAY]", "phase", "ensure_camera", "result", "failed")
+			writeError(w, http.StatusInternalServerError, "GB28181 camera registration failed")
 		}
-		log.Warn("[GB28181][PLAY]", "phase", "invite", "result", "failed")
-		writeError(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	requireChannelBinding := req.StreamID == "" && streamID != channelCameraID
-	if err := prepareCamera(r.Context(), func(ctx context.Context) error {
-		return h.ensureGB28181Camera(ctx, req.DeviceID, req.ChannelID, streamID, requireChannelBinding)
-	}); err != nil {
-		if errors.Is(err, gb28181.ErrPlaySessionEnded) || errors.Is(err, errGB28181StreamBindingConflict) || errors.Is(err, storage.ErrCameraStreamBindingChanged) {
-			writeError(w, http.StatusConflict, err.Error())
-			return
-		}
-		log.Warn("[GB28181][PLAY]", "phase", "ensure_camera", "result", "failed")
-		writeError(w, http.StatusInternalServerError, "GB28181 camera registration failed")
 		return
 	}
 	log.Info("[GB28181][PLAY]", "phase", "ensure_camera", "result", "ok")
-
 	log.Info("[GB28181][PLAY]", "phase", "invite", "result", "ok")
 	h.logSuccess(r, "gb28181.play", "gb28181", req.DeviceID+"/"+req.ChannelID, "GB28181 live play started", map[string]any{"stream_id": streamID})
 	if !req.Ensure {
@@ -176,22 +149,16 @@ func (h *Handler) handleGB28181Play(w http.ResponseWriter, r *http.Request) {
 
 	state := "starting"
 
-	if h.mediaEngine != nil {
-		info, mediaErr := h.mediaEngine.GetStream(r.Context(), streamID)
-		if mediaErr != nil {
-			slog.Warn("GB28181 media readiness query failed",
-				"stream_id", streamID,
-				"error", mediaErr,
-			)
-			writeError(w, http.StatusServiceUnavailable, "media readiness query failed")
-			return
-		}
-
-		if gbMediaReady(info) {
-			state = "ready"
-		}
-		log.Info("[GB28181][PLAY]", "phase", "media_ready", "result", state)
+	ready, err := h.gbLivePlayback.MediaReady(r.Context(), streamID)
+	if err != nil {
+		log.Warn("GB28181 media readiness query failed", "error", err)
+		writeError(w, http.StatusServiceUnavailable, "media readiness query failed")
+		return
 	}
+	if ready {
+		state = "ready"
+	}
+	log.Info("[GB28181][PLAY]", "phase", "media_ready", "result", state)
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ssrc":      ssrc,
@@ -205,123 +172,11 @@ func gbMediaReady(info *media.StreamInfo) bool {
 }
 
 func hasGB28181Video(fps float64, lastFrame *time.Time) bool {
-	if fps > 0 {
-		return true
+	var frame time.Time
+	if lastFrame != nil {
+		frame = *lastFrame
 	}
-	if lastFrame == nil {
-		return false
-	}
-	age := time.Since(*lastFrame)
-	return age >= 0 && age <= 15*time.Second
-}
-
-func (h *Handler) resolveGB28181PlayStream(ctx context.Context, channelCameraID, requestedStreamID string) (string, error) {
-	if requestedStreamID != "" {
-		return requestedStreamID, nil
-	}
-	binding, err := h.db.GetBindingByCameraID(ctx, channelCameraID)
-	if err != nil {
-		return "", err
-	}
-	if binding == nil || binding.StreamID == "" || binding.StreamID == channelCameraID {
-		return channelCameraID, nil
-	}
-	// Older databases may still have bindings for permanently deleted cameras.
-	camera, err := h.db.GetCamera(ctx, channelCameraID)
-	if err != nil {
-		return "", err
-	}
-	if camera != nil && camera.Protocol == "gb28181" {
-		return binding.StreamID, nil
-	}
-	return channelCameraID, nil
-}
-
-func (h *Handler) gb28181CameraForStream(ctx context.Context, channelCameraID, streamID string) (*storage.CameraRow, bool, error) {
-	binding, err := h.db.GetStreamBinding(ctx, streamID)
-	if err != nil {
-		return nil, false, err
-	}
-	if binding != nil {
-		camera, err := h.db.GetCamera(ctx, binding.CameraID)
-		if err != nil {
-			return nil, false, err
-		}
-		if camera != nil {
-			if camera.Protocol != "gb28181" || (camera.ID != channelCameraID && camera.ID != streamID) {
-				return nil, false, errGB28181StreamBindingConflict
-			}
-			return camera, true, nil
-		}
-	}
-
-	camera, err := h.db.GetCamera(ctx, streamID)
-	if err != nil {
-		return nil, false, err
-	}
-	if camera != nil && camera.Protocol != "gb28181" {
-		return nil, false, fmt.Errorf("camera ID belongs to a different protocol")
-	}
-	return camera, false, nil
-}
-
-func (h *Handler) ensureGB28181Camera(ctx context.Context, deviceID, channelID, streamID string, requireChannelBinding bool) error {
-	gbServer := h.gbServerSnapshot()
-	channelCameraID := gb28181.StreamID(deviceID, channelID)
-	existing, bound, err := h.gb28181CameraForStream(ctx, channelCameraID, streamID)
-	if err != nil {
-		return err
-	}
-	if requireChannelBinding && (!bound || existing.ID != channelCameraID) {
-		return storage.ErrCameraStreamBindingChanged
-	}
-
-	// Resolve channel name using both device ID and channel ID.
-	// Channel IDs are not necessarily unique across different devices.
-	defaultName := fmt.Sprintf("GB28181 %s", channelID)
-	cameraName := defaultName
-
-	if gbServer != nil {
-		store := gbServer.GetDeviceStore()
-		if store != nil {
-			if ch, ok := store.GetChannel(deviceID, channelID); ok && ch != nil {
-				if name := strings.TrimSpace(ch.Name); name != "" {
-					cameraName = name
-				}
-			}
-		}
-	}
-
-	if existing != nil {
-		if cameraName != defaultName {
-			if err := h.db.UpdateDefaultGB28181CameraName(ctx, existing.ID, channelID, cameraName); err != nil {
-				return err
-			}
-		}
-		if !bound {
-			if err := h.db.SetCameraStreamIfUnbound(ctx, existing.ID, streamID); err != nil {
-				return err
-			}
-		}
-		return h.camMgr.SyncGB28181Camera(ctx, existing.ID, streamID, existing.Archived)
-	}
-
-	cameraURL := ""
-	if h.mediaEngine != nil {
-		playURL, err := h.mediaEngine.BuildPlayURL(ctx, media.PlayURLRequest{
-			StreamID: streamID,
-			AppName:  "live",
-			Protocol: "rtsp",
-		})
-		if err == nil && playURL != nil && playURL.URL != "" {
-			cameraURL = playURL.URL
-		}
-	}
-	if cameraURL == "" {
-		cameraURL = fmt.Sprintf("rtsp://127.0.0.1:5544/live/%s", streamID)
-	}
-
-	return h.camMgr.CreateGB28181Camera(ctx, streamID, cameraName, cameraURL)
+	return gbplay.HasVideo(fps, frame, time.Now())
 }
 
 func writeGB28181CleanupError(w http.ResponseWriter, err error, status int) bool {
@@ -336,9 +191,21 @@ func writeGB28181CleanupError(w http.ResponseWriter, err error, status int) bool
 	return true
 }
 
+func (h *Handler) SetGBControls(c gbplay.Controls) { h.gbControls = c }
+
+func writeGBControlError(w http.ResponseWriter, err error) {
+	status := http.StatusInternalServerError
+	switch {
+	case errors.Is(err, gbplay.ErrUnavailable):
+		status = http.StatusServiceUnavailable
+	case errors.Is(err, gbplay.ErrSpeed):
+		status = http.StatusBadRequest
+	}
+	writeError(w, status, err.Error())
+}
+
 func (h *Handler) handleGB28181StopPlay(w http.ResponseWriter, r *http.Request) {
-	gbServer := h.gbServerSnapshot()
-	if gbServer == nil {
+	if !h.gbControls.Available() {
 		writeError(w, http.StatusServiceUnavailable, "GB28181 server not available")
 		return
 	}
@@ -354,11 +221,11 @@ func (h *Handler) handleGB28181StopPlay(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusBadRequest, "device_id and channel_id are required")
 		return
 	}
-	if err := gbServer.StopPlay(&gb28181.StopPlayInput{DeviceID: req.DeviceID, ChannelID: req.ChannelID}); err != nil {
+	if err := h.gbControls.Stop(r.Context(), gbplay.Target{DeviceID: req.DeviceID, ChannelID: req.ChannelID}); err != nil {
 		if writeGB28181CleanupError(w, err, http.StatusInternalServerError) {
 			return
 		}
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeGBControlError(w, err)
 		return
 	}
 	h.logSuccess(r, "gb28181.stop", "gb28181", req.DeviceID+"/"+req.ChannelID, "GB28181 live play stopped", nil)
@@ -366,8 +233,7 @@ func (h *Handler) handleGB28181StopPlay(w http.ResponseWriter, r *http.Request) 
 }
 
 func (h *Handler) handleGB28181RecordInfo(w http.ResponseWriter, r *http.Request) {
-	gbServer := h.gbServerSnapshot()
-	if gbServer == nil {
+	if !h.gbControls.Available() {
 		writeError(w, http.StatusServiceUnavailable, "GB28181 server not available")
 		return
 	}
@@ -395,17 +261,16 @@ func (h *Handler) handleGB28181RecordInfo(w http.ResponseWriter, r *http.Request
 		writeError(w, http.StatusBadRequest, "invalid end_time")
 		return
 	}
-	records, err := gbServer.QueryRecordInfo(req.DeviceID, req.ChannelID, startTime, endTime)
+	records, err := h.gbControls.Catalog(r.Context(), gbplay.Target{DeviceID: req.DeviceID, ChannelID: req.ChannelID}, startTime, endTime)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeGBControlError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, records)
 }
 
 func (h *Handler) handleGB28181Playback(w http.ResponseWriter, r *http.Request) {
-	gbServer := h.gbServerSnapshot()
-	if gbServer == nil {
+	if !h.gbControls.Available() {
 		writeError(w, http.StatusServiceUnavailable, "GB28181 server not available")
 		return
 	}
@@ -434,28 +299,18 @@ func (h *Handler) handleGB28181Playback(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusBadRequest, "invalid end_time")
 		return
 	}
-	streamID := req.StreamID
-	if streamID == "" {
-		streamID = gb28181.StreamID(req.DeviceID, req.ChannelID) + "_pb"
-	}
-	ssrc, err := gbServer.Playback(&gb28181.PlaybackInput{
-		DeviceID:   req.DeviceID,
-		ChannelID:  req.ChannelID,
-		StreamMode: 0,
-		InternalID: streamID,
-		StartTime:  startTime,
-		EndTime:    endTime,
-	})
+	result, err := h.gbControls.Playback(r.Context(), gbplay.Target{DeviceID: req.DeviceID, ChannelID: req.ChannelID, StreamID: req.StreamID}, startTime, endTime)
+	streamID := result.StreamID
 	if err != nil {
 		if writeGB28181CleanupError(w, err, http.StatusConflict) {
 			return
 		}
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeGBControlError(w, err)
 		return
 	}
 	h.logSuccess(r, "gb28181.playback", "gb28181", req.DeviceID+"/"+req.ChannelID, "GB28181 playback started", map[string]any{"stream_id": streamID})
 	writeJSON(w, http.StatusOK, map[string]any{
-		"ssrc":      ssrc,
+		"ssrc":      result.SSRC,
 		"stream_id": streamID,
 		"urls":      h.buildGB28181PlayURLs(r.Context(), streamID, "rtp"),
 	})
@@ -485,8 +340,7 @@ func (h *Handler) buildGB28181PlayURLs(ctx context.Context, streamID, appName st
 }
 
 func (h *Handler) handleGB28181PlaySpeed(w http.ResponseWriter, r *http.Request) {
-	gbServer := h.gbServerSnapshot()
-	if gbServer == nil {
+	if !h.gbControls.Available() {
 		writeError(w, http.StatusServiceUnavailable, "GB28181 server not available")
 		return
 	}
@@ -503,12 +357,8 @@ func (h *Handler) handleGB28181PlaySpeed(w http.ResponseWriter, r *http.Request)
 		writeError(w, http.StatusBadRequest, "device_id and channel_id are required")
 		return
 	}
-	if req.Speed != 0.5 && req.Speed != 1 && req.Speed != 2 && req.Speed != 4 {
-		writeError(w, http.StatusBadRequest, "speed must be 0.5, 1, 2, or 4")
-		return
-	}
-	if err := gbServer.PlaySpeed(&gb28181.PlaySpeedInput{DeviceID: req.DeviceID, ChannelID: req.ChannelID, Speed: req.Speed}); err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+	if err := h.gbControls.Speed(r.Context(), gbplay.Target{DeviceID: req.DeviceID, ChannelID: req.ChannelID}, req.Speed); err != nil {
+		writeGBControlError(w, err)
 		return
 	}
 	h.logSuccess(r, "gb28181.playback.speed", "gb28181", req.DeviceID+"/"+req.ChannelID, "GB28181 playback speed changed", map[string]any{"speed": req.Speed})
@@ -516,8 +366,7 @@ func (h *Handler) handleGB28181PlaySpeed(w http.ResponseWriter, r *http.Request)
 }
 
 func (h *Handler) handleGB28181PlaySeek(w http.ResponseWriter, r *http.Request) {
-	gbServer := h.gbServerSnapshot()
-	if gbServer == nil {
+	if !h.gbControls.Available() {
 		writeError(w, http.StatusServiceUnavailable, "GB28181 server not available")
 		return
 	}
@@ -534,8 +383,8 @@ func (h *Handler) handleGB28181PlaySeek(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusBadRequest, "device_id and channel_id are required")
 		return
 	}
-	if err := gbServer.PlaySeek(&gb28181.PlaySeekInput{DeviceID: req.DeviceID, ChannelID: req.ChannelID, SeekTime: req.SeekTime}); err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+	if err := h.gbControls.Seek(r.Context(), gbplay.Target{DeviceID: req.DeviceID, ChannelID: req.ChannelID}, req.SeekTime); err != nil {
+		writeGBControlError(w, err)
 		return
 	}
 	h.logSuccess(r, "gb28181.playback.seek", "gb28181", req.DeviceID+"/"+req.ChannelID, "GB28181 playback seek", map[string]any{"seek_time": req.SeekTime})
@@ -551,8 +400,7 @@ func (h *Handler) handleGB28181PlayResume(w http.ResponseWriter, r *http.Request
 }
 
 func (h *Handler) handleGB28181PlayPauseState(w http.ResponseWriter, r *http.Request, resume bool) {
-	gbServer := h.gbServerSnapshot()
-	if gbServer == nil {
+	if !h.gbControls.Available() {
 		writeError(w, http.StatusServiceUnavailable, "GB28181 server not available")
 		return
 	}
@@ -568,15 +416,9 @@ func (h *Handler) handleGB28181PlayPauseState(w http.ResponseWriter, r *http.Req
 		writeError(w, http.StatusBadRequest, "device_id and channel_id are required")
 		return
 	}
-	in := &gb28181.PlayPauseInput{DeviceID: req.DeviceID, ChannelID: req.ChannelID}
-	var err error
-	if resume {
-		err = gbServer.PlayResume(in)
-	} else {
-		err = gbServer.PlayPause(in)
-	}
+	err := h.gbControls.Pause(r.Context(), gbplay.Target{DeviceID: req.DeviceID, ChannelID: req.ChannelID}, resume)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeGBControlError(w, err)
 		return
 	}
 	action := "gb28181.playback.pause"
@@ -627,6 +469,9 @@ func (h *Handler) sendGB28181PTZControl(ctx context.Context, deviceID, channelID
 
 func (h *Handler) sendGB28181PTZControl2016(deviceID, channelID, direction string, speed float64) error {
 	gbServer := h.gbServerSnapshot()
+	if gbServer == nil {
+		return fmt.Errorf("GB28181 server not available")
+	}
 	ptzCmd := buildGB28181PTZCommand(direction, speed)
 	if ptzCmd == "" {
 		return fmt.Errorf("invalid direction")
@@ -636,6 +481,9 @@ func (h *Handler) sendGB28181PTZControl2016(deviceID, channelID, direction strin
 
 func (h *Handler) sendGB28181PTZControl2022(deviceID, channelID, direction string, speed float64) error {
 	gbServer := h.gbServerSnapshot()
+	if gbServer == nil {
+		return fmt.Errorf("GB28181 server not available")
+	}
 	ptzCmd := buildGB28181PTZCommand(direction, speed)
 	if ptzCmd == "" {
 		return fmt.Errorf("invalid direction")
@@ -658,11 +506,17 @@ func (h *Handler) sendGB28181RecordControl(ctx context.Context, deviceID, channe
 
 func (h *Handler) sendGB28181RecordControl2016(deviceID, channelID, command string) error {
 	gbServer := h.gbServerSnapshot()
+	if gbServer == nil {
+		return fmt.Errorf("GB28181 server not available")
+	}
 	return gbServer.RecordControl(deviceID, channelID, command)
 }
 
 func (h *Handler) sendGB28181RecordControl2022(deviceID, channelID, command string) error {
 	gbServer := h.gbServerSnapshot()
+	if gbServer == nil {
+		return fmt.Errorf("GB28181 server not available")
+	}
 	return gbServer.RecordControl(deviceID, channelID, command)
 }
 

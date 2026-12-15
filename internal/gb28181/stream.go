@@ -90,7 +90,6 @@ func playStreamKey(deviceID, channelID string) string {
 }
 
 func (m *streamsManager) hasTrackedSession(deviceID, channelID string) bool {
-	// Keep offline-device removal blocked while receiver cleanup is pending.
 	_, ok := m.loadStream(playStreamKey(deviceID, channelID))
 	return ok
 }

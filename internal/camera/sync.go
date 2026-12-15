@@ -17,19 +17,12 @@ func SyncCamerasFromStorage(ctx context.Context, cfg *config.Config, db storage.
 
 	legacy := append([]config.CameraConfig(nil), cfg.Cameras...)
 	if len(legacy) > 0 {
-		for _, cam := range legacy {
-			if err := db.UpsertCamera(ctx, cam.ID, cam.Name, string(cam.Protocol), cam.Encoding, cam.URL, cam.Username, cam.Password, cam.Enabled, cam.ONVIFEndpoint, cam.ProfileToken, cam.StreamEncoding, config.NormalizeRTSPTransport(cam.RTSPTransport)); err != nil {
-				return err
-			}
-			if cam.StreamID == "" {
-				cam.StreamID = cam.ID
-			}
-			if err := db.SaveCameraExtras(ctx, cam); err != nil {
-				return err
-			}
-			if err := db.BindStreamToCamera(ctx, cam.StreamID, cam.ID); err != nil {
-				return err
-			}
+		for i := range legacy {
+			legacy[i].StreamID = config.IngestStreamID(legacy[i])
+			legacy[i].RTSPTransport = config.NormalizeRTSPTransport(legacy[i].RTSPTransport)
+		}
+		if err := db.ImportLegacyCameras(ctx, legacy); err != nil {
+			return err
 		}
 		slog.Info("migrated cameras from YAML config to database", "count", len(legacy))
 	}
