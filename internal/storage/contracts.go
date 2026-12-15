@@ -297,7 +297,7 @@ type CameraManagerRepository interface {
 	LockRelayStream(string) func()
 	GetStreamBinding(context.Context, string) (*StreamBinding, error)
 	ListStreamBindings(ctx context.Context) ([]StreamBinding, error)
-	SetManualRecordingPaused(ctx context.Context, id string, paused bool) error
+	SetManualRecordingPaused(ctx context.Context, cam config.CameraConfig, paused bool) error
 	CreateCameraWithBinding(ctx context.Context, cam config.CameraConfig, meta CameraCreateMetadata) error
 	CreateGB28181Camera(ctx context.Context, id, name, url string) (*config.CameraConfig, error)
 	CheckCameraStreamBinding(ctx context.Context, cameraID, streamID string) error

@@ -180,29 +180,50 @@ func insertBoundCamera(ctx context.Context, tx *dialectTx, cam config.CameraConf
 }
 
 // SetManualRecordingPaused stores the operator override on the camera, not its current stream.
-func (d *DB) SetManualRecordingPaused(ctx context.Context, id string, paused bool) error {
-	value := 0
-	if paused {
-		value = 1
+func (d *DB) SetManualRecordingPaused(ctx context.Context, cam config.CameraConfig, paused bool) error {
+	tx, err := d.beginTx(ctx, nil)
+	if err != nil {
+		return err
 	}
-	res, err := d.execContext(ctx, `UPDATE cameras SET manual_recording_paused=? WHERE id=? AND archived=0`, value, id)
+	defer tx.Rollback()
+	// Serialize with binding changes and update only the enable bit: never
+	// replace a concurrently edited schedule or synthesize a missing plan.
+	res, err := tx.ExecContext(ctx, "UPDATE cameras SET manual_recording_paused=? WHERE id=? AND archived=0", boolToInt(paused), cam.ID)
 	if err != nil {
 		return err
 	}
 	n, err := res.RowsAffected()
-	if err != nil || n != 0 {
+	if err != nil {
 		return err
 	}
-	// MySQL can report no changed rows for a repeated write.
-	var current int
-	err = d.queryRowContext(ctx, `SELECT manual_recording_paused FROM cameras WHERE id=? AND archived=0`, id).Scan(&current)
-	if err == sql.ErrNoRows {
-		return &model.CameraNotFoundError{CameraID: id}
+	if n == 0 {
+		// MySQL may report zero changed rows for an idempotent update.
+		var current int
+		err = tx.QueryRowContext(ctx, "SELECT manual_recording_paused FROM cameras WHERE id=? AND archived=0", cam.ID).Scan(&current)
+		if err == sql.ErrNoRows {
+			return &model.CameraNotFoundError{CameraID: cam.ID}
+		}
+		if err != nil {
+			return err
+		}
+		if current != boolToInt(paused) {
+			return ErrCameraStreamBindingChanged
+		}
 	}
-	if err == nil && current != value {
-		return fmt.Errorf("manual recording pause changed concurrently for camera %q", id)
+	var stream, revision sql.NullString
+	var count int
+	if err = tx.QueryRowContext(ctx, "SELECT MIN(stream_id),MIN(binding_revision),COUNT(*) FROM stream_bindings WHERE camera_id=?", cam.ID).Scan(&stream, &revision, &count); err != nil {
+		return err
 	}
-	return err
+	if count > 1 || (count == 1 && stream.String != config.IngestStreamID(cam)) || (cam.BindingRevision != "" && revision.String != cam.BindingRevision) {
+		return ErrCameraStreamBindingChanged
+	}
+	if count == 1 {
+		if _, err = tx.ExecContext(ctx, "UPDATE recording_plans SET enabled=?,updated_at=CURRENT_TIMESTAMP WHERE stream_id=?", boolToInt(!paused), stream.String); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 // ListCameraConfigs returns runtime camera configs from the database (including passwords).
@@ -306,6 +327,9 @@ func (d *DB) RestoreCameraRuntime(ctx context.Context, id string) (*config.Camer
 	}
 	target.StreamID, err = claimRuntimeStream(ctx, tx, id, target.StreamID)
 	if err != nil {
+		return nil, err
+	}
+	if err = tx.QueryRowContext(ctx, "SELECT binding_revision FROM stream_bindings WHERE camera_id=? AND stream_id=?", id, target.StreamID).Scan(&target.BindingRevision); err != nil {
 		return nil, err
 	}
 	res, err := tx.ExecContext(ctx, `UPDATE cameras SET archived=0, archived_at=NULL WHERE id=? AND archived=1`, id)

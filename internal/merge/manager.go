@@ -354,22 +354,7 @@ func (m *MergeManager) mergeWindows(ctx context.Context, cameraID string, cfg co
 
 		// Preserve time order within each stream before checking adjacency.
 		// Interleaved streams share the same window and batch budget.
-		type streamFormat struct {
-			stream string
-			format model.Format
-		}
-		groups := make(map[streamFormat][]*model.Recording)
-		var order []streamFormat
-		for _, rec := range recs {
-			if (win.StreamID != "" && rec.StreamID != win.StreamID) || (win.Format != "" && string(rec.Format) != win.Format) || (!win.EndTime.IsZero() && rec.EndedAt.After(win.EndTime)) {
-				continue
-			}
-			key := streamFormat{rec.StreamID, rec.Format}
-			if len(groups[key]) == 0 {
-				order = append(order, key)
-			}
-			groups[key] = append(groups[key], rec)
-		}
+		groups, order := groupByStreamFormat(recs, win)
 		for _, key := range order {
 			format, formatRecs := string(key.format), groups[key]
 			if len(formatRecs) < cfg.MinSegmentsToMerge {
@@ -703,8 +688,10 @@ func (m *MergeManager) mergeHourLocked(ctx context.Context, cameraID string, at 
 	}
 	budget := m.loadDiskBudget()
 
-	byFormat := groupByFormat(pending)
-	for format, pendingRecs := range byFormat {
+	groups, order := groupByStreamFormat(pending, storage.MergeWindow{})
+	bucketsByStream, _ := groupByStreamFormat(buckets, storage.MergeWindow{})
+	for _, k := range order {
+		format, pendingRecs := string(k.format), groups[k]
 		if format == string(model.FormatMJPEG) || format == "jpeg" {
 			rollCfg := cfg
 			rollCfg.MinSegmentsToMerge = 2
@@ -745,7 +732,7 @@ func (m *MergeManager) mergeHourLocked(ctx context.Context, cameraID string, at 
 		}
 
 		pendingParsed := parseAll(pendingRecs, true)
-		bucketParsed := parseAll(filterByFormat(buckets, format), false)
+		bucketParsed := parseAll(bucketsByStream[k], false)
 
 		pendingGroups := make(map[recordingMergeKey][]parsedRec)
 		for _, p := range pendingParsed {
@@ -928,24 +915,25 @@ func (m *MergeManager) appendOntoBucket(ctx context.Context, cameraID string, bu
 	return nil
 }
 
-func filterByFormat(recs []*model.Recording, format string) []*model.Recording {
-	var out []*model.Recording
-	for _, r := range recs {
-		if string(r.Format) == format {
-			out = append(out, r)
-		}
-	}
-	return out
+type streamFormat struct {
+	stream string
+	format model.Format
 }
 
-// groupByFormat partitions recordings by their format string.
-func groupByFormat(recs []*model.Recording) map[string][]*model.Recording {
-	m := make(map[string][]*model.Recording)
-	for _, r := range recs {
-		f := string(r.Format)
-		m[f] = append(m[f], r)
+func groupByStreamFormat(recs []*model.Recording, win storage.MergeWindow) (map[streamFormat][]*model.Recording, []streamFormat) {
+	groups := make(map[streamFormat][]*model.Recording)
+	var order []streamFormat
+	for _, rec := range recs {
+		if (win.StreamID != "" && rec.StreamID != win.StreamID) || (win.Format != "" && string(rec.Format) != win.Format) || (!win.EndTime.IsZero() && rec.EndedAt.After(win.EndTime)) {
+			continue
+		}
+		key := streamFormat{rec.StreamID, rec.Format}
+		if len(groups[key]) == 0 {
+			order = append(order, key)
+		}
+		groups[key] = append(groups[key], rec)
 	}
-	return m
+	return groups, order
 }
 
 // mergeMJPEGGroup merges MJPEG segment directories into a single merged directory.

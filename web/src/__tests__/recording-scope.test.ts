@@ -104,3 +104,30 @@ it('clears export marks on date changes and limits elapsed time on a fall-back d
   await submit();
   expect(open).toHaveBeenCalledOnce();
 });
+
+it.each(['plan', 'stream'])('does not use the logical %s ID as a physical stream filter', async kind => {
+  const api = await import('$lib/api');
+  vi.spyOn(api, 'listRecordingSources').mockResolvedValue([{ id: 'feed', name: 'feed', kind: kind as 'plan' | 'stream', stream_id: 'feed', enabled: true }]);
+  const view = render(Recordings);
+  await fireEvent.click(await view.findByText('feed'));
+  await waitFor(() => {
+    const urls = vi.mocked(apiRequest).mock.calls.map(([path]) => new URL(path, 'http://localhost'));
+    for (const path of ['/recordings', '/recordings/timeline']) {
+      const q = urls.filter(u => u.pathname === path).at(-1)?.searchParams;
+      expect(q?.get('camera_id')).toBe('feed');
+      expect(q?.has('stream_id')).toBe(false);
+    }
+  });
+  const slider = view.getByRole('slider', { name: 'Timeline' });
+  vi.spyOn(slider, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 240, 48));
+  await fireEvent.click(slider, { altKey: true, clientX: 10 });
+  await fireEvent.click(slider, { altKey: true, shiftKey: true, clientX: 20 });
+  const open = vi.spyOn(window, 'open').mockReturnValue(null);
+  await fireEvent.click(view.getByText(t('recordings.page.export')));
+  await fireEvent.click(view.getByText(t('recordings.continuousPlay')));
+  await waitFor(() => expect(loadSource).toHaveBeenCalled());
+  for (const url of [open.mock.calls[0][0], loadSource.mock.calls[0][0]]) {
+    expect(String(url)).toContain('feed');
+    expect(String(url)).not.toContain('stream_id=');
+  }
+});

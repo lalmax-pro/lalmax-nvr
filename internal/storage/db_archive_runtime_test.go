@@ -187,3 +187,20 @@ func TestIssue259ArchiveRestoreFence(t *testing.T) {
 		require.False(t, rec.Archived)
 	}
 }
+
+func TestIssue259RestoredRevision(t *testing.T) {
+	db := newTestDB(t)
+	ctx := t.Context()
+	const id = "offline"
+	require.NoError(t, db.UpsertCamera(ctx, id, id, "rtsp", "h264", "", "", "", true, "", "", ""))
+	require.NoError(t, db.SetCameraStream(ctx, id, id))
+	_, err := db.ArchiveOfflineCamera(ctx, id)
+	require.NoError(t, err)
+	cam, err := db.RestoreCameraRuntime(ctx, id)
+	require.NoError(t, err)
+	b, err := db.GetStreamBinding(ctx, id)
+	require.NoError(t, err)
+	require.NotNil(t, b)
+	require.NotEmpty(t, b.Revision)
+	require.Equal(t, b.Revision, cam.BindingRevision)
+}

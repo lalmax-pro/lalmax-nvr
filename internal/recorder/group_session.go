@@ -29,6 +29,7 @@ type queuedMedia struct {
 	gapBefore bool
 	writing   bool // intent when accepted, not when disk catches up
 	pause     bool
+	rawPacket *embeddedAudioPacket
 }
 
 func recordQueue(mediaCapacity int) chan queuedMedia {
@@ -89,10 +90,11 @@ type recSession struct {
 	pendingGap    string // carried by the first published segment after loss
 	rotate        atomic.Bool
 
-	flushed  bool
-	videoSeq base.RtmpMsg
-	audioSeq base.RtmpMsg
-	gop      []base.RtmpMsg
+	flushed      bool
+	videoSeq     base.RtmpMsg
+	audioSeq     base.RtmpMsg
+	leadingAudio base.RtmpMsg
+	gop          []base.RtmpMsg
 
 	codec            string
 	sps              []byte
@@ -168,6 +170,9 @@ func (s *recSession) handle(msg base.RtmpMsg) {
 func (s *recSession) consume(packet queuedMedia) {
 	if packet.pause {
 		s.pauseRecording()
+		if s.raw != nil {
+			s.raw.pause()
+		}
 		if !s.writing.Load() {
 			s.obs.Mark("paused", "")
 		}
@@ -183,11 +188,18 @@ func (s *recSession) consume(packet queuedMedia) {
 		s.anchor = time.Time{}
 		s.obs.Mark("gap", "queue_overflow")
 		s.closeSegment()
+		if s.raw != nil {
+			s.raw.pause()
+		}
 		s.pendingGap = "queue_overflow"
 		s.videoStep = 0
 		s.gop = nil
 		s.flushed = false
 		s.awaitKeyframe = !s.audioOnly
+	}
+	if packet.rawPacket != nil {
+		s.raw.addEmbedded(packet.rawPacket)
+		return
 	}
 	if s.awaitKeyframe {
 		if _, _, _, _, ok := parseVideoSeq(msg); ok {
@@ -362,6 +374,23 @@ func (s *recSession) captureTime() time.Time {
 
 func (s *recSession) rememberConfig(msg base.RtmpMsg) bool {
 	if msg.Header.MsgTypeId == base.RtmpTypeIdVideo && len(msg.Payload) >= 5 && msg.IsVideoKeySeqHeader() {
+		// Never flush a held GOP under a different decoder configuration.
+		if len(s.gop) > 0 {
+			oldCodec, oldSPS, oldPPS, oldVPS, valid := parseVideoSeq(s.videoSeq)
+			if !valid {
+				oldCodec, oldSPS, oldPPS, oldVPS = s.codec, s.sps, s.pps, s.vps
+			}
+			codec, sps, pps, vps, ok := parseVideoSeq(msg)
+			if !ok {
+				return true
+			}
+			if oldCodec != codec || !bytesEqual(oldSPS, sps) || !bytesEqual(oldPPS, pps) || !bytesEqual(oldVPS, vps) {
+				s.gop = nil
+				s.heldAt, s.anchor = time.Time{}, time.Time{}
+				s.anchorDTS, s.videoStep = 0, 0
+				s.hasDts = false
+			}
+		}
 		s.videoSeq = msg
 		return true
 	}
@@ -415,6 +444,7 @@ func (s *recSession) apply(msg base.RtmpMsg) {
 				if s.audioTrack != 0 && (s.audioTrackCodec != af.codec || !bytesEqual(s.audioTrackConfig, af.config)) {
 					s.closeSegment()
 				}
+				s.leadingAudio = base.RtmpMsg{}
 				s.aacConfig = af.config
 				return
 			}
@@ -497,6 +527,15 @@ func (s *recSession) apply(msg base.RtmpMsg) {
 	s.tailKnown = false
 	s.hasDts, s.lastDts = true, dts
 	s.frames++
+	if s.frames == 1 && len(s.leadingAudio.Payload) > 0 {
+		audio := s.leadingAudio
+		s.leadingAudio = base.RtmpMsg{}
+		if audio.Dts() == msg.Dts() {
+			if af, ok := parseAudio(audio); ok {
+				s.writeAudio(audio, af)
+			}
+		}
+	}
 	if s.mux != nil && !s.pendingCut && time.Since(s.segStart) >= s.segDur {
 		s.pendingCut = true
 	}
@@ -525,6 +564,11 @@ func (s *recSession) writeAudio(msg base.RtmpMsg, af audioFrame) {
 		}
 	}
 	if s.mux == nil {
+		// An audio packet may open the admission gate just before the IDR
+		// at the same DTS. Never carry earlier audio into a later GOP.
+		if s.requireAudio {
+			s.leadingAudio = msg
+		}
 		return
 	}
 	if s.audioTrack == 0 {
@@ -626,6 +670,7 @@ func (s *recSession) openSegment() (retErr error) {
 }
 
 func (s *recSession) closeSegment() {
+	s.leadingAudio = base.RtmpMsg{}
 	if s.mux == nil {
 		return
 	}

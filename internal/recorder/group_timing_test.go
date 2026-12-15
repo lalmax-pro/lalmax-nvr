@@ -346,3 +346,53 @@ func TestIssue259FrameAudioClocks(t *testing.T) {
 	require.Equal(t, 2500*time.Microsecond, a.prepare(media.MediaFrame{Codec: "opus", Data: []byte{0x80, 1}}))
 	require.Equal(t, 20*time.Millisecond, a.prepare(media.MediaFrame{Codec: "opus", Data: []byte{0xf8, 1}}))
 }
+
+func TestIssue259HeldConfig(t *testing.T) {
+	if _, err := exec.LookPath("ffmpeg"); err != nil {
+		t.Skip("requires ffmpeg")
+	}
+	fixture := func(size string) []base.RtmpMsg {
+		path := filepath.Join(t.TempDir(), "v.flv")
+		out, err := exec.Command("ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=size="+size+":rate=25", "-frames:v", "3", "-threads", "1", "-c:v", "libx264", "-bf", "0", path).CombinedOutput()
+		require.NoError(t, err, "%s", out)
+		tags, err := httpflv.ReadAllTagsFromFlvFile(path)
+		require.NoError(t, err)
+		var msgs []base.RtmpMsg
+		for _, tag := range tags {
+			if tag.Header.Type == base.RtmpTypeIdVideo && tag.Payload()[1] <= 1 {
+				msgs = append(msgs, packet(tag.Header.Type, tag.Header.Timestamp, tag.Payload()))
+			}
+		}
+		require.Len(t, msgs, 4)
+		return msgs
+	}
+	old := fixture("192x128")
+	for _, size := range []string{"320x240", "192x128"} {
+		t.Run(size, func(t *testing.T) {
+			next := fixture(size)
+			s, sink := queueFixture(t)
+			s.audio, s.requireAudio = true, true
+			for _, m := range old {
+				s.handle(m)
+			}
+			for i, m := range next {
+				m.Header.TimestampAbs += 120
+				s.handle(m)
+				if i == 0 {
+					s.handle(packet(8, 120, []byte{0x70, 1, 2, 3, 4, 5, 6, 7, 8}))
+				}
+			}
+			s.closeSegment()
+			require.Len(t, sink, 1)
+			rec := <-sink
+			out, err := exec.Command("ffmpeg", "-v", "error", "-xerror", "-err_detect", "explode", "-i", rec.FilePath, "-map", "0:v:0", "-f", "framemd5", "-").CombinedOutput()
+			require.NoError(t, err, "%s", out)
+			want := 3
+			if size == "192x128" {
+				want = 6
+			}
+			require.Equal(t, want, rec.FrameCount)
+			require.Equal(t, want, strings.Count(string(out), "\n0,"))
+		})
+	}
+}

@@ -180,3 +180,12 @@ func TestEnsureRecordingWithoutViewer(t *testing.T) {
 	run(3, ErrBindingChanged)
 	run(3, ErrBindingChanged)
 }
+
+func TestIssue259ChannelAlias(t *testing.T) {
+	b := &aliasBindings{alias: device + ":34020000001320000002"}
+	s := Service{Bindings: b}
+	got, err := s.Candidate(t.Context(), b.alias)
+	if err != nil || got != (Target{DeviceID: device, ChannelID: channel, StreamID: b.alias}) {
+		t.Fatalf("candidate=%+v err=%v", got, err)
+	}
+}

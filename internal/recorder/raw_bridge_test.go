@@ -2,6 +2,7 @@ package recorder
 
 import (
 	"bytes"
+	"os"
 	"testing"
 	"time"
 
@@ -56,4 +57,46 @@ func TestRawProfileOwnership(t *testing.T) {
 	old()
 	require.True(t, pub.Send("camera", "gb96", 0, []byte{1}))
 	require.True(t, called)
+}
+
+func TestIssue259RawPause(t *testing.T) {
+	for _, fresh := range []bool{false, true} {
+		s, sink := queueFixture(t)
+		s.streamID = "raw-pause"
+		s.audio, s.requireAudio = true, true
+		s.queue = recordQueue(16)
+		p, _ := recordaudio.Parse("jt8:G726-32")
+		s.attachRaw(p)
+		w := &GroupWriter{sessions: map[string]*recSession{"A": s}, desired: map[string]groupWriteIntent{}}
+		var pub recordaudio.Publisher
+		send := func(ms int64, b byte) {
+			require.True(t, pub.Send(s.streamID, p.Protocol, ms, bytes.Repeat([]byte{b}, 80)))
+		}
+		send(0, 1)
+		w.SetStreamWriting("A", s.streamID, false)
+		send(20, 2)
+		w.SetStreamWriting("A", s.streamID, true)
+		sub := &recSubscriber{s: s}
+		sub.OnMsg(queueFrame(2000, true))
+		if fresh {
+			send(2000, 3)
+		}
+		sub.OnMsg(queueFrame(2040, false))
+		s.drain()
+		s.closeSegment()
+		s.unsubscribe()
+		if !fresh {
+			require.Empty(t, sink)
+			continue
+		}
+		require.Len(t, sink, 1)
+		data, err := os.ReadFile((<-sink).FilePath)
+		require.NoError(t, err)
+		a, err := g726.Read(bytes.NewReader(data), int64(len(data)))
+		require.NoError(t, err)
+		require.NotZero(t, a.Header.Gaps)
+		var markers []byte
+		require.NoError(t, a.Walk(func(_ g726.Packet, b []byte) error { markers = append(markers, b[0]); return nil }))
+		require.Equal(t, []byte{3}, markers)
+	}
 }

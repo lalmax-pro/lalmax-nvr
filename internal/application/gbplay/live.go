@@ -141,14 +141,12 @@ func (s Service) Candidate(ctx context.Context, streamID string) (Target, error)
 		return Target{}, nil
 	}
 	cameraID := streamID
-	if _, _, ok := ParseChannelID(cameraID); !ok {
-		binding, err := s.Bindings.GetStreamBinding(ctx, streamID)
-		if err != nil {
-			return Target{}, err
-		}
-		if binding == nil {
-			return Target{}, nil
-		}
+	// A stream that looks like a channel key may now belong to another channel.
+	binding, err := s.Bindings.GetStreamBinding(ctx, streamID)
+	if err != nil {
+		return Target{}, err
+	}
+	if binding != nil {
 		cameraID = binding.CameraID
 	}
 

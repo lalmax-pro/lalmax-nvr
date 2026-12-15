@@ -151,6 +151,7 @@ func (d *DB) ListWindowMergedRecordings(ctx context.Context, cameraID string, wi
 		if err := scanRecordingRow(rows, &r); err != nil {
 			return nil, err
 		}
+		r.StreamID = recordingStreamID(&r)
 		res = append(res, &r)
 	}
 	return res, nil

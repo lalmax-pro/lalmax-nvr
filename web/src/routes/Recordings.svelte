@@ -53,11 +53,10 @@
 
   let selectedCamera = $derived(cameras.find(c => c.id === selectedCameraId));
   let selectedSource = $derived(recordingSources.find(s => s.id === selectedCameraId));
-  // A camera owns history across rebindings. Only explicit stream selections
-  // should narrow it to a single stream.
+  // Catalog IDs are logical owners, not physical outputs. A plan or standalone
+  // stream may have recorded under a different transcoder output ID.
   let scope = $derived({
     archived: selectedCamera?.archived ?? selectedSource?.archived ?? false,
-    stream_id: selectedCamera || selectedSource?.kind === 'camera' ? undefined : selectedSource?.stream_id,
   });
   let loadVersion = 0;
   let dayRange = $derived.by(() => {
@@ -411,7 +410,6 @@
     // Elapsed hours are meaningful only for the original day and source.
     void selectedDate;
     void selectedCameraId;
-    void scope.stream_id;
     void scope.archived;
     void sourceFilter;
     markInHour = markOutHour = -1;

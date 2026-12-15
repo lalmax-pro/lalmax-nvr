@@ -886,3 +886,17 @@ func TestIssue259RollingJPEGIsolation(t *testing.T) {
 		})
 	}
 }
+
+func TestIssue259InterleavedJPEG(t *testing.T) {
+	store := covStoreOrDie(t)
+	repo := newCovMgrRepo()
+	hour := time.Now().UTC().Truncate(time.Hour)
+	for i, stream := range []string{"A", "B", "A", "B"} {
+		r := covMJPEGRec(t, store, "C", fmt.Sprint(i), 2, i*2, hour.Add(time.Duration(i)*30*time.Second))
+		r.StreamID = stream
+		repo.segments = append(repo.segments, r)
+	}
+	mgr := covManager(repo, store, config.MergeConfig{Enabled: true, MinSegmentsToMerge: 2}, nil, nil)
+	require.NoError(t, mgr.MergeHour(t.Context(), "C", hour))
+	require.Equal(t, 2, repo.mergeCalls)
+}

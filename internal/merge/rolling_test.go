@@ -63,6 +63,9 @@ func TestMergeHour_AppendsPendingToBucket(t *testing.T) {
 	require.True(t, first.ReconnectedAt.Equal(recs[0].ReconnectedAt))
 	require.True(t, recs[0].Source.TailEstimated, "merged tail belongs to p2")
 	bucketID := recs[0].ID
+	// Legacy merged rows did not store the default stream explicitly.
+	_, err = env.db.DB().ExecContext(ctx, "UPDATE recordings SET stream_id='' WHERE id=?", bucketID)
+	require.NoError(t, err)
 	bucketPath := recs[0].FilePath
 	infoBefore, err := ParseSegmentTables(bucketPath)
 	require.NoError(t, err)

@@ -3639,10 +3639,6 @@ func TestApi2SysDirectDeleteAndPlanHelpers(t *testing.T) {
 	if err := nilHandler.cameraCommands().Port.Archive(ctx, "x"); err != nil {
 		t.Fatalf("nil handler archive should be a no-op: %v", err)
 	}
-	if err := nilHandler.setStreamRecordingEnabled(nil, "x", false); err != nil {
-		t.Fatalf("nil db pause should be a no-op: %v", err)
-	}
-
 	// Closed DB: permanent delete surfaces the storage error, and the helper
 	// logs its way through the individual delete steps.
 	failing, db := api2sysClosedDBHandler(t)
@@ -3654,13 +3650,6 @@ func TestApi2SysDirectDeleteAndPlanHelpers(t *testing.T) {
 	}
 	if err := failing.cameraCommands().Port.Archive(ctx, "closed"); err == nil {
 		t.Fatal("expected archive error on closed db")
-	}
-
-	// Camera without a stream binding cannot toggle recording.
-	h, _, _ := newTestCamHandler(t)
-	pauseReq := httptest.NewRequest(http.MethodPost, "/api/cameras/no-such-camera/pause-recording", nil)
-	if err := h.setStreamRecordingEnabled(pauseReq, "no-such-camera", true); err == nil {
-		t.Fatal("expected missing stream error")
 	}
 
 	// applyPlanModes maps disabled plans to off.

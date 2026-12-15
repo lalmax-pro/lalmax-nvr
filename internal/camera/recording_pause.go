@@ -33,15 +33,12 @@ func (cm *CameraManager) pauseRecording(ctx context.Context, cameraID string, ma
 	if manual && cam == nil {
 		return &model.CameraNotFoundError{CameraID: cameraID}
 	}
-	if cam != nil && cam.ManualRecordingPaused {
-		return nil
-	}
 	if manual {
-		if err := cm.saveManualPauseHeld(ctx, cameraID, true); err != nil {
+		if err := cm.saveManualPauseHeld(ctx, *cam, true); err != nil {
 			return err
 		}
 	}
-	if already {
+	if already || (cam != nil && cam.ManualRecordingPaused) {
 		return nil
 	}
 	if cam != nil && cm.groupCovers(*cam) {
@@ -107,8 +104,8 @@ func (cm *CameraManager) resumeRecording(ctx context.Context, cameraID string, m
 	if !group && !task && !rebindPending && (cam == nil || rec == nil && !cam.ManualRecordingPaused) {
 		return &model.CameraNotFoundError{CameraID: cameraID}
 	}
-	if cam != nil && cam.ManualRecordingPaused {
-		if err := cm.saveManualPauseHeld(ctx, cameraID, false); err != nil {
+	if manual {
+		if err := cm.saveManualPauseHeld(ctx, *cam, false); err != nil {
 			return err
 		}
 	}
@@ -158,9 +155,10 @@ func (cm *CameraManager) resumeRecording(ctx context.Context, cameraID string, m
 }
 
 // saveManualPauseHeld requires the per-camera lifecycle lock, not cm.mu.
-func (cm *CameraManager) saveManualPauseHeld(ctx context.Context, cameraID string, paused bool) error {
+func (cm *CameraManager) saveManualPauseHeld(ctx context.Context, cam config.CameraConfig, paused bool) error {
+	cameraID := cam.ID
 	if cm.db != nil {
-		if err := cm.db.SetManualRecordingPaused(ctx, cameraID, paused); err != nil {
+		if err := cm.db.SetManualRecordingPaused(ctx, cam, paused); err != nil {
 			return fmt.Errorf("save manual recording pause for camera %q: %w", cameraID, err)
 		}
 	}

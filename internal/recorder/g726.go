@@ -120,34 +120,64 @@ func (s *recSession) attachRaw(p recordaudio.Profile) {
 	rand.Read(h.Generation[:])
 	s.raw = src
 	s.unsubscribe = recordaudio.Subscribe(s.streamID, p, func(source uint32, ms int64, data []byte) {
-		src.mu.Lock()
-		defer src.mu.Unlock()
-		if !s.writing.Load() || s.stopped() || src.err != nil {
+		// Serialize with video and the reserved pause marker. A slow disk
+		// must not let a pre-pause close consume post-resume audio.
+		s.ingress.Lock()
+		defer s.ingress.Unlock()
+		if !s.writing.Load() || s.stopped() {
 			return
 		}
-		if src.seen && int32(source-src.last.SSRC) < 0 {
+		if s.queue == nil {
+			// Synchronous consumers have no pending pause or media messages.
+			src.addEmbedded(&embeddedAudioPacket{source, ms, data})
 			return
 		}
-		if src.seen && source != src.last.SSRC {
-			// Never interleave two source sessions. Retire the ambiguous segment,
-			// and allow the next one to retain raw packets with a visible gap.
-			src.last.SSRC = source
-			src.last.PTS = ms * 8
-			src.last.Length = 0
-			src.err = errors.New("G.726 publisher changed")
+		if len(s.queue) >= cap(s.queue)-1 {
+			s.mediaGap = true
+			s.queueDrops.Add(1)
 			return
 		}
-		packet := g726.Packet{SSRC: source, Timestamp: uint32(ms * 8), PTS: ms * 8, Length: uint16(len(data))}
-		if src.seen {
-			packet.Sequence = src.last.Sequence + 1
-			if packet.PTS != src.last.PTS+int64(src.last.Length)*8/int64(p.Bits) {
-				src.segment.Header.Gaps++
-			}
-		}
-		src.err = src.segment.Add(packet, data)
-		src.seen = true
-		src.last = packet
+		pkt := &embeddedAudioPacket{source, ms, append([]byte(nil), data...)}
+		s.queue <- queuedMedia{rawPacket: pkt, received: time.Now(), writing: true, gapBefore: s.mediaGap}
+		s.mediaGap = false
 	})
+}
+
+type embeddedAudioPacket struct {
+	source uint32
+	ms     int64
+	data   []byte
+}
+
+func (src *g726Source) addEmbedded(pkt *embeddedAudioPacket) {
+	src.mu.Lock()
+	defer src.mu.Unlock()
+	if src.err != nil {
+		return
+	}
+	source, ms, data := pkt.source, pkt.ms, pkt.data
+	if src.seen && int32(source-src.last.SSRC) < 0 {
+		return
+	}
+	if src.seen && source != src.last.SSRC {
+		// Never interleave two source sessions. Retire the ambiguous segment,
+		// and allow the next one to retain raw packets with a visible gap.
+		src.last.SSRC = source
+		src.last.PTS = ms * 8
+		src.last.Length = 0
+		src.err = errors.New("G.726 publisher changed")
+		return
+	}
+	packet := g726.Packet{SSRC: source, Timestamp: uint32(ms * 8), PTS: ms * 8, Length: uint16(len(data))}
+	if src.seen {
+		packet.Sequence = src.last.Sequence + 1
+		if packet.PTS != src.last.PTS+int64(src.last.Length)*8/int64(src.segment.Header.Bits) {
+			src.segment.Header.Gaps++
+		}
+	}
+	src.err = src.segment.Add(packet, data)
+	src.seen = true
+	src.last = packet
 }
 func (s *g726Source) hasData() bool {
 	s.mu.Lock()

@@ -861,9 +861,7 @@ func (h *Handler) handlePauseRecording(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	if err := h.setStreamRecordingEnabled(r, id, false); err != nil {
-		logger.Warn("failed to disable recording plan", "camera_id", id, "error", err)
-	}
+	h.refreshRecordingPlans(r)
 	writeJSON(w, http.StatusOK, map[string]string{"status": "paused"})
 }
 
@@ -882,36 +880,8 @@ func (h *Handler) handleResumeRecording(w http.ResponseWriter, r *http.Request) 
 		}
 		return
 	}
-	if err := h.setStreamRecordingEnabled(r, id, true); err != nil {
-		logger.Warn("failed to enable recording plan", "camera_id", id, "error", err)
-	}
-	writeJSON(w, http.StatusOK, map[string]string{"status": "recording"})
-}
-
-// setStreamRecordingEnabled flips the recording plan for a camera's stream.
-// If no plan exists, pause/resume are no-ops for plan state (no inventing a 24/7 plan).
-func (h *Handler) setStreamRecordingEnabled(r *http.Request, cameraID string, enabled bool) error {
-	if h.db == nil {
-		return nil
-	}
-	streamID := h.cameraIngestStreamID(r.Context(), cameraID)
-	if streamID == "" {
-		return fmt.Errorf("camera %q has no stream", cameraID)
-	}
-	plan, err := h.db.GetRecordingPlanByStream(r.Context(), streamID)
-	if err != nil {
-		return err
-	}
-	if plan == nil {
-		// Pause/resume must not invent a 24/7 plan. No plan means no recording.
-		return nil
-	}
-	plan.Enabled = enabled
-	if err := h.db.UpsertRecordingPlan(r.Context(), plan); err != nil {
-		return err
-	}
 	h.refreshRecordingPlans(r)
-	return nil
+	writeJSON(w, http.StatusOK, map[string]string{"status": "recording"})
 }
 
 // handleTestConnection attempts to connect to a camera URL with a short timeout.
