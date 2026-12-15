@@ -1793,6 +1793,7 @@
   "recordings.page.batchDelete": "批量删除",
   "recordings.page.batchDeleted": "已批量删除",
   "recordings.page.export": "导出片段",
+  "recordings.page.exportLimit": "单次最多导出 24 小时，请分段导出。",
   "recordings.page.exportHint": "Alt+点击标入点，Alt+Shift 标出点后导出",
   "recordings.page.source": "来源",
   "recordings.page.allSources": "全部来源",

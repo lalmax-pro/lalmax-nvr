@@ -1793,6 +1793,7 @@
   "recordings.page.batchDelete": "Delete selected",
   "recordings.page.batchDeleted": "Selected recordings deleted",
   "recordings.page.export": "Export clip",
+  "recordings.page.exportLimit": "Export up to 24 hours at a time. Split this selection into shorter intervals.",
   "recordings.page.exportHint": "Alt+click mark in, Alt+Shift mark out, then export",
   "recordings.page.source": "Source",
   "recordings.page.allSources": "All sources",

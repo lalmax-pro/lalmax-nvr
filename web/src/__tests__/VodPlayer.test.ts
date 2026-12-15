@@ -166,3 +166,46 @@ it('keeps the position and warns when the selected file is absent', async () => 
   expect(video.currentTime).toBe(1.5);
   expect(view.queryByRole('alert')).toBeNull();
 });
+
+it.each(['unique', 'ambiguous', 'unscoped', 'gap', 'click'])('handles replacement on retry: %s', async (mode) => {
+  const play = vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined);
+  const props = { ...windowProps, scope: mode === 'unscoped' ? {} : { stream_id: 'cam' } };
+  const view = render(VodPlayer, { props });
+  const video = view.container.querySelector('video')!;
+  Object.defineProperty(video, 'readyState', { value: 1 });
+  await waitFor(() => expect(events.has('level')).toBe(true));
+  ready();
+  video.currentTime = 1.5;
+  await fireEvent.timeUpdate(video);
+  events.get('error')!('error', { fatal: true, details: 'frag' });
+  video.currentTime = 0;
+  if (mode === 'click') await view.rerender({ ...props, seekWallMs: midnight + 500, seekRecordingId: 'A' });
+  await waitFor(() => expect(events.has('level')).toBe(true));
+  events.get('parsed')!('parsed', {});
+  const fragments = (mode === 'ambiguous' ? ['C', 'D'] : ['C']).map((id,i) => ({
+    start: i * 3, duration: 3, programDateTime: midnight + (mode === 'gap' ? 1000 : 0),
+    relurl: '/playback/' + id + '/f0-1.m4s',
+  }));
+  events.get('level')!('level', { details: { fragments } });
+  if (mode === 'unique') {
+    expect(video.currentTime).toBe(0.5);
+    expect(play).toHaveBeenCalledTimes(2);
+    expect(view.queryByRole('alert')).toBeNull();
+  } else {
+    expect(await view.findByRole('alert')).toBeTruthy();
+    expect(play).toHaveBeenCalledTimes(1);
+  }
+});
+
+it.each([2,4])('reports the clipped end of a %i-second playlist', async duration => {
+  const onWallTime = vi.fn();
+  const { video,view } = await openPlayer();
+  await view.rerender({...windowProps,onWallTime});
+  vi.spyOn(video,'pause').mockImplementation(() => {});
+  events.get('parsed')!('parsed', {});
+  events.get('level')!('level', {details:{fragments:[{start:0, duration, programDateTime:midnight}]}});
+  video.currentTime = duration;
+  await fireEvent.timeUpdate(video);
+  expect(onWallTime).toHaveBeenLastCalledWith(midnight + Math.min(duration,3)*1000);
+  expect(video.pause).toHaveBeenCalled();
+});

@@ -71,3 +71,36 @@ it('applies the same explicit stream scope to list, timeline, playback and expor
     expect(q.get('stream_id')).toBe('a&b');
   }
 });
+
+it('clears export marks on date changes and limits elapsed time on a fall-back day', async () => {
+  const view = render(Recordings);
+  await waitFor(() => expect(apiRequest).toHaveBeenCalled());
+  const date = view.container.querySelector('#date-select')!;
+  await fireEvent.input(date, { target: { value: '2026-11-01' } });
+  const slider = view.getByRole('slider', { name: 'Timeline' });
+  const hours = (+new Date(2026,10,2) - +new Date(2026,10,1)) / 3600000;
+  vi.spyOn(slider, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, hours*100, 48));
+  const open = vi.spyOn(window, 'open').mockReturnValue(null);
+  const submit = () => fireEvent.click(view.getByText(t('recordings.page.export')));
+  const mark = async (a:number,b:number) => {
+    await fireEvent.click(slider, { altKey:true, clientX:a*100 });
+    await fireEvent.click(slider, { altKey:true, shiftKey:true, clientX:b*100 });
+  };
+  if (hours === 25) {
+    await mark(0,24.5);
+    await submit();
+    expect(open).not.toHaveBeenCalled();
+    await mark(0,24);
+    await submit();
+    expect(open).toHaveBeenCalledOnce();
+    open.mockClear();
+    await fireEvent.input(date, { target: { value: '2026-10-31' } });
+    await fireEvent.input(date, { target: { value: '2026-11-01' } });
+  }
+  await mark(hours-0.75,hours-0.25);
+  await submit();
+  expect(open).toHaveBeenCalledOnce();
+  await fireEvent.input(date, { target: { value: '2026-11-02' } });
+  await submit();
+  expect(open).toHaveBeenCalledOnce();
+});

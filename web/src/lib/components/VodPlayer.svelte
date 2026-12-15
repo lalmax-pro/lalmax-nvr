@@ -35,7 +35,16 @@
   function seekWallClock(target?: Target) {
     if (!clips.length) return;
     const wall = Math.max(Date.parse(start), Math.min(target?.wallMs ?? Date.parse(start), Date.parse(end)));
-    const hit = wallMsToMediaOffset(clips, wall, target?.id);
+    let hit = wallMsToMediaOffset(clips, wall, target?.id);
+    // A merge can retire the checkpoint ID. Never substitute for a pending
+    // user selection, or infer stream identity from an unfiltered playlist.
+    if (!hit && !requested && target?.id && scope?.stream_id?.trim()) {
+      const covering = clips.filter(c => Date.parse(c.started_at) <= wall && wall < Date.parse(c.ended_at));
+      if (covering.length === 1) {
+        hit = wallMsToMediaOffset(covering, wall);
+        if (hit) checkpoint = { wallMs: wall, id: hit.clip.id };
+      }
+    }
     unavailable = !hit;
     if (!hit) {
       requested = undefined;
@@ -171,7 +180,7 @@
           const clip = clips.find(c => mediaMs < c.mediaStartMs! + c.duration * 1000);
           if (!clip) {
             videoEl.pause();
-            onWallTime?.(Date.parse(end));
+            onWallTime?.(Date.parse(clips[clips.length - 1].ended_at));
             return;
           }
           const offset = mediaMs - clip.mediaStartMs!;

@@ -1722,3 +1722,37 @@ func TestIssue259PendingPerStream(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, rows, 2)
 }
+
+func TestIssue259UnlockMerge(t *testing.T) {
+	db, store := setupTestDB(t)
+	ctx := context.Background()
+	require.NoError(t, db.UpsertCamera(ctx, "cam", "Test", "rtsp", "", "rtsp://localhost/test", "", "", true, "", "", ""))
+	start := time.Now().UTC().Truncate(time.Hour).Add(-48 * time.Hour)
+	for i, id := range []string{"A", "B"} {
+		path := filepath.Join(store.RootDir(), id+".mp4")
+		um74WriteSegment(t, path, 1)
+		at := start.Add(time.Duration(i) * time.Second)
+		require.NoError(t, db.InsertRecording(ctx, &model.Recording{ID: id, CameraID: "cam", StreamID: "main", FilePath: path, Format: model.FormatH264, StartedAt: at, EndedAt: at.Add(time.Second), Duration: 1, MergeStatus: "pending"}))
+	}
+	cfg := config.MergeConfig{Enabled: true, MinSegmentAge: "1h", BatchLimit: 10, MinSegmentsToMerge: 2}
+	mm := merge.NewMergeManager(db, store, func() config.MergeConfig { return cfg }, func(string) *config.MergeConfig { return nil }, nil)
+	require.NoError(t, db.SetRecordingLocked(ctx, "B", true))
+	require.NoError(t, mm.RunOnce(ctx))
+	rows, err := db.ListRecordings(ctx, model.RecordingFilter{CameraID: "cam"})
+	require.NoError(t, err)
+	require.Len(t, rows, 2)
+	for _, row := range rows {
+		require.Equal(t, model.MergeStatusPending, row.MergeStatus)
+		require.FileExists(t, row.FilePath)
+	}
+	require.NoError(t, db.SetRecordingLocked(ctx, "B", false))
+	for i := 0; i < 3; i++ {
+		require.NoError(t, mm.RunOnce(ctx))
+	}
+	rows, err = db.ListRecordings(ctx, model.RecordingFilter{CameraID: "cam"})
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	require.True(t, rows[0].Merged)
+	require.Equal(t, 2, rows[0].FrameCount)
+	require.FileExists(t, rows[0].FilePath)
+}

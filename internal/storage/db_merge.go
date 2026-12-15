@@ -350,6 +350,7 @@ func (d *DB) SetMergeStatus(ctx context.Context, ids []string, status string) er
 // ListSingletonPendingRecordings returns pending recordings for a camera that are
 // older than minAge but are NOT part of any multi-segment merge window.
 // These are window-boundary orphans that will never be merged.
+// Count locked neighbors too: they can become mergeable again after unlock.
 func (d *DB) ListSingletonPendingRecordings(ctx context.Context, cameraID string, minAge, window time.Duration) ([]*model.Recording, error) {
 	cutoff := formatTime(time.Now().Add(-minAge))
 	secs := mergeWindowSeconds(window)
@@ -366,7 +367,7 @@ func (d *DB) ListSingletonPendingRecordings(ctx context.Context, cameraID string
 				WHERE r2.camera_id = r.camera_id AND COALESCE(r2.archived,0)=0
 					AND r2.merge_status = 'pending'
 					AND r2.ended_at IS NOT NULL
-					AND r2.format = r.format AND COALESCE(r2.locked,0)=0
+					AND r2.format = r.format
 					AND COALESCE(NULLIF(r2.stream_id,''),r2.camera_id) = COALESCE(NULLIF(r.stream_id,''),r.camera_id)
 					AND (CAST(strftime('%s', substr(r2.started_at, 1, 19)) AS INTEGER) / ?) * ?
 					  = (CAST(strftime('%s', substr(r.started_at, 1, 19)) AS INTEGER) / ?) * ?

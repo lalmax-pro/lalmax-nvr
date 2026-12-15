@@ -407,6 +407,16 @@
     }
   }
 
+  $effect(() => {
+    // Elapsed hours are meaningful only for the original day and source.
+    void selectedDate;
+    void selectedCameraId;
+    void scope.stream_id;
+    void scope.archived;
+    void sourceFilter;
+    markInHour = markOutHour = -1;
+  });
+
   function exportClip() {
     if (!selectedCameraId || markInHour < 0 || markOutHour <= markInHour) {
       showToast(t('recordings.page.exportHint'), 'error');
@@ -415,6 +425,15 @@
     const start = dayStartFromISO(selectedDate);
     const from = new Date(start.getTime() + markInHour * 3600000);
     const to = new Date(start.getTime() + markOutHour * 3600000);
+    const elapsed = to.getTime() - from.getTime();
+    if (!(elapsed > 0 && from.getTime() >= Date.parse(dayRange.start) && to.getTime() <= Date.parse(dayRange.end) + 1)) {
+      showToast(t('recordings.page.exportHint'), 'error');
+      return;
+    }
+    if (elapsed > 24 * 3600000) {
+      showToast(t('recordings.page.exportLimit'), 'error');
+      return;
+    }
     window.open(getVodExportUrl(selectedCameraId, from.toISOString(), to.toISOString(), scope), '_blank');
   }
 
