@@ -1,0 +1,418 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "lalmax-nvr · Embedded live streaming and recording",
+    "locale": "en",
+    "output": "site/public/architecture.en.html",
+    "quality_profile": "showcase",
+    "repository": {
+      "url": "git@github.com:lalmax-pro/lalmax-nvr.git",
+      "provider": "github",
+      "link_mode": "local-only",
+      "revision": "bb46e1c5cc53dcb2be4dd469f8b36c3ee0d12db4"
+    },
+    "legend": {
+      "mode": "auto",
+      "entries": {
+        "database": {
+          "label": "Storage"
+        }
+      }
+    }
+  },
+  "layout": {
+    "mode": "auto"
+  },
+  "components": [
+    {
+      "id": "ui",
+      "type": "frontend",
+      "label": "Web console",
+      "sublabel": "Devices and plans",
+      "sources": [
+        {
+          "path": "web/src/lib/api/recording-plans.ts",
+          "line": 36,
+          "end_line": 55
+        },
+        {
+          "path": "web/src/lib/api/cameras.ts",
+          "line": 302,
+          "end_line": 330
+        }
+      ],
+      "pos": [
+        36,
+        40
+      ],
+      "size": [
+        148,
+        66
+      ]
+    },
+    {
+      "id": "api",
+      "type": "backend",
+      "label": "NVR API",
+      "sublabel": "Streams and plans",
+      "sources": [
+        {
+          "path": "internal/api/handlers_recording_plans.go",
+          "line": 31,
+          "end_line": 42
+        },
+        {
+          "path": "internal/api/handlers_recording_plans.go",
+          "line": 89,
+          "end_line": 97
+        },
+        {
+          "path": "internal/api/handlers_streams_list.go",
+          "line": 98,
+          "end_line": 118
+        }
+      ],
+      "pos": [
+        262,
+        40
+      ],
+      "size": [
+        148,
+        66
+      ]
+    },
+    {
+      "id": "policy",
+      "type": "backend",
+      "label": "Scheduler",
+      "sublabel": "Stream, plan, event",
+      "sources": [
+        {
+          "path": "internal/application/recording/decision.go",
+          "line": 38,
+          "end_line": 61
+        },
+        {
+          "path": "internal/recorder/scheduler.go",
+          "line": 288,
+          "end_line": 308
+        },
+        {
+          "path": "cmd/lalmax-nvr/recording_wiring.go",
+          "line": 218,
+          "end_line": 228
+        }
+      ],
+      "pos": [
+        488,
+        40
+      ],
+      "size": [
+        148,
+        66
+      ]
+    },
+    {
+      "id": "inputs",
+      "type": "external",
+      "label": "Media sources",
+      "sublabel": "RTSP · GB28181 · RTMP",
+      "sources": [
+        {
+          "path": "internal/camera/manager.go",
+          "line": 2527,
+          "end_line": 2548
+        },
+        {
+          "path": "internal/gb28181/play.go",
+          "line": 324,
+          "end_line": 346
+        },
+        {
+          "path": "third/lal/pkg/logic/server_manager__.go",
+          "line": 484,
+          "end_line": 503
+        }
+      ],
+      "pos": [
+        36,
+        183
+      ],
+      "size": [
+        148,
+        66
+      ]
+    },
+    {
+      "id": "stream",
+      "type": "backend",
+      "label": "lal / lalmax",
+      "sublabel": "Stream group + GOP cache",
+      "sources": [
+        {
+          "path": "cmd/lalmax-nvr/main.go",
+          "line": 1102,
+          "end_line": 1124
+        },
+        {
+          "path": "third/lal/pkg/logic/group__core_streaming.go",
+          "line": 248,
+          "end_line": 262
+        },
+        {
+          "path": "third/lalmax/logic/group.go",
+          "line": 300,
+          "end_line": 342
+        }
+      ],
+      "pos": [
+        262,
+        183
+      ],
+      "size": [
+        148,
+        66
+      ]
+    },
+    {
+      "id": "writer",
+      "type": "backend",
+      "label": "Group recorder",
+      "sublabel": "H.264 · H.265",
+      "sources": [
+        {
+          "path": "internal/recorder/group_writer.go",
+          "line": 405,
+          "end_line": 427
+        },
+        {
+          "path": "internal/recorder/group_session.go",
+          "line": 594,
+          "end_line": 605
+        },
+        {
+          "path": "internal/recorder/group_session.go",
+          "line": 751,
+          "end_line": 762
+        }
+      ],
+      "pos": [
+        488,
+        183
+      ],
+      "size": [
+        148,
+        66
+      ]
+    },
+    {
+      "id": "archive",
+      "type": "database",
+      "label": "Media files",
+      "sublabel": "MP4 segments on disk",
+      "sources": [
+        {
+          "path": "internal/recorder/segment_commit.go",
+          "line": 22,
+          "end_line": 41
+        },
+        {
+          "path": "internal/storage/recording_commit.go",
+          "line": 201,
+          "end_line": 225
+        }
+      ],
+      "pos": [
+        714,
+        183
+      ],
+      "size": [
+        148,
+        66
+      ]
+    },
+    {
+      "id": "live",
+      "type": "frontend",
+      "label": "Live viewers",
+      "sublabel": "HLS · WHEP · fMP4",
+      "sources": [
+        {
+          "path": "third/lalmax/fmp4/http-fmp4/session.go",
+          "line": 123,
+          "end_line": 143
+        },
+        {
+          "path": "third/lalmax/fmp4/hls/session.go",
+          "line": 100,
+          "end_line": 122
+        },
+        {
+          "path": "third/lalmax/rtc/whepsession.go",
+          "line": 148,
+          "end_line": 199
+        }
+      ],
+      "pos": [
+        262,
+        326
+      ],
+      "size": [
+        148,
+        66
+      ]
+    },
+    {
+      "id": "index",
+      "type": "database",
+      "label": "Recording index",
+      "sublabel": "SQLite / PostgreSQL / MySQL",
+      "sources": [
+        {
+          "path": "internal/storage/db.go",
+          "line": 100,
+          "end_line": 108
+        },
+        {
+          "path": "internal/storage/recording_commit.go",
+          "line": 210,
+          "end_line": 225
+        }
+      ],
+      "pos": [
+        488,
+        326
+      ],
+      "size": [
+        148,
+        66
+      ]
+    },
+    {
+      "id": "vod",
+      "type": "frontend",
+      "label": "Playback",
+      "sublabel": "Continuous VOD",
+      "sources": [
+        {
+          "path": "internal/api/handlers_vod.go",
+          "line": 90,
+          "end_line": 129
+        },
+        {
+          "path": "internal/api/handlers_vod.go",
+          "line": 164,
+          "end_line": 210
+        }
+      ],
+      "pos": [
+        714,
+        326
+      ],
+      "size": [
+        148,
+        66
+      ]
+    }
+  ],
+  "connections": [
+    {
+      "id": "ui-to-api",
+      "from": "ui",
+      "to": "api",
+      "label": "HTTP"
+    },
+    {
+      "id": "api-to-policy",
+      "from": "api",
+      "to": "policy",
+      "label": "Plan"
+    },
+    {
+      "id": "api-to-stream",
+      "from": "api",
+      "to": "stream",
+      "label": "List streams"
+    },
+    {
+      "id": "inputs-to-stream",
+      "from": "inputs",
+      "to": "stream",
+      "label": "Ingest",
+      "variant": "emphasis"
+    },
+    {
+      "id": "stream-to-live",
+      "from": "stream",
+      "to": "live",
+      "label": "Stream",
+      "variant": "emphasis"
+    },
+    {
+      "id": "stream-to-writer",
+      "from": "stream",
+      "to": "writer",
+      "label": "Frames",
+      "variant": "emphasis"
+    },
+    {
+      "id": "policy-to-writer",
+      "from": "policy",
+      "to": "writer",
+      "label": "Write switch"
+    },
+    {
+      "id": "writer-to-archive",
+      "from": "writer",
+      "to": "archive",
+      "label": "Save",
+      "variant": "emphasis"
+    },
+    {
+      "id": "writer-to-index",
+      "from": "writer",
+      "to": "index",
+      "label": "Index after save"
+    },
+    {
+      "id": "index-to-vod",
+      "from": "index",
+      "to": "vod",
+      "label": "Locate"
+    },
+    {
+      "id": "archive-to-vod",
+      "from": "archive",
+      "to": "vod",
+      "label": "Media",
+      "variant": "emphasis"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "One source, multiple outputs",
+      "items": [
+        "The group shares one input across viewers and recording.",
+        "A new viewer replays the cached GOP or waits for a keyframe if the cache is incomplete."
+      ]
+    },
+    {
+      "dot": "emerald",
+      "title": "When recording starts",
+      "items": [
+        "Device registration, live media and recording are separate states.",
+        "The scheduler combines stream state, plans and event windows. Live streaming can continue while recording is paused."
+      ]
+    },
+    {
+      "dot": "violet",
+      "title": "Recording and playback",
+      "items": [
+        "The diagram follows embedded group recording. External engines and adaptive plans use separate paths.",
+        "The database indexes files on disk by time and path. Back up both."
+      ]
+    }
+  ]
+}

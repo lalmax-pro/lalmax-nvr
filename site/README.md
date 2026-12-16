@@ -33,27 +33,29 @@ npm run lint
 npm test
 ```
 
-`npm test` 会构建 vinext 产物并检查服务端渲染、元数据和本地社交图片。
+`npm test` 构建并检查 Pages 静态页面、架构图、OpenAPI 和社交图片。`npm run dev` 使用 Next.js。可选的 `dev:worker` 和 `test:worker` 依赖托管环境提供的 `.openai/hosting.json` 和 `build/sites-vite-plugin`。
 
 按 GitHub Pages 的实际 base path 验证静态导出：
 
 ```bash
 NEXT_PUBLIC_BASE_PATH=/lalmax-nvr \
 NEXT_PUBLIC_SITE_URL=https://lalmax-pro.github.io/lalmax-nvr \
-npm run build:pages
+npm test
 ```
 
 输出目录为 `out/`。
 
-## OpenAPI 同步
+## 架构图与 OpenAPI 同步
 
 `build`、`build:pages` 和 `dev` 会先执行：
 
 ```bash
-npm run sync-openapi
+npm run sync-assets
 ```
 
-该命令把 `../internal/docsportal/openapi.yaml` 复制到 `public/openapi.yaml`。接口契约应在主文档源中修改，不要只改 Pages 的副本。
+首页的架构图与中文 README 共用 `docs/images/architecture.svg`。启动和构建时会复制到 `public/architecture.svg`，无需单独提交副本。交互图为 `public/architecture.html` 和 `public/architecture.en.html`，对应的可编辑源文件在 `docs/architecture*.archify.json`。
+
+该命令还会把 `../internal/docsportal/openapi.yaml` 复制到 `public/openapi.yaml`。接口契约应在主文档源中修改，不要只改 Pages 的副本。
 
 ## 内容维护
 
@@ -67,4 +69,4 @@ npm run sync-openapi
 
 ## 发布
 
-`.github/workflows/pages.yml` 在 `main` 分支的 `site/**` 或该工作流变化时构建并部署 Pages，也支持手动运行。构建环境显式设置 `NEXT_PUBLIC_BASE_PATH` 和 `NEXT_PUBLIC_SITE_URL`。
+`.github/workflows/pages.yml` 在 `main` 分支的 `site/**`、`docs/images/architecture.svg`、`internal/docsportal/openapi.yaml` 或该工作流变化时运行 `npm test`，通过后部署 Pages，也支持手动运行。构建环境显式设置 `NEXT_PUBLIC_BASE_PATH` 和 `NEXT_PUBLIC_SITE_URL`。

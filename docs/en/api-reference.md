@@ -15,6 +15,12 @@ Protected endpoints require credentials; the examples below use HTTP Basic Auth.
 | GET | `/api/capabilities` | Capabilities |
 | GET | `/api/service-logs` | Service logs; requires operate permission |
 
+## Settings and stream diagnostics
+
+`GET /api/settings` returns `media.audio_transcode`. An operator can use a partial `PUT /api/settings` with `{"media":{"audio_transcode":true}}`. Omitted fields keep their existing values. See [when the setting takes effect](configuration.md#mediaaudio_transcode).
+
+After a conversion request, `GET /api/streams` and `GET /api/streams/{stream_id}` may include `audio_transcode`. Its `readers` count includes packaging and recording consumers. `source_av_offset_ms` is the difference between the latest input audio and video DTS. It is absent without both tracks. Check the [stream response](../../internal/api/handlers_streams_list.go) for fields outside the published OpenAPI subset.
+
 ## Cameras and streams
 
 | Method | Path | Purpose |

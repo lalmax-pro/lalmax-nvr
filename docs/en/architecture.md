@@ -1,83 +1,24 @@
 # lalmax-nvr Architecture
 
-lalmax-nvr is a **business NVR layer** on top of an embedded **lal / lalmax media engine**. Each camera is ingested once: lalmax relays and transcodes for viewers; the NVR owns devices, recording, storage, and the web UI.
-
-See also: [Getting Started](getting-started.md) · [Configuration](configuration.md) · [Deployment](deployment.md) · [ONVIF](onvif-guide.md) · [GB28181](gb28181-guide.md) · [VoIP](voip.md)
+The default deployment runs the NVR and its lal / lalmax media engine in one process. **Live playback and recording have separate lifetimes.** A camera can be registered without publishing media. A stream can be live without a recording plan.
 
 ## Layers
 
-```mermaid
-flowchart TB
-  subgraph clients [Clients]
-    Browser[Browser Web UI]
-    Player[VLC / FFmpeg / ONVIF clients]
-    Files[WebDAV / FTP]
-  end
+[![Embedded ingest, recording control and playback](../images/architecture.en.svg)](https://lalmax-pro.github.io/lalmax-nvr/architecture.en.html)
 
-  subgraph nvr [lalmax-nvr process]
-    API[HTTP API :9090]
-    CamMgr[Camera Manager]
-    Rec[Group writer]
-    Merge[Merge / Rolling]
-    Health[Health]
-    Bus[Event Bus]
-    Store[(SQLite / PostgreSQL / MySQL + disk)]
-    GBSIP[GB SIP :5060]
-    VoIP[VoIP SIP signaling + media bridge]
-    MediaAdp[media adapter]
-  end
+[Interactive diagram](https://lalmax-pro.github.io/lalmax-nvr/architecture.en.html) · [Project structure](project-structure.md) · [Configuration](configuration.md) · [Deployment](deployment.md)
 
-  subgraph engine [Embedded lalmax / lal]
-    Group["stream group live/{camera_id}"]
-    Out[HLS / LL-HLS / FLV / WebRTC / fMP4 / RTSP / RTMP]
-    Talk[WebRTC browser talk]
-  end
+| Responsibility | Owner | What to check |
+|---|---|---|
+| Devices and bindings | NVR API and camera manager | The current `camera_id` to `stream_id` binding |
+| Delivery | Media engine and stream groups | Publisher, latest frames, codecs and `play_urls` |
+| Recording policy | Planner, scheduler and recording decision | Stream state, active plan and event window |
+| Storage | Recorder and storage manager | Finalized files and their index entries |
+| Playback | Recording API and VOD | Time range, selected files and player support |
 
-  subgraph sources [Sources]
-    RTSP[RTSP / ONVIF pull]
-    GB[GB28181 device]
-    Phone[SIP phone / video door station / PBX extension]
-    PBX[Upstream SIP PBX]
-    Push[RTMP / SRT / WHIP publish]
-    JT[JT1078 terminal]
-  end
+With `media.mode: http`, the NVR controls an external lalmax through `media.lalmax_http_addr`. It cannot subscribe to an in-process group there. External recording uses a record task and requires a reachable, supported media route. Set `media.lalmax_public_url` to the base URL reachable by players. Embedded-only integrations need separate verification before switching modes.
 
-  RTSP --> MediaAdp
-  GB -->|REGISTER / Catalog| GBSIP
-  GBSIP -->|INVITE| GB
-  GB -->|PS/RTP push| Group
-  Phone -->|REGISTER / INVITE| VoIP
-  Phone -->|RTP / SRTP| VoIP
-  VoIP <-->|REGISTER / outbound INVITE| PBX
-  PBX -->|route to extension| Phone
-  VoIP -->|publish call media| Group
-  JT -->|TCP/UDP :1078| Group
-  Push --> Group
-  MediaAdp --> Group
-  Group --> Out
-  Group -->|AddSubscriber| Rec
-  Rec --> Store
-  Rec --> Bus
-  Bus --> Merge
-  Merge --> Store
-  CamMgr --> MediaAdp
-  CamMgr --> Rec
-  Health --> CamMgr
-  API --> CamMgr
-  Browser --> API
-  Browser --> Out
-  Browser <-->|WebRTC microphone talk| Talk
-  API -->|dial / answer / DTMF| VoIP
-  VoIP --> Store
-  Player --> Out
-  Files --> Store
-```
-
-- **lalmax / lal** distributes NVR streams and converts playback protocols. IPTV browser playback uses a separate same-origin HLS proxy; a channel enters the media engine when publication or recording needs it.
-- **NVR layer** owns camera lifecycle, ONVIF discovery, the GB28181 SIP platform, a separate VoIP SIP service, recording policy, hour merge, health repair, database/files, and the Svelte UI.
-- **`media.mode: embedded` (recommended)** runs the engine in-process. `http` talks to an external lalmax.
-  For GB28181 with an external engine, follow the [lalmax upgrade order](../gb28181/rtp-source-isolation.md#external-lalmax-upgrade-order).
-- **Exception:** MJPEG / HTTP JPEG are still pulled by the NVR (lalmax does not ingest them).
+A managed device typically publishes to `live/{stream_id}`. A pushed stream can have a recording plan without a camera. A stored record has its own ID and source identity. Do not derive its file path from the current device name or binding.
 
 ## Ingest paths: pull vs push
 
@@ -92,167 +33,41 @@ How a stream enters the group differs by protocol. GB28181 is not RTSP pull.
 | RTMP / SRT / WHIP | encoder connects in | encoder **publishes** | `rtmp` / `srt` / `whip` in config |
 | JT1078 | optional JT808: after register/auth, 0x9101 live or 0x9201 playback | terminal **publishes** TCP/UDP frames to `:1078`. With signaling enabled, ungranted channels are rejected | [configuration](configuration.md) |
 | Xiaomi CS2 | cloud auth + P2P | NVR fetches frames, injects lalmax | [Xiaomi](xiaomi-setup.md) |
-
-```mermaid
-flowchart TB
-  subgraph pull [Pull]
-    RTSP[RTSP]
-    ONVIF["ONVIF GetStreamUri → RTSP"]
-  end
-  subgraph gb [GB28181 push]
-    GBSIP["SIP REGISTER / Catalog / INVITE"]
-    RTP["device PS/RTP → media_ip"]
-  end
-  subgraph voip [SIP VoIP]
-    VoIPSIP["VoIP SIP registration / call"]
-    VoIPMedia["terminal RTP / SRTP → NVR media bridge"]
-    PBX[Upstream SIP PBX]
-  end
-  subgraph pub [Encoder publish]
-    RTMP[RTMP :11935]
-    SRT[SRT :19000]
-    WHIP["WHIP :12090"]
-  end
-  Group["lalmax group live/{id}"]
-  RTSP --> Group
-  ONVIF --> Group
-  GBSIP -.-> RTP
-  RTP --> Group
-  VoIPSIP -.-> VoIPMedia
-  VoIPSIP <-->|registration / outbound call| PBX
-  VoIPMedia --> Group
-  RTMP --> Group
-  SRT --> Group
-  WHIP --> Group
-```
+| IPTV / Emby | Catalog or library APIs | IPTV preview can use a proxy. Publication sends media into a stream group. | [IPTV](iptv.md) · [Emby](emby.md) |
 
 ## Live ingest and fan-out
 
-One camera maps to one lalmax group, usually `live/{camera_id}`. The sub-stream is `{camera_id}_sub`.
+The publisher feeds a group keyed by application and stream name. Live sessions can reuse a complete cached GOP. A truncated snapshot requires a fresh keyframe. Each viewer still has its own connection and packet delivery.
 
-```mermaid
-flowchart LR
-  RTSP[RTSP / ONVIF] -->|single pull| G["lalmax group"]
-  GB[GB28181 device] -->|PS/RTP push after INVITE| G
-  VoIP[SIP VoIP terminal] -->|RTP / SRTP bridge| G
-  Push[RTMP / SRT / WHIP] -->|publish| G
-  JT[JT1078 :1078] -->|TCP/UDP publish| G
-  G -->|AddSubscriber| Rec[Group writer]
-  G --> HLS[HLS / LL-HLS]
-  G --> FLV[HTTP-FLV / WS-FLV]
-  G --> RTC[WebRTC WHEP]
-  G --> FMP4[fMP4]
-  G --> RTSPOut["RTSP :15544"]
-  WS[WebCodecs WS] -.->|StreamHub| Dev[device recorder]
-```
-
-The browser uses API proxies or lalmax play URLs. You can also copy RTSP for VLC: `rtsp://{public-host}:15544/live/{camera_id}`. Set `media.lalmax_public_url` to a hostname clients can reach, otherwise the URL will be `127.0.0.1`.
-
-```mermaid
-flowchart LR
-  subgraph browser [Browser]
-    LiveUI[Live view]
-    RecUI[Recordings]
-    SetUI[Settings / devices]
-  end
-  API[":9090 /api"]
-  LalHTTP[":12090 / :18080 lalmax"]
-  RTSP[":15544 RTSP"]
-  VOD["/api/cameras/{id}/playback/playlist.m3u8"]
-
-  LiveUI --> API
-  LiveUI --> LalHTTP
-  LiveUI -.-> RTSP
-  RecUI --> VOD
-  VOD --> API
-  SetUI --> API
-```
-
-The browser usually talks only to **`:9090`** (the API proxies HLS/FLV/WebRTC/fMP4). Web VoIP talk also uses the WebRTC ICE port `4888/udp`; SIP terminals need access to the enabled SIP listener and configured RTP UDP range. Expose other ports only for the protocols you use. `docker-compose.yml` maps 9090, 12090, 4888, 15544, 5060, and 2121 by default.
+- Use `GET /api/streams/{stream_id}` to inspect the actual publisher and returned `play_urls`. The source codec and the player’s decoder both matter.
+- Browsers can use the NVR’s HTTP proxies. WebRTC media also needs a reachable ICE candidate. External players such as VLC can use a returned RTSP URL.
+- [VoIP](voip.md) uses SIP signaling and a separate RTP/SRTP bridge. [GB28181](gb28181-guide.md) and [JT808](jtt-interoperability.md) have their own signaling paths.
+- MJPEG, HTTP JPEG and timelapse use dedicated collectors. An IPTV browser preview can stay outside the media engine until publication.
 
 ## Recording and continuous VOD
 
-```mermaid
-sequenceDiagram
-  participant Cam as Camera
-  participant Group as lalmax group
-  participant Rec as Group writer
-  participant Disk as Disk / SQLite
-  participant Roll as Rolling merge
-  participant VOD as VOD HLS
+1. The embedded group writer can subscribe to a supported H.264/H.265 source before writing begins. The scheduler checks the [plan](recording-plans.md) and eligible event windows. Pausing writes keeps the live subscription available.
+2. The recorder starts video segments at a keyframe. On completion it closes the muxer, publishes the file, then indexes it. The storage manager records a commit intent so an interrupted publication can be reconciled. See [recording lifecycle](../recording-lifecycle.md).
+3. Optional rolling and periodic merge process closed segments. Retention and storage cleanup operate on the resulting files and index entries.
+4. VOD locates overlapping files by time and serves an HLS fMP4 playlist. Gaps and file boundaries can require discontinuities. MJPEG uses single-file playback.
 
-  Cam->>Group: ingest (pull or push)
-  Group->>Rec: AddSubscriber, then OnMsg(RtmpMsg)
-  Note over Rec: the plan only flips disk writing
-  Rec->>Disk: short MP4 while writing is on
-  Rec->>Roll: segment.completed
-  Note over Roll: debounce, then remux into the UTC hour file
-  Roll->>Disk: replace with hour bucket
-  VOD->>Disk: slice fMP4 on demand (~6s)
-```
-
-- On the embedded engine, H.264/H.265 recording subscribes to the lalmax group. A plan on `stream_id` (`continuous` / `scheduled` / `event` / `off`) only turns disk writing on or off. `adaptive` and `media.mode: http` still use a record task. No plan means no recording; registering a stream as a device does not start recording. See [Recording plans](recording-plans.md) and [Recording flow](recording-flow.md).
-- **Rolling merge** appends a closed segment into the hour bucket after a short debounce (default 5s). Periodic merge still backfills history.
-- **Continuous VOD** loads a day playlist (`playlist.m3u8`); gaps use `#EXT-X-DISCONTINUITY`. MJPEG stays on the single-file player.
+Adaptive plans and external media engines use other recording paths. See [Recording flow](recording-flow.md) for exact routing and [Troubleshooting](troubleshooting.md) for an empty timeline.
 
 ## In-process modules
 
-```mermaid
-flowchart TB
-  Main[cmd/lalmax-nvr] --> API[internal/api]
-  Main --> Cam[internal/camera]
-  Main --> Media[internal/media]
-  Main --> Rec[internal/recorder]
-  Main --> Merge[internal/merge]
-  Main --> Health[internal/health]
-  Main --> Store[internal/storage]
-  Main --> Bus[internal/event]
-  Main --> GB[internal/gb28181]
-  Main --> VoIP[internal/voip]
-  Main --> ONVIF[internal/onvif]
-  API --> Cam
-  API --> Media
-  API --> Store
-  API --> VOD[internal/vod]
-  API --> GB
-  API --> VoIP
-  Cam --> Media
-  Cam --> Rec
-  GB --> Media
-  VoIP --> Media
-  VoIP --> Store
-  ONVIF --> Cam
-  Rec --> Store
-  Rec --> Bus
-  Bus --> Merge
-  Merge --> Store
-  Health --> Cam
-  Media --> Lalmax[third/lalmax]
-```
+The [entry point](../../cmd/lalmax-nvr/main.go) wires services and owns teardown. HTTP handlers and incoming media events call use cases. The [application packages](../../internal/application/) define camera operations, GB playback and recording decisions. [Adapters](../../internal/adapter/) connect those operations to the running camera manager, signaling stack, media engine and database. The recorder owns actual subscriptions and writes. The [dependency test](../../internal/application/architecture_test.go) guards the application boundary.
 
-| Package | Role |
-|---------|------|
-| `camera` | Start/stop ingest, sub-stream, IP self-heal. Group-covered cameras do not open a second recorder |
-| `media` | lalmax pull / RTP receive / GetStream / BuildPlayURL / stream events |
-| `recorder` | Group writer subscribes to the lalmax group; plans flip `SetWriting`. Record tasks cover `adaptive` and HTTP mode. MJPEG / HTTP JPEG / timelapse stay on their collectors |
-| `merge` | Periodic merge + rolling hour buckets |
-| `vod` | On-demand init + fMP4, HLS VOD playlists |
-| `health` | Multi-layer probes and auto-remediation |
-| `autodiscover` / `onvif` | WS-Discovery, Hello, PTZ |
-| `gb28181` | SIP platform, catalog, RTP receive after INVITE, playback, talk |
-| `voip` | Separate SIP endpoint / PBX registration and calls, Web outbound dialing, call history; browser talk uses WebRTC |
-| `jt808` | JT/T 808 signaling: register, live, playback, query, upload, PTZ. Media stays on lalmax `:1078` |
-| `storage` | SQLite, PostgreSQL, or MySQL + segment files |
+The [code map](project-structure.md) lists packages by responsibility, including the standalone website, the embedded management UI and the two local Go media modules.
 
 ## Default ports
 
 | Port | Use |
 |------|-----|
 | **9090** | Web UI and NVR API |
-| **12090** | lalmax HTTP (LL-HLS, WHIP/WHEP, fMP4, WS-FLV) |
+| **12090** | lalmax HTTP (LL-HLS, WHIP/WHEP, fMP4, HTTP-FLV proxy) |
 | **4888** | WebRTC ICE mux (WHIP/WHEP) |
 | **15544** | lal RTSP playback |
-| **18080** | lal HTTP (HLS-TS, HTTP-FLV) |
+| **18080** | lal HTTP (HLS-TS, HTTP-FLV, WS-FLV) |
 | **11935** | RTMP ingest (when enabled) |
 | **19000** | SRT ingest (when enabled) |
 | **1078/tcp, 1078/udp** | JT1078 single-port ingest (enabled by default in embedded mode) |
@@ -284,7 +99,7 @@ flowchart TB
   end
 ```
 
-Map these ports in Docker bridge mode. ONVIF multicast discovery does not work in bridge mode; use `network_mode: host`.
+Publish only the ports needed for enabled features. For ONVIF multicast discovery, use `network_mode: host` or a multicast-capable network.
 
 ## On-disk layout
 

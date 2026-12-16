@@ -1,62 +1,60 @@
-# lalmax-nvr Quick Start
+# lalmax-nvr quick start · 快速启动
 
-Web UI is **http://localhost:9090** (not 8080). Full guides: [English](en/getting-started.md) · [中文](zh/getting-started.md) · [Architecture](en/architecture.md) / [架构](zh/architecture.md) · [Recording plans](en/recording-plans.md) / [录像计划](zh/recording-plans.md).
+Use one of the following paths. After startup, open **http://localhost:9090**. 任选一种方式启动，然后打开控制台。
 
-## 1. Configure
+## 1. Start the NVR · 启动服务
 
-From the repo root, copy the example config:
+### Release archive · 发布包
 
-```bash
-cp config/config.example.yaml config/lalmax-nvr.yaml
+Extract the archive for your platform. The executable includes a platform suffix. Rename it to `lalmax-nvr` or `lalmax-nvr.exe`, or substitute its actual name below. Run the commands from the extracted directory. On first use, enter a password of at least eight characters at the terminal prompt. If you already have a config, skip `init` and point `-config` to that file.
+
+解压后将带平台后缀的程序改成下方名称，或按实际文件名运行。先创建配置目录，首次运行 `init` 时按提示设置至少 8 个字符的密码。已有配置时只执行最后一行，指定原配置文件。
+
+**Linux / macOS**
+
+```sh
+chmod +x ./lalmax-nvr
+mkdir -p config
+./lalmax-nvr init --data-dir ./data --config config/lalmax-nvr.yaml
+./lalmax-nvr -config config/lalmax-nvr.yaml
 ```
 
-Or run `./lalmax-nvr init --password YOUR_PASSWORD` (creates `lalmax-nvr.yaml` in the current directory by default).
+**Windows PowerShell**
 
-The binary default is `-config config/lalmax-nvr.yaml`. Scripts use the same path.
-
-## 2. Run
-
-### Linux / macOS
-
-```bash
-./scripts/unix/build.sh
-./scripts/unix/start.sh      # background
-# or:
-./bin/lalmax-nvr -config config/lalmax-nvr.yaml
+```powershell
+New-Item -ItemType Directory -Force config
+.\lalmax-nvr.exe init --data-dir .\data --config .\config\lalmax-nvr.yaml
+.\lalmax-nvr.exe -config .\config\lalmax-nvr.yaml
 ```
 
-Other scripts: `stop.sh`, `restart.sh`, `status.sh`, `logs.sh`, `run.sh` (foreground) under `scripts/unix/`.
+The `init` command defaults to `lalmax-nvr.yaml`. The server defaults to `config/lalmax-nvr.yaml`. The commands above select the same file explicitly. Keep the same working directory if you use relative paths.
 
-### Windows
+### Docker Compose · 容器
 
-```cmd
-scripts\windows\build.bat
-scripts\windows\start.bat
-```
+From a checkout of the repository, run the following commands and complete setup in the browser. 在源码仓库根目录运行以下命令，按浏览器向导初始化。数据默认保存在宿主机 `./data`。
 
-Or `lalmax-nvr.exe -config config\lalmax-nvr.yaml`.
-
-PowerShell: `.\scripts\windows\nvr.ps1 start`. See [`scripts/README.md`](../scripts/README.md).
-
-### Docker
-
-```bash
+```sh
 docker compose up -d
+docker compose ps
 ```
 
-## 3. Web UI
+### Source checkout · 源码
 
-Open **http://localhost:9090**.
+Use the Go version in `go.mod`, Node.js 22 and npm. From the repository root on Linux or macOS, run the following commands. Windows scripts live under `scripts/windows/`.
 
-Credentials: `auth.username` / `auth.password` (or `password_hash`) in the YAML. First-run Docker/wizard can set them in the browser.
+```sh
+./scripts/unix/build.sh
+./scripts/unix/run.sh
+```
 
-## 4. Add cameras
+## 2. Check the first recording · 验证首段录像
 
-- **ONVIF**: Devices page → Discover (needs host network / multicast)
-- **RTSP**: Cameras → Add Camera, paste RTSP URL
-- **GB28181**: enable SIP in config; devices REGISTER inbound, then **push PS/RTP** after INVITE (`media_ip` must be reachable)
+1. Add an RTSP camera or publish an encoder stream. 添加摄像头或向 NVR 推流。
+2. Open stream details and play the stream. 在流详情中确认画面，记下 `stream_id`。
+3. Create an enabled continuous plan for that stream. 在录像计划中为该流启用连续录像。
+4. Wait for the first segment to close, then play it from the timeline. 首段完成并建立索引后，在时间轴回放。
 
-Live RTSP playback (lal, not the camera): `rtsp://HOST:15544/live/{camera_id}`. Set `media.lalmax_public_url` to a hostname clients can reach.
+Use the returned `play_urls` for clients. When connecting remotely, replace `localhost` with the NVR address and configure `media.lalmax_public_url` for the client network.
 
 ## Command line
 
@@ -69,7 +67,9 @@ Live RTSP playback (lal, not the camera): `rtsp://HOST:15544/live/{camera_id}`. 
 | `-config` | Config file path | `config/lalmax-nvr.yaml` |
 | `-version` | Print version | |
 
-## Ports (defaults)
+## Default ports · 默认端口
+
+Enable and expose only the protocols you use. The Compose file publishes a subset of these ports.
 
 | Port | Use |
 |------|-----|
@@ -81,13 +81,12 @@ Live RTSP playback (lal, not the camera): `rtsp://HOST:15544/live/{camera_id}`. 
 | 11935 | RTMP ingest (when enabled) |
 | 19000 | SRT ingest (when enabled) |
 | 1078/tcp, 1078/udp | JT1078 ingest (enabled by default in embedded mode) |
-| 808/tcp | JT808 signaling (when enabled; live, playback, query, upload, PTZ). See [configuration](en/configuration.md) |
-| 2121 | FTP (plain FTP with global-account bcrypt support; see [guide](en/ftp-integration.md)) |
+| 808/tcp | JT808 signaling (when enabled; live, playback, query, upload, PTZ). See the configuration guide |
+| 2121 | FTP (plain FTP with global-account bcrypt support) |
 | 5060 | GB28181 SIP |
 | 8200 | DLNA HTTP (when enabled; discovery uses UDP 1900 multicast) |
 
-## More
 
-- [README.md](../README.md) · [README.zh.md](../README.zh.md)
-- Docs index: [docs/en](en/README.md) · [docs/zh](zh/README.md)
-- GitHub: https://github.com/lalmax-pro/lalmax-nvr
+## Guides · 文档
+
+[English](https://github.com/lalmax-pro/lalmax-nvr/blob/main/docs/en/README.md) · [中文](https://github.com/lalmax-pro/lalmax-nvr/blob/main/docs/zh/README.md) · [GitHub Wiki](https://github.com/lalmax-pro/lalmax-nvr/wiki) · [Website](https://lalmax-pro.github.io/lalmax-nvr/)

@@ -17,6 +17,8 @@
 
 ## 2. 代码修改地图
 
+先查[项目结构](project-structure.md)和[依赖规则](code-architecture.md)。应用用例只依赖标准库和同层包，运行资源由适配器接入。主模块的 `go test ./...` 不会自动运行 `third/lal` 与 `third/lalmax` 的独立模块测试，改动媒体代码时按[模块验证命令](project-structure.md#验证)补测。
+
 | 变更类型 | 必看位置 | 同步文档/验证 |
 |----------|----------|---------------|
 | 启动、CLI、监听、模块组装 | `cmd/lalmax-nvr/main.go` | CLI/启动测试；架构、配置或部署规范 |
@@ -24,7 +26,7 @@
 | API 路由和权限 | `internal/api/handler.go` 与对应 handler | handler 测试、OpenAPI、NVR-05 |
 | 用户认证与 RBAC | `internal/auth`、`internal/middleware`、`internal/model/user.go` | 匿名/管理员/普通用户测试、NVR-06 |
 | 设备生命周期 | `internal/camera`、`internal/media` | 设备与媒体测试、NVR-01/02 |
-| 录像策略 | `internal/storage/db_recording_plan.go`、`internal/recorder` | 计划/调度/真实片段测试、NVR-03 |
+| 录像策略 | `internal/application/recording`、`internal/storage/db_recording_plan.go`、`internal/recorder` | 计划/调度/真实片段测试、NVR-03 |
 | 文件和数据库 | `internal/storage` | 路径、原子生命周期、UTC、三数据库契约 |
 | 连续回放 | `internal/vod`、`internal/api/handlers_vod.go` | 时间范围、缺口、Range/播放列表测试 |
 | 前端 | `web/src` | 现有 Vitest 测试和生产构建 |

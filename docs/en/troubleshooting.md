@@ -24,6 +24,13 @@ Request `GET /api/streams/{stream_id}` and inspect whether media is active and w
 
 IPTV channel playback under **Media Sources → IPTV** uses the same-origin HLS proxy. To play over NVR protocols such as RTSP or FLV, enable **Publish** on the channel card. Publication and recording pulls require `media.mode: embedded`. See the [IPTV guide](iptv.md) and [Media Sources overview](media-sources.md).
 
+### Video plays without sound
+
+1. Check the source audio packets, `audio_codec` and the actual playback protocol. If no audio arrives, verify the camera and its selected main or substream.
+2. For G.711 with HTTP-fMP4 or HLS, or AAC with WHEP, check [audio settings](configuration.md#mediaaudio_transcode). Reconnect the player after enabling conversion. The WHEP client must offer Opus.
+3. Check a new recording segment. Existing files are unchanged. The input timestamp difference varies with packet arrival order. Compare the start and end timestamps of both tracks in the same output to investigate drift.
+4. For an external lalmax, check its own live output settings. The local switch cannot reconfigure a remote engine.
+
 ## Recordings are missing
 
 1. Inspect `GET /api/recording-plans`: a plan must refer to the correct `stream_id`, be enabled, and match the current mode or schedule window.

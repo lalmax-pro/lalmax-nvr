@@ -2,6 +2,8 @@
 
 **Media Inputs** is the unified NVR Web UI for configuring media inputs. It brings together cameras and devices, live source URLs, IPTV playlists, Emby libraries, and encoder push, with status summaries and links to each management flow.
 
+A device owns credentials and control settings. A stream carries live media and is identified by `stream_id`. A recording plan selects when to write that stream. They can have different lifetimes. After a binding change, use the current stream details for playback and the recording source ID for history.
+
 Open **Media Inputs** from the sidebar. Useful routes include:
 
 - Overview: `#/media-sources`

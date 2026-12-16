@@ -2,7 +2,7 @@
 
 [中文](../zh/README.md) · [Project README](../../README.md)
 
-Find guides by task. The rewritten, code-reviewed [technical specification is maintained in Chinese](../zh/README.md); the English pages below are task guides and may lag behind that normative edition. For configuration examples, see [`config/config.example.yaml`](../../config/config.example.yaml). A running NVR serves its OpenAPI documentation at `/docs/`. See the [GitHub Wiki publishing guide](../GITHUB_WIKI.md) for the version-controlled knowledge-base workflow.
+For a first installation, [start the NVR](getting-started.md), [connect a source](media-sources.md) and [create a recording plan](recording-plans.md). For an existing installation, compare the [example configuration](../../config/config.example.yaml) with the API reference bundled at `/docs/`.
 
 ## Getting started and operations
 
@@ -13,6 +13,7 @@ Find guides by task. The rewritten, code-reviewed [technical specification is ma
 | [Configuration](configuration.md) | Main settings and examples; compare with the configuration example above |
 | [Troubleshooting](troubleshooting.md) | Common runtime issues |
 | [Architecture](architecture.md) | The NVR, media engine, and common ingest paths |
+| [Project structure](project-structure.md) | Locate use cases, adapters, protocol engines and storage |
 | [Database migration](database-migration.md) | PostgreSQL/MySQL setup and live migration from SQLite |
 
 ## Media sources and playback
@@ -24,6 +25,7 @@ Find guides by task. The rewritten, code-reviewed [technical specification is ma
 | [GB28181](gb28181-guide.md) | GB28181 device ingest and operations |
 | [VoIP](voip.md) | SIP endpoints and PBX, Web outbound calls, WebRTC duplex talk, and call history |
 | [JT1078 / JT808](configuration.md#jt1078-ingest-configuration) | `:1078` media ingest and optional `:808` signaling |
+| [JT simulator coverage](jtt-interoperability.md) | Tested paths and hardware limitations |
 | [Media Inputs overview](media-sources.md) | Unified entry for devices, live URLs, IPTV, Emby, and encoder push |
 | [IPTV](iptv.md) | Import and probe M3U, play in the browser, publish to NVR for other protocols, or create recording plans |
 | [Emby Library](emby.md) | Browse movies and episodes and publish them as live streams; stop at the end or loop |
@@ -42,7 +44,11 @@ Find guides by task. The rewritten, code-reviewed [technical specification is ma
 | [MQTT](mqtt-integration.md) | Event-triggered recording |
 | [WebDAV](webdav-integration.md) / [FTP](ftp-integration.md) | Browse stored files; FTP uses the global account and supports bcrypt hashes |
 | [AI detection](ai-setup-guide.md) | Deploy and configure detection services |
+| [Home Assistant](home-assistant.md) | Publication, live video, snapshots and playback |
+| [Releases](releases.md) | Automatic builds and packages |
 
-- [Home Assistant: stream publication, live video, snapshots and availability](home-assistant.md)
+## Development and project history
 
-- [Releases and automatic builds](releases.md)
+- [Project structure](project-structure.md) · [Wiki publishing](../GITHUB_WIKI.md)
+- [Security](../zh/security.md), [code boundaries](../zh/code-architecture.md) and [recording lifecycle](../recording-lifecycle.md) in Chinese
+- [Design proposals and validation records](../README.md) with their original scope and version

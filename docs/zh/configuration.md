@@ -43,7 +43,9 @@
 lalmax-nvr -config config/lalmax-nvr.yaml
 lalmax-nvr -version
 lalmax-nvr health --config config/lalmax-nvr.yaml
-lalmax-nvr init --password 'replace-me' --config config/lalmax-nvr.yaml --data-dir /var/lib/lalmax-nvr
+# 首次初始化，按终端提示输入密码
+mkdir -p config
+lalmax-nvr init --config config/lalmax-nvr.yaml --data-dir /var/lib/lalmax-nvr
 lalmax-nvr hash-password 'replace-me'
 lalmax-nvr encrypt-config --config config/lalmax-nvr.yaml
 ```

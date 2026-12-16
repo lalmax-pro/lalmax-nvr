@@ -4,12 +4,15 @@
 from __future__ import annotations
 
 import argparse
+from itertools import chain
 from pathlib import Path
 import re
 import sys
 from urllib.parse import unquote
 
 LINK_RE = re.compile(r"!?\[[^\]]*\]\(([^)\s]+)(?:\s+[^)]*)?\)")
+HTML_LINK_RE = re.compile(r"""<(?:img|a)\b[^>]*?\b(?:src|href)=["']([^"']+)["']""", re.I)
+FULLWIDTH_CLOSE_RE = re.compile(r"\]\(([^()\s]+\.md(?:#[^()\s）]+)?)）")
 FENCE_RE = re.compile(r"^\s*(```|~~~)")
 SKIP_SCHEMES_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*:")
 
@@ -22,7 +25,9 @@ def local_targets(path: Path):
             continue
         if fenced:
             continue
-        for match in LINK_RE.finditer(line):
+        for match in chain(LINK_RE.finditer(line), HTML_LINK_RE.finditer(line), FULLWIDTH_CLOSE_RE.finditer(line)):
+            if match.re is FULLWIDTH_CLOSE_RE:
+                raise ValueError(f"{path}:{line_number}: replace the full-width closing parenthesis in {match[0]}")
             target = match.group(1)
             if target.startswith(("#", "/", "//")) or SKIP_SCHEMES_RE.match(target):
                 continue
@@ -62,7 +67,10 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parents[1])
     args = parser.parse_args()
-    errors = check(args.root.resolve())
+    try:
+        errors = check(args.root.resolve())
+    except ValueError as error:
+        parser.error(str(error))
     for error in errors:
         print(error, file=sys.stderr)
     return 1 if errors else 0

@@ -7,14 +7,17 @@
   },
   "scripts": {
     "sync-openapi": "cp ../internal/docsportal/openapi.yaml public/openapi.yaml",
+    "sync-assets": "npm run sync-openapi && cp ../docs/images/architecture.svg public/architecture.svg",
     "validate-openapi": "ruby -e 'require \"yaml\"; YAML.parse_file(\"../internal/docsportal/openapi.yaml\"); YAML.parse_file(\"public/openapi.yaml\"); puts \"OpenAPI YAML is valid\"'",
-    "dev": "npm run sync-openapi && WRANGLER_LOG_PATH=.wrangler/wrangler.log vinext dev",
-    "build": "npm run sync-openapi && WRANGLER_LOG_PATH=.wrangler/wrangler.log vinext build",
-    "build:pages": "npm run sync-openapi && npm run validate-openapi && next build --webpack",
+    "dev": "npm run sync-assets && next dev --webpack",
+    "build": "npm run sync-assets && WRANGLER_LOG_PATH=.wrangler/wrangler.log vinext build",
+    "build:pages": "npm run sync-assets && npm run validate-openapi && next build --webpack",
     "start": "WRANGLER_LOG_PATH=.wrangler/wrangler.log vinext start",
-    "test": "npm run build && node --test tests/rendered-html.test.mjs",
+    "test": "npm run build:pages && node --test tests/rendered-html.test.mjs",
     "lint": "eslint . --ignore-pattern dist --ignore-pattern .next",
-    "db:generate": "drizzle-kit generate"
+    "db:generate": "drizzle-kit generate",
+    "dev:worker": "npm run sync-assets && WRANGLER_LOG_PATH=.wrangler/wrangler.log vinext dev",
+    "test:worker": "npm run build && TEST_WORKER=1 node --test tests/rendered-html.test.mjs"
   },
   "dependencies": {
     "drizzle-orm": "0.45.2",

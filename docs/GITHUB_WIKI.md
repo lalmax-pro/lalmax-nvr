@@ -2,11 +2,7 @@
 
 本项目采用 **主仓库保存正文、构建生成 Wiki、GitHub 独立 Wiki 仓库展示** 的方式。这样既能评审文档变更，也能利用 GitHub Wiki 的首页、侧边栏、页脚和页面历史。
 
-知识库地址（完成首次初始化后可用）：
-
-```text
-https://github.com/lalmax-pro/lalmax-nvr/wiki
-```
+[打开知识库](https://github.com/lalmax-pro/lalmax-nvr/wiki) · [项目结构](https://github.com/lalmax-pro/lalmax-nvr/wiki/Project-Structure) · [完整文档目录](README.md)
 
 ## 1. 为什么需要发布步骤
 
@@ -45,7 +41,7 @@ https://github.com/lalmax-pro/lalmax-nvr.wiki.git
 - **自动发布（推荐）**：完成初始化后，把本仓库变更合并到 `main`。工作流会在文档、生成器或自身变化时同步，也可在 Actions 中手工运行 **Publish GitHub Wiki**。
 - **手动发布**：适合首次验收、 fork 或不使用 Actions 的环境，按第 4 节执行。
 
-本次代码变更只提供发布能力，不会在开发机上自动创建线上 Wiki 或推送内容。
+新增页面时，在 `scripts/build_wiki.py` 的 `PAGE_MAP` 中登记源文件和页面名，并在 [Wiki 首页](wiki/Home.md)和[侧边栏](wiki/_Sidebar.md)添加入口。
 
 ## 3. 自动发布
 

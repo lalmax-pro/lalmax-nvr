@@ -31,7 +31,7 @@ Unpublishing does not invalidate RTSP credentials held by other clients or grant
 
 ## Snapshots and compatibility
 
-H.264 video and AAC audio are the primary targets. HEVC/AAC is tested through RTSP, HA snapshots, HA HLS (advertising `hvc1`) and recorded MP4, preserving the source codecs. Playback devices still need HEVC decoding; support is not guaranteed in every browser. Publish an H.264 substream for broader compatibility. No automatic transcoding is provided.
+H.264 video and AAC audio are the primary targets. HEVC/AAC is tested through RTSP, HA snapshots, HA HLS (advertising `hvc1`) and recorded MP4, preserving the source codecs. Playback devices still need HEVC decoding; support is not guaranteed in every browser. Publish an H.264 substream for broader compatibility. The integration does not change the video codec.
 
 NVR snapshots require FFmpeg on PATH and cache frames for 10 seconds. Without NVR FFmpeg, HA uses its Stream integration to generate still images. Stream snapshots never substitute an unrelated camera's image just because it has a management binding.
 
@@ -98,7 +98,7 @@ NVR performs the automatic stop for continuous movement, including caller discon
 
 HEVC WebRTC support was added after V1.0.2 and requires an NVR build containing this change.
 
-Enable the low-latency option in HA Reconfigure. Online published H.264 and H.265/HEVC streams then offer both WebRTC and HLS to HA's player. The option defaults to off. HEVC WebRTC requires browser negotiation and decoding support. Offers without the source codec are rejected; disable low latency to use HLS, or publish an H.264 substream. Current WebRTC playback does not carry AAC audio; use HLS for audio. No transcoding is started.
+Enable the low-latency option in HA Reconfigure. Online published H.264 and H.265/HEVC streams then offer both WebRTC and HLS to HA's player. The option defaults to off. HEVC WebRTC requires browser negotiation and decoding support. Offers without the source codec are rejected; disable low latency to use HLS, or publish an H.264 substream. To preserve AAC, use HLS. WHEP cannot send native AAC. The embedded NVR can supply Opus when the client offers it and [audio conversion](configuration.md#mediaaudio_transcode) is enabled. Verify audio playback with the actual HA client.
 
 HA negotiates WHEP through authenticated NVR endpoints. Media travels directly between the viewer and engine over ICE, so the viewer must reach the engine's advertised UDP addresses and ports. Actual H.264/HEVC reception and decoding are tested with candidate-free offers over direct connections and forced authenticated TURN/UDP relays configured through HA's `web_rtc` component. Supply your own TURN service; the controlled local relay test does not establish real public NAT compatibility.
 

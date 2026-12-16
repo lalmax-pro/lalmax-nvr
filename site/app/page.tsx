@@ -1,30 +1,32 @@
+import Image from "next/image";
+
 const basePath = process.env.NEXT_PUBLIC_BASE_PATH ?? "";
 
 const capabilities = [
   {
     number: "01",
-    title: "统一媒体链路",
-    text: "基于 lal / lalmax 统一接入、转协议与分发。受支持的来源只进入媒体链路一次，直播与录像复用同一路流。",
+    title: "直播与录像共用一路流",
+    text: "内嵌模式下，直播和录像可订阅同一个流组。修改录像计划时，正在观看的直播可以继续播放。",
   },
   {
     number: "02",
     title: "多源设备与流接入",
-    text: "支持 RTSP、ONVIF、GB28181、SIP VoIP、RTMP / SRT / WHIP、HTTP JPEG 与小米 P2P，按来源选择拉流、推流或信令桥接。",
+    text: "用 ONVIF 发现摄像头，通过 RTSP 拉流。也可接收 RTMP、SRT、WHIP 和 JT1078 推流，或接入 IPTV、Emby 与小米摄像头。",
   },
   {
     number: "03",
     title: "多协议实时预览",
-    text: "WebCodecs、fMP4、WebRTC、HTTP-FLV、HLS / LL-HLS，按终端编码能力、延迟要求与网络条件选择播放方式。",
+    text: "浏览器可选 WebCodecs、fMP4、WebRTC、FLV 和 HLS。其他播放器可直接使用流详情中的 RTSP 或 RTMP 地址。",
   },
   {
     number: "04",
     title: "GB28181 国标能力",
-    text: "覆盖 SIP 设备注册、目录管理、平台级联、录像检索回放、下载与语音对讲，支持实际项目对接验证。",
+    text: "注册国标设备、同步通道目录，点播实时画面或检索设备录像。SIP VoIP 还可连接电话、门禁与 PBX。",
   },
   {
     number: "05",
     title: "计划录像与连续回放",
-    text: "按 stream_id 配置连续 / 定时 / 事件 / 自适应录像；提供 MP4 分段、时间轴、连续 VOD、保留、锁定与合并。",
+    text: "按流配置连续、定时、事件或自适应录像。沿时间轴跨文件回看，锁定需要长期保留的片段。",
   },
   {
     number: "06",
@@ -87,7 +89,7 @@ const specChips = [
 ];
 
 const protocols = [
-  "RTSP", "ONVIF", "GB28181", "SIP VoIP", "RTMP", "SRT", "WHIP / WHEP",
+  "RTSP", "ONVIF", "GB28181", "JT1078", "SIP VoIP", "RTMP", "SRT", "WHIP / WHEP",
   "WebRTC", "HLS", "HTTP-FLV", "fMP4", "WebCodecs", "IPTV", "小米 P2P",
 ];
 
@@ -130,15 +132,15 @@ export default function Home() {
       <section className="hero wrap" id="top">
         <div className="hero-copy">
           <p className="eyebrow">
-            <span /> OPEN SOURCE · NETWORK VIDEO RECORDER
+            <span /> OPEN SOURCE · NVR
           </p>
           <h1>
-            让每一路视频
+            接入摄像头，
             <br />
-            都成为<span>可靠的实时数据。</span>
+            <span>直播与录像</span>一起管。
           </h1>
           <p className="hero-lede">
-            lalmax-nvr 是开源、跨平台的网络视频录像机。一个 Go 核心二进制连接摄像头、编码器与内容源，统一管理实时播放、计划录像、国标平台、智能事件和第三方集成。
+            lalmax-nvr 是开源的网络视频录像机。用浏览器查看多路实时画面，按计划或事件保存录像，再从时间轴找到需要的片段。
           </p>
           <div className="hero-actions">
             <a className="button primary" href="#quickstart">
@@ -176,7 +178,7 @@ export default function Home() {
               <span className="browser-dot green" />
               <span className="browser-url">localhost:9090</span>
             </div>
-            <img src={`${basePath}/dashboard.jpg`} alt="lalmax-nvr 控制台预览" />
+            <Image unoptimized width={1440} height={900} loading="eager" src={`${basePath}/dashboard.jpg`} alt="lalmax-nvr 控制台预览" />
           </div>
         </div>
       </section>
@@ -197,9 +199,9 @@ export default function Home() {
           <p className="eyebrow">
             <span /> 核心能力
           </p>
-          <h2>从设备接入到智能回放，一套系统覆盖。</h2>
+          <h2>从接入设备到回看录像</h2>
           <p>
-            把设备、流、录像与事件收敛到统一的产品模型；按需启用外部检测、实时转码和第三方集成，而不是把每种来源都当作同一种协议。
+            摄像头负责提供画面，流可以独立播放。为需要留存的流设置录像计划，或按事件保存相关片段。
           </p>
         </div>
         <div className="capability-grid">
@@ -220,9 +222,9 @@ export default function Home() {
             <p className="eyebrow">
               <span /> GB28181 · 国标能力
             </p>
-            <h2>覆盖国标接入、级联与回放。</h2>
+            <h2>管理国标设备与通道</h2>
             <p>
-              提供 GB/T 28181 的 SIP 设备管理、平台级联、录像检索回放与报警事件能力。无论是设备注册接入，还是向上级平台级联，都在同一套界面里完成；具体兼容性以实际设备对接为准。
+              设备通过 SIP 注册并上报通道目录。发起点播后，设备向媒体服务推送 PS/RTP。可用的回放、下载与对讲功能取决于设备支持。
             </p>
           </div>
           <div className="gb-grid">
@@ -261,74 +263,23 @@ export default function Home() {
 
       {/* 架构 */}
       <section className="architecture wrap" id="architecture">
-        <div className="arch-inner">
-          <div className="arch-text">
-            <p className="eyebrow">
-              <span /> 统一媒体引擎
-            </p>
-            <h2>统一接入，直播与录像各取所需。</h2>
-            <p>
-              lal / lalmax 负责媒体接入、协议转换与流分发；NVR 层专注设备生命周期、录像计划、存储和 Web 控制台。职责分层，受支持的来源进入统一媒体组，直播与录像复用同一路流。
-            </p>
-            <a
-              className="button quiet"
-              href={`${wikiUrl}/Architecture`}
-              target="_blank"
-              rel="noreferrer"
-            >
-              阅读系统架构规范 →
-            </a>
-          </div>
-          <div className="arch-diagram">
-            {/* 设备接入层 */}
-            <div className="arch-inputs">
-              <div className="arch-layer-tag">设备接入</div>
-              <div className="arch-input-grid">
-                {["RTSP / ONVIF", "GB28181", "SIP VoIP", "RTMP / SRT / WHIP"].map((p) => (
-                  <div className="arch-input-chip" key={p}>{p}</div>
-                ))}
-              </div>
-            </div>
-
-            <div className="arch-vline"><span>单次接入</span></div>
-
-            {/* lalmax 引擎层 */}
-            <div className="arch-engine">
-              <div className="arch-engine-title">lal / lalmax 媒体引擎</div>
-              <div className="arch-engine-desc">媒体接入 · 转协议 · 流分发</div>
-              <div className="arch-engine-badge">同一路流复用分发与录像</div>
-            </div>
-
-            <div className="arch-split" />
-
-            {/* 消费者层 */}
-            <div className="arch-consumers">
-              <div className="arch-consumer">
-                <div className="arch-consumer-icon">REC</div>
-                <b>录像存储</b>
-                <small>MP4 分段 · 时间线 · 独立保留期</small>
-              </div>
-              <div className="arch-consumer">
-                <div className="arch-consumer-icon">LIVE</div>
-                <b>实时预览</b>
-                <small>WebRTC · HLS · WebCodecs · fMP4</small>
-              </div>
-              <div className="arch-consumer">
-                <div className="arch-consumer-icon">AI</div>
-                <b>智能分析</b>
-                <small>YOLO 检测 · 多模态 · 事件推送</small>
-              </div>
-            </div>
-
-            <div className="arch-merge" />
-
-            {/* 输出层 */}
-            <div className="arch-output">
-              <b>Web 控制台</b>
-              <small>设备与流管理 · 录像计划 · 健康事件 · 国标级联 · OpenAPI 集成</small>
-            </div>
-          </div>
+        <div className="section-head">
+          <p className="eyebrow"><span /> 内嵌模式</p>
+          <h2>直播与录像共用输入</h2>
+          <p>直播直接从流组获取画面。录像调度器根据计划和事件控制写盘，片段保存后才写入索引。回放时，系统按时间找到对应文件。</p>
         </div>
+        <figure className="arch-figure">
+          <a href={`${basePath}/architecture.html`} aria-label="在交互图中查看直播、录像与回放路径">
+            <Image unoptimized src={`${basePath}/architecture.svg`} width={902} height={460} loading="lazy"
+              alt="摄像头与推流端进入 lalmax 流组，直播与组录像分别订阅，录像文件和数据库索引共同支持回放" />
+          </a>
+          <figcaption>
+            <span>适用于内嵌模式的 H.264 / H.265 组录像</span>
+            <a href={`${basePath}/architecture.html`}>打开交互图 →</a>
+            <a href={`${wikiUrl}/Architecture`}>架构与端口 →</a>
+            <a href={`${wikiUrl}/Project-Structure`}>项目结构 →</a>
+          </figcaption>
+        </figure>
       </section>
 
       {/* 快速开始 */}
@@ -338,33 +289,35 @@ export default function Home() {
             <p className="eyebrow">
               <span /> 快速开始
             </p>
-            <h2>从启动到第一路流。</h2>
+            <h2>从启动到第一段录像</h2>
             <p>
-              使用 Docker 或预构建二进制启动，默认监听 9090。完成管理员初始化后接入设备或推流；需要录像时，再为对应的 stream_id 创建录像计划。
+              选择一种方式启动，打开 http://localhost:9090。接入摄像头后先确认直播有画面，再为该流创建录像计划。首段关闭后，就能在时间轴上回看。
             </p>
           </div>
           <div className="qs-grid">
             <div className="code-block">
-              <span className="comment"># Docker 方式（推荐）</span>
+              <span className="comment"># Docker Compose · 在仓库根目录运行</span>
               {"\n"}
               <span className="cmd">$</span> docker compose up -d
               {"\n"}
               <span className="comment"># 浏览器打开 http://localhost:9090 完成初始化</span>
             </div>
             <div className="code-block">
-              <span className="comment"># 预构建二进制：初始化后启动</span>
+              <span className="comment"># 解压发布包，在 Linux / macOS 下将程序改名为 lalmax-nvr</span>
+              {"\n"}
+              <span className="cmd">$</span> mkdir -p config
               {"\n"}
               <span className="cmd">$</span> ./lalmax-nvr init --data-dir ./data --config config/lalmax-nvr.yaml
               {"\n"}
               <span className="cmd">$</span> ./lalmax-nvr -config config/lalmax-nvr.yaml
               {"\n"}
-              <span className="comment"># 或从源码构建并启动</span>
-              {"\n"}
-              <span className="cmd">$</span> ./scripts/unix/build.sh &amp;&amp; ./scripts/unix/start.sh
+              <span className="comment"># init 时按提示设置密码，已有配置跳过 init</span>
             </div>
           </div>
           <div className="quickstart-links">
-            <a href={`${wikiUrl}/Getting-Started`} target="_blank" rel="noreferrer">完整安装与首路流验收 →</a>
+            <a href={`${wikiUrl}/Getting-Started`} target="_blank" rel="noreferrer">安装与首次录像 →</a>
+            <a href="https://github.com/lalmax-pro/lalmax-nvr/releases">下载发布包 →</a>
+            <a href={`${wikiUrl}/Troubleshooting`}>排查播放与录像问题 →</a>
             <a href={`${basePath}/docs/`}>浏览 OpenAPI 文档 →</a>
           </div>
         </div>
@@ -375,7 +328,7 @@ export default function Home() {
         <p className="eyebrow">
           <span /> 开源可用
         </p>
-        <h2>把视频能力，变成你的产品优势。</h2>
+        <h2>在自己的设备上运行 lalmax-nvr</h2>
         <div className="start-actions">
           <a
             className="button primary"

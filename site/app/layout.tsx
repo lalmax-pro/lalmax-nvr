@@ -9,7 +9,7 @@ export const metadata: Metadata = {
   metadataBase,
   title: "lalmax-nvr · 开源跨平台网络视频录像机（NVR）",
   description:
-    "开源、跨平台的 Go 网络视频录像机。统一接入 RTSP / ONVIF / GB28181 / SIP VoIP 与编码器推流，提供多协议实时播放、计划录像、连续回放、AI 事件与 Home Assistant 集成。",
+    "开源、跨平台的 Go 网络视频录像机。通过 RTSP、GB28181、JT1078 或编码器推流接入视频，在浏览器直播、按计划录像、沿时间轴回放，也可接入 Home Assistant。",
   icons: { icon: `${basePath}/logo.png`, shortcut: `${basePath}/logo.png` },
   openGraph: {
     title: "lalmax-nvr · 开源跨平台网络视频录像机",

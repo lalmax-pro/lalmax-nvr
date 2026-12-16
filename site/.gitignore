@@ -42,3 +42,6 @@ next-env.d.ts
 /work/
 /.openai/hosting.json
 *.tsbuildinfo
+
+# Copied from docs/images by sync-assets
+/public/architecture.svg

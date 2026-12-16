@@ -12,6 +12,10 @@ docker compose up -d
 
 Open `http://localhost:9090` and complete the first-run setup in the browser. `docker-compose.yml` maps the host's `./data` to `/data` in the container. To use another disk, change the host side of the volume mount and ensure the container can write there. LAN discovery through ONVIF or DLNA SSDP needs multicast networking; Docker bridge mode usually prevents such discovery. See [Deployment](deployment.md).
 
+## Release archive
+
+Use the [standalone quick start](../QUICKSTART.md) for Linux, macOS or Windows. Release executables carry a platform suffix. Create the config directory before initializing. Skip `init` for an existing installation.
+
 ## Build and run from the repository
 
 From the repository root:
@@ -21,10 +25,11 @@ From the repository root:
 ./scripts/unix/run.sh
 ```
 
-The build script writes `bin/lalmax-nvr`. When `config/lalmax-nvr.yaml` is absent, `run.sh` copies `config/config.example.yaml` and points storage to the repository's `data/` directory. You can also run the built binary directly:
+The build script writes `bin/lalmax-nvr`. When `config/lalmax-nvr.yaml` is absent, `run.sh` copies `config/config.example.yaml` and points storage to the repository's `data/` directory. For a fresh configuration, you can instead run the built binary directly. Use a terminal and enter a password of at least eight characters when prompted.
 
 ```bash
-./bin/lalmax-nvr init --password 'at-least-eight-characters' --config config/lalmax-nvr.yaml --data-dir ./data
+mkdir -p config
+./bin/lalmax-nvr init --config config/lalmax-nvr.yaml --data-dir ./data
 ./bin/lalmax-nvr -config config/lalmax-nvr.yaml
 ```
 

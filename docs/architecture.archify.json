@@ -2,7 +2,7 @@
   "schema_version": 1,
   "diagram_type": "architecture",
   "meta": {
-    "title": "lalmax-nvr 整体架构",
+    "title": "lalmax-nvr · 内嵌模式的直播与录像",
     "locale": "zh-CN",
     "output": "site/public/architecture.html",
     "quality_profile": "showcase",
@@ -10,615 +10,408 @@
       "url": "git@github.com:lalmax-pro/lalmax-nvr.git",
       "provider": "github",
       "link_mode": "local-only",
-      "revision": "33a363ef9d079c9b409a5bd454516b58fa60f757"
+      "revision": "bb46e1c5cc53dcb2be4dd469f8b36c3ee0d12db4"
+    },
+    "legend": {
+      "mode": "auto",
+      "entries": {
+        "database": {
+          "label": "持久化存储"
+        }
+      }
     }
   },
   "layout": {
-    "mode": "grid",
-    "cols": 4,
-    "cellW": 230,
-    "cellH": 100,
-    "gapX": 90,
-    "gapY": 80
+    "mode": "auto"
   },
   "components": [
     {
-      "id": "frontend",
+      "id": "ui",
       "type": "frontend",
-      "label": "浏览器中的 Svelte 前端",
-      "sublabel": "管理界面 · 实时监控 · 录像回放",
-      "tag": "Svelte 5 · Vite · Tailwind",
+      "label": "Web 管理界面",
+      "sublabel": "管理设备与录像计划",
       "sources": [
         {
-          "path": "web/src/App.svelte",
-          "line": 1,
-          "end_line": 30
+          "path": "web/src/lib/api/recording-plans.ts",
+          "line": 36,
+          "end_line": 55
         },
         {
-          "path": "web/package.json",
-          "line": 1,
-          "end_line": 31
-        },
-        {
-          "path": "Dockerfile",
-          "line": 1,
-          "end_line": 12
+          "path": "web/src/lib/api/cameras.ts",
+          "line": 302,
+          "end_line": 330
         }
       ],
-      "row": 0,
-      "col": 0,
+      "pos": [
+        36,
+        40
+      ],
       "size": [
-        230,
-        90
+        148,
+        66
       ]
     },
     {
       "id": "api",
       "type": "backend",
-      "label": "Go HTTP API 与业务入口",
-      "sublabel": "Chi :9090 · REST · SSE/WS · OpenAPI",
-      "tag": "认证 / RBAC / 媒体授权",
-      "emphasis": true,
+      "label": "NVR 接口",
+      "sublabel": "查询流与更新计划",
       "sources": [
         {
-          "path": "cmd/lalmax-nvr/app_http.go",
-          "line": 26,
-          "end_line": 39
-        },
-        {
-          "path": "internal/api/handler.go",
-          "line": 398,
-          "end_line": 411
-        }
-      ],
-      "row": 0,
-      "col": 1,
-      "size": [
-        230,
-        90
-      ]
-    },
-    {
-      "id": "device",
-      "type": "backend",
-      "label": "设备、事件与健康",
-      "sublabel": "camera · event · health · autodiscover",
-      "tag": "启停、发现、修复、流绑定",
-      "sources": [
-        {
-          "path": "internal/camera/manager.go",
-          "line": 107,
-          "end_line": 120
-        },
-        {
-          "path": "cmd/lalmax-nvr/gb28181_lifecycle.go",
-          "line": 29,
+          "path": "internal/api/handlers_recording_plans.go",
+          "line": 31,
           "end_line": 42
         },
         {
-          "path": "docs/zh/architecture.md",
-          "line": 135,
-          "end_line": 153
+          "path": "internal/api/handlers_recording_plans.go",
+          "line": 89,
+          "end_line": 97
+        },
+        {
+          "path": "internal/api/handlers_streams_list.go",
+          "line": 98,
+          "end_line": 118
         }
       ],
-      "row": 1,
-      "col": 1,
+      "pos": [
+        262,
+        40
+      ],
       "size": [
-        230,
-        90
+        148,
+        66
       ]
     },
     {
-      "id": "sources",
-      "type": "external",
-      "label": "媒体与设备来源",
-      "sublabel": "RTSP/ONVIF · GB28181 · JT1078 · RTMP/SRT/WHIP",
-      "tag": "IPTV · Emby · 小米 · VoIP · JPEG/MJPEG",
-      "sources": [
-        {
-          "path": "cmd/lalmax-nvr/app_playback_services.go",
-          "line": 72,
-          "end_line": 85
-        },
-        {
-          "path": "cmd/lalmax-nvr/app_lifecycle.go",
-          "line": 220,
-          "end_line": 233
-        },
-        {
-          "path": "docs/zh/architecture.md",
-          "line": 92,
-          "end_line": 104
-        }
-      ],
-      "row": 2,
-      "col": 0,
-      "size": [
-        230,
-        90
-      ]
-    },
-    {
-      "id": "media-adapter",
+      "id": "policy",
       "type": "backend",
-      "label": "媒体引擎适配层",
-      "sublabel": "internal/media · Engine 接口",
-      "tag": "embedded 同进程 / http 外部引擎",
+      "label": "录像调度",
+      "sublabel": "流状态、计划与事件",
       "sources": [
         {
-          "path": "internal/media/types.go",
-          "line": 20,
-          "end_line": 33
-        },
-        {
-          "path": "internal/media/runtime.go",
-          "line": 25,
-          "end_line": 38
-        },
-        {
-          "path": "docs/zh/architecture.md",
-          "line": 78,
-          "end_line": 90
-        }
-      ],
-      "row": 1,
-      "col": 2,
-      "size": [
-        230,
-        90
-      ]
-    },
-    {
-      "id": "media-engine",
-      "type": "backend",
-      "label": "内嵌 lal / lalmax",
-      "sublabel": "统一媒体组 · 分发 · 协议转换",
-      "tag": "默认 embedded · 同进程",
-      "emphasis": true,
-      "sources": [
-        {
-          "path": "docs/zh/architecture.md",
-          "line": 9,
-          "end_line": 17
-        },
-        {
-          "path": "docs/zh/architecture.md",
-          "line": 39,
-          "end_line": 59
-        },
-        {
-          "path": "go.mod",
-          "line": 136,
-          "end_line": 138
-        }
-      ],
-      "row": 2,
-      "col": 2,
-      "size": [
-        230,
-        90
-      ]
-    },
-    {
-      "id": "recorder",
-      "type": "backend",
-      "label": "录像计划与写入器",
-      "sublabel": "GroupWriter · Record Task · 专用采集器",
-      "tag": "计划控制写盘，不等于停流",
-      "sources": [
-        {
-          "path": "internal/recorder/segment_commit.go",
-          "line": 19,
-          "end_line": 32
+          "path": "internal/application/recording/decision.go",
+          "line": 38,
+          "end_line": 61
         },
         {
           "path": "internal/recorder/scheduler.go",
-          "line": 37,
-          "end_line": 50
+          "line": 288,
+          "end_line": 308
         },
         {
-          "path": "docs/zh/architecture.md",
-          "line": 106,
-          "end_line": 131
+          "path": "cmd/lalmax-nvr/recording_wiring.go",
+          "line": 218,
+          "end_line": 228
         }
       ],
-      "row": 3,
-      "col": 1,
+      "pos": [
+        488,
+        40
+      ],
       "size": [
-        230,
-        90
+        148,
+        66
       ]
     },
     {
-      "id": "transcode",
-      "type": "backend",
-      "label": "转码与中继",
-      "sublabel": "FFmpeg · GStreamer · Relay",
-      "tag": "可选派生流与转发",
+      "id": "inputs",
+      "type": "external",
+      "label": "摄像头与推流端",
+      "sublabel": "RTSP · GB28181 · RTMP",
       "sources": [
         {
-          "path": "cmd/lalmax-nvr/app_playback_services.go",
-          "line": 18,
-          "end_line": 31
+          "path": "internal/camera/manager.go",
+          "line": 2527,
+          "end_line": 2548
         },
         {
-          "path": "docs/zh/architecture.md",
-          "line": 147,
-          "end_line": 152
+          "path": "internal/gb28181/play.go",
+          "line": 324,
+          "end_line": 346
         },
         {
-          "path": "docs/zh/architecture.md",
-          "line": 195,
+          "path": "third/lal/pkg/logic/server_manager__.go",
+          "line": 484,
+          "end_line": 503
+        }
+      ],
+      "pos": [
+        36,
+        183
+      ],
+      "size": [
+        148,
+        66
+      ]
+    },
+    {
+      "id": "stream",
+      "type": "backend",
+      "label": "lal / lalmax",
+      "sublabel": "流组与 GOP 缓存",
+      "sources": [
+        {
+          "path": "cmd/lalmax-nvr/main.go",
+          "line": 1102,
+          "end_line": 1124
+        },
+        {
+          "path": "third/lal/pkg/logic/group__core_streaming.go",
+          "line": 248,
+          "end_line": 262
+        },
+        {
+          "path": "third/lalmax/logic/group.go",
+          "line": 300,
+          "end_line": 342
+        }
+      ],
+      "pos": [
+        262,
+        183
+      ],
+      "size": [
+        148,
+        66
+      ]
+    },
+    {
+      "id": "writer",
+      "type": "backend",
+      "label": "组订阅录像",
+      "sublabel": "H.264 · H.265",
+      "sources": [
+        {
+          "path": "internal/recorder/group_writer.go",
+          "line": 405,
+          "end_line": 427
+        },
+        {
+          "path": "internal/recorder/group_session.go",
+          "line": 594,
+          "end_line": 605
+        },
+        {
+          "path": "internal/recorder/group_session.go",
+          "line": 751,
+          "end_line": 762
+        }
+      ],
+      "pos": [
+        488,
+        183
+      ],
+      "size": [
+        148,
+        66
+      ]
+    },
+    {
+      "id": "archive",
+      "type": "database",
+      "label": "录像文件",
+      "sublabel": "磁盘上的 MP4 分片",
+      "sources": [
+        {
+          "path": "internal/recorder/segment_commit.go",
+          "line": 22,
+          "end_line": 41
+        },
+        {
+          "path": "internal/storage/recording_commit.go",
+          "line": 201,
+          "end_line": 225
+        }
+      ],
+      "pos": [
+        714,
+        183
+      ],
+      "size": [
+        148,
+        66
+      ]
+    },
+    {
+      "id": "live",
+      "type": "frontend",
+      "label": "直播客户端",
+      "sublabel": "HLS · WHEP · fMP4",
+      "sources": [
+        {
+          "path": "third/lalmax/fmp4/http-fmp4/session.go",
+          "line": 123,
+          "end_line": 143
+        },
+        {
+          "path": "third/lalmax/fmp4/hls/session.go",
+          "line": 100,
+          "end_line": 122
+        },
+        {
+          "path": "third/lalmax/rtc/whepsession.go",
+          "line": 148,
           "end_line": 199
         }
       ],
-      "row": 3,
-      "col": 2,
-      "size": [
-        230,
-        90
-      ]
-    },
-    {
-      "id": "storage",
-      "type": "backend",
-      "label": "存储与媒体后处理",
-      "sublabel": "storage · merge · vod · cleanup",
-      "tag": "原子落盘 / 合并 / 回放 / 保留策略",
-      "sources": [
-        {
-          "path": "internal/storage/recording_commit.go",
-          "line": 171,
-          "end_line": 184
-        },
-        {
-          "path": "internal/storage/recording_commit.go",
-          "line": 232,
-          "end_line": 245
-        },
-        {
-          "path": "docs/zh/architecture.md",
-          "line": 106,
-          "end_line": 114
-        }
+      "pos": [
+        262,
+        326
       ],
-      "row": 4,
-      "col": 1,
       "size": [
-        230,
-        90
+        148,
+        66
       ]
     },
     {
-      "id": "files",
+      "id": "index",
       "type": "database",
-      "label": "媒体文件与配置",
-      "sublabel": "/data · MP4 · JPEG · 快照 · 备份",
-      "tag": "文件系统卷",
-      "sources": [
-        {
-          "path": "docs/zh/architecture.md",
-          "line": 180,
-          "end_line": 193
-        },
-        {
-          "path": "docker-compose.yml",
-          "line": 52,
-          "end_line": 56
-        }
-      ],
-      "row": 4,
-      "col": 0,
-      "size": [
-        230,
-        90
-      ]
-    },
-    {
-      "id": "database",
-      "type": "database",
-      "label": "元数据数据库",
-      "sublabel": "SQLite · PostgreSQL · MySQL",
-      "tag": "设备、用户、计划、事件、录像索引",
+      "label": "录像索引",
+      "sublabel": "SQLite / PostgreSQL / MySQL",
       "sources": [
         {
           "path": "internal/storage/db.go",
-          "line": 76,
-          "end_line": 142
+          "line": 100,
+          "end_line": 108
         },
         {
-          "path": "docs/zh/architecture.md",
-          "line": 15,
-          "end_line": 17
+          "path": "internal/storage/recording_commit.go",
+          "line": 210,
+          "end_line": 225
         }
       ],
-      "row": 3,
-      "col": 0,
+      "pos": [
+        488,
+        326
+      ],
       "size": [
-        230,
-        90
+        148,
+        66
       ]
     },
     {
-      "id": "ai",
-      "type": "backend",
-      "label": "AI 检测协调",
-      "sublabel": "Webhook · 检测历史 · 多模态触发",
-      "tag": "internal/ai",
+      "id": "vod",
+      "type": "frontend",
+      "label": "录像回放",
+      "sublabel": "按时间范围连续播放",
       "sources": [
         {
-          "path": "internal/ai/manager.go",
-          "line": 20,
-          "end_line": 30
+          "path": "internal/api/handlers_vod.go",
+          "line": 90,
+          "end_line": 129
         },
         {
-          "path": "internal/ai/manager.go",
-          "line": 67,
-          "end_line": 84
-        },
-        {
-          "path": "internal/ai/manager.go",
-          "line": 175,
-          "end_line": 237
+          "path": "internal/api/handlers_vod.go",
+          "line": 164,
+          "end_line": 210
         }
       ],
-      "row": 1,
-      "col": 3,
-      "size": [
-        230,
-        90
-      ]
-    },
-    {
-      "id": "detector",
-      "type": "external",
-      "label": "独立 AI 检测器",
-      "sublabel": "Python · YOLO · ByteTrack · OpenCV",
-      "tag": "可独立容器部署",
-      "sources": [
-        {
-          "path": "docker-compose.ai.yml",
-          "line": 1,
-          "end_line": 13
-        },
-        {
-          "path": "docker-compose.ai.yml",
-          "line": 46,
-          "end_line": 76
-        },
-        {
-          "path": "docker/ai-detector/main.py",
-          "line": 246,
-          "end_line": 280
-        }
+      "pos": [
+        714,
+        326
       ],
-      "row": 2,
-      "col": 3,
       "size": [
-        230,
-        90
-      ]
-    },
-    {
-      "id": "llm",
-      "type": "cloud",
-      "label": "多模态模型服务",
-      "sublabel": "DeepSeek · OpenAI 兼容接口",
-      "tag": "可选截图分析",
-      "sources": [
-        {
-          "path": "internal/ai/manager.go",
-          "line": 87,
-          "end_line": 114
-        },
-        {
-          "path": "internal/ai/manager.go",
-          "line": 175,
-          "end_line": 237
-        }
-      ],
-      "row": 0,
-      "col": 3,
-      "size": [
-        230,
-        90
-      ]
-    },
-    {
-      "id": "home-assistant",
-      "type": "external",
-      "label": "Home Assistant",
-      "sublabel": "摄像头 · 事件 · 录像 · PTZ · WebRTC",
-      "tag": "HACS 自定义集成",
-      "sources": [
-        {
-          "path": "docs/zh/home-assistant.md",
-          "line": 1,
-          "end_line": 11
-        },
-        {
-          "path": "docs/zh/home-assistant.md",
-          "line": 64,
-          "end_line": 68
-        },
-        {
-          "path": "docs/zh/home-assistant.md",
-          "line": 91,
-          "end_line": 115
-        }
-      ],
-      "row": 0,
-      "col": 2,
-      "size": [
-        230,
-        90
+        148,
+        66
       ]
     }
   ],
   "connections": [
     {
-      "id": "frontend-api",
-      "from": "frontend",
+      "id": "ui-to-api",
+      "from": "ui",
       "to": "api",
-      "label": "REST · SSE · WebSocket · 文件回放",
-      "variant": "emphasis"
+      "label": "HTTP"
     },
     {
-      "id": "media-frontend",
-      "from": "media-engine",
-      "to": "frontend",
-      "label": "HLS · FLV · WebRTC · fMP4",
-      "variant": "emphasis"
-    },
-    {
-      "id": "api-device",
+      "id": "api-to-policy",
       "from": "api",
-      "to": "device",
-      "label": "设备 / 流 / 计划管理",
-      "variant": "emphasis"
+      "to": "policy",
+      "label": "计划"
     },
     {
-      "id": "device-db",
-      "from": "device",
-      "to": "database",
-      "label": "设备绑定与状态"
-    },
-    {
-      "id": "device-adapter",
-      "from": "device",
-      "to": "media-adapter",
-      "label": "拉流与生命周期",
-      "variant": "emphasis"
-    },
-    {
-      "id": "adapter-engine",
-      "from": "media-adapter",
-      "to": "media-engine",
-      "label": "进程内媒体控制",
-      "variant": "emphasis"
-    },
-    {
-      "id": "sources-engine",
-      "from": "sources",
-      "to": "media-engine",
-      "label": "拉流 / 推流 / 帧与 RTP 汇入"
-    },
-    {
-      "id": "sources-recorder",
-      "from": "sources",
-      "to": "recorder",
-      "label": "JPEG / MJPEG 直接采集"
-    },
-    {
-      "id": "engine-recorder",
-      "from": "media-engine",
-      "to": "recorder",
-      "label": "组订阅或 RTSP 拉取",
-      "variant": "emphasis"
-    },
-    {
-      "id": "engine-transcode",
-      "from": "media-engine",
-      "to": "transcode",
-      "label": "源流"
-    },
-    {
-      "id": "transcode-engine",
-      "from": "transcode",
-      "to": "media-engine",
-      "label": "派生流与中继输出"
-    },
-    {
-      "id": "recorder-storage",
-      "from": "recorder",
-      "to": "storage",
-      "label": "片段封装与落盘",
-      "variant": "emphasis"
-    },
-    {
-      "id": "recorder-db",
-      "from": "recorder",
-      "to": "database",
-      "label": "录像索引"
-    },
-    {
-      "id": "storage-files",
-      "from": "storage",
-      "to": "files",
-      "label": "原子写入 · 合并 · 清理",
-      "variant": "emphasis"
-    },
-    {
-      "id": "engine-detector",
-      "from": "media-engine",
-      "to": "detector",
-      "label": "RTSP / HTTP-FLV 视频"
-    },
-    {
-      "id": "detector-ai",
-      "from": "detector",
-      "to": "ai",
-      "label": "检测结果 Webhook",
-      "variant": "dashed"
-    },
-    {
-      "id": "api-ai",
+      "id": "api-to-stream",
       "from": "api",
-      "to": "ai",
-      "label": "浏览器检测 / AI 配置"
+      "to": "stream",
+      "label": "查询流"
     },
     {
-      "id": "ai-db",
-      "from": "ai",
-      "to": "database",
-      "label": "检测与分析历史"
+      "id": "inputs-to-stream",
+      "from": "inputs",
+      "to": "stream",
+      "label": "接入",
+      "variant": "emphasis"
     },
     {
-      "id": "ai-llm",
-      "from": "ai",
-      "to": "llm",
-      "label": "可选多模态分析",
-      "variant": "dashed"
+      "id": "stream-to-live",
+      "from": "stream",
+      "to": "live",
+      "label": "分发",
+      "variant": "emphasis"
     },
     {
-      "id": "ha-api",
-      "from": "home-assistant",
-      "to": "api",
-      "label": "目录 · SSE · 录像 · PTZ"
+      "id": "stream-to-writer",
+      "from": "stream",
+      "to": "writer",
+      "label": "订阅",
+      "variant": "emphasis"
     },
     {
-      "id": "ha-engine",
-      "from": "home-assistant",
-      "to": "media-engine",
-      "label": "RTSP / WHEP 取流"
+      "id": "policy-to-writer",
+      "from": "policy",
+      "to": "writer",
+      "label": "写盘开关"
+    },
+    {
+      "id": "writer-to-archive",
+      "from": "writer",
+      "to": "archive",
+      "label": "落盘",
+      "variant": "emphasis"
+    },
+    {
+      "id": "writer-to-index",
+      "from": "writer",
+      "to": "index",
+      "label": "文件就绪后建索引"
+    },
+    {
+      "id": "index-to-vod",
+      "from": "index",
+      "to": "vod",
+      "label": "定位"
+    },
+    {
+      "id": "archive-to-vod",
+      "from": "archive",
+      "to": "vod",
+      "label": "读取分片",
+      "variant": "emphasis"
     }
   ],
   "cards": [
     {
       "dot": "cyan",
-      "title": "部署形态",
+      "title": "一路流，多种输出",
       "items": [
-        "多阶段 Docker 构建：前端产物嵌入 Go 二进制，运行镜像基于 Alpine 并包含 FFmpeg。",
-        "核心服务支持 CGO_ENABLED=0 单文件运行；/data 持久化数据库、配置和媒体文件。",
-        "9090、12090、4888、15544 等端口按启用协议开放，不要求全部暴露。"
+        "摄像头、国标设备或编码器接入后，直播和组录像共用同一路输入。",
+        "新观众从完整 GOP 开始播放。缓存不完整时等待下一个关键帧。"
       ]
     },
     {
       "dot": "emerald",
-      "title": "关键数据边界",
+      "title": "何时写盘",
       "items": [
-        "业务与媒体分层：NVR 管设备、策略和索引；lal/lalmax 管接入、媒体组与协议转换。",
-        "录像索引在数据库，实际媒体在文件系统；数据库备份不等于完整录像备份。",
-        "HTTP JPEG、MJPEG 与仅代理播放的 IPTV 是统一媒体组之外的显式例外。"
+        "设备在线、流可播放、录像写盘是三个独立状态。",
+        "调度器根据流状态、录像计划和事件窗口控制写盘，停止写盘不必断开直播。"
       ]
     },
     {
       "dot": "violet",
-      "title": "周边与按需能力",
+      "title": "录像与回放",
       "items": [
-        "MQTT、DLNA、FTP、WebDAV 提供自动化触发、局域网发现和文件访问；SFU 会议为实验能力。",
-        "site/ 是独立 React 产品与文档站；tools/jtsim 和 tools/sfu-meet 是模拟及实验工具。",
-        "外部 lalmax、独立 AI 检测器和多模态模型均为可选路径，不改变默认单进程主链路。"
+        "图中展示内嵌模式的组录像。外置引擎及自适应计划另有录制路径。",
+        "录像文件保存在磁盘，数据库记录路径和时间范围。备份时需要两者。"
       ]
     }
   ]

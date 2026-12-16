@@ -6,62 +6,23 @@
 
 本文规定 lalmax-nvr 当前代码中的进程边界、核心对象、媒体与录像数据流、模块职责和默认端口。设备级操作见对应专题；录像内部调用细节见[录制流程](recording-flow.md)。
 
-[三视图网页版（草案）](../../site/public/architecture-draft.html)：数据主链路、控制与状态、部署与扩展。
+[交互架构图](https://lalmax-pro.github.io/lalmax-nvr/architecture.html) · [项目结构](project-structure.md) · [代码分层与依赖方向](code-architecture.md) · [配置](configuration.md)
 
-[代码分层与迁移顺序](code-architecture.md)：入口、应用用例、外部适配和启动组装的依赖规则。
+先区分三个状态。**设备已注册**表示管理或信令可用，**流可播放**还要有实际媒体帧，**正在录像**还要满足写盘条件。三者可以分别变化。
 
 ## 2. 架构边界
 
 **ARCH-001｜业务与媒体分离。** NVR 负责设备、用户、策略、索引、文件和业务 API；lal/lalmax 负责媒体接入、组分发和协议转换。二者在 `embedded` 模式下同进程运行，但不是同一职责层。
 
-**ARCH-002｜统一媒体组。** 支持进入 lal/lalmax 的来源应汇入以 `stream_id` 定位的媒体组。直播协议和嵌入式录像订阅应复用该组，避免为每个消费者重复拉取同一设备源流。
+**ARCH-002｜统一媒体组。** 支持进入 lal/lalmax 的来源应汇入以应用名和 `stream_id` 定位的媒体组。直播协议和嵌入式录像订阅应复用该组，避免为每个消费者重复拉取同一设备源流。
 
 **ARCH-003｜例外必须显式。** HTTP JPEG、MJPEG 的特定采集路径和延时摄影不强制经过 lalmax；IPTV 仅浏览器代理播放时也不进入媒体组。文档不得把所有来源描述为同一种拉流路径。
 
 **ARCH-004｜元数据与媒体文件分离。** 数据库存储设备、用户、计划、事件和录像索引；媒体文件存储在文件系统。数据库备份不等于完整录像备份。
 
-```mermaid
-flowchart TB
-  subgraph Sources[媒体来源]
-    Pull[RTSP / ONVIF / 直播地址]
-    Push[RTMP / SRT / WHIP / RTSP 推流]
-    GB[GB28181 PS/RTP]
-    VoIP[SIP RTP/SRTP]
-    Other[小米 / JT1078 / IPTV / Emby]
-    JPEG[HTTP JPEG / MJPEG]
-  end
+![内嵌模式下直播与录像的媒体路径、调度和存储](../images/architecture.svg)
 
-  subgraph Process[lalmax-nvr 进程]
-    API[Web UI / REST / OpenAPI :9090]
-    Device[设备与流生命周期]
-    Plan[录像计划与调度]
-    Rec[组写入器 / record task / 采集器]
-    Health[健康与事件]
-    Store[存储管理]
-    DB[(SQLite / PostgreSQL / MySQL)]
-
-    subgraph Engine[embedded 时的内嵌 lal/lalmax]
-      Group[媒体组]
-      Play[HLS / FLV / WebRTC / fMP4 / RTSP / RTMP]
-    end
-  end
-
-  Pull --> Group
-  Push --> Group
-  GB --> Group
-  VoIP --> Group
-  Other --> Group
-  JPEG --> Rec
-  API --> Device
-  Device --> Group
-  Plan --> Rec
-  Group --> Rec
-  Group --> Play
-  Rec --> Store
-  Rec --> DB
-  Health --> Device
-  Store --> Files[MP4 / JPEG / 快照等文件]
-```
+从图中间的流组开始，向下是直播，向右是录像。上方的 API 和调度器控制写盘。录像文件完成后建立索引，时间轴回放需要同时读取索引和文件。图中展示 H.264/H.265 组录像，其他路径见第 4、5 节。
 
 ## 3. 核心对象与标识
 
@@ -111,7 +72,7 @@ flowchart TB
 
 **ARCH-301｜接入与写盘解耦。** 流在线、组订阅存在和正在写盘是三个不同状态。停止录像不应被等同于停止直播拉流。
 
-**ARCH-302｜计划是唯一常规策略源。** 无计划、计划禁用或 `off` 均不写盘；`promote`（登记为设备）不创建计划。
+**ARCH-302｜常规录像按流配置。** 无计划、计划禁用或 `off` 时不启动常规写盘。登记为设备（`promote`）不会创建计划。显式启动的派生流录像单独管理。
 
 **ARCH-303｜嵌入式组写入。** 对组写入器覆盖的流，`GroupWriter` 保持订阅，计划调度通过写开关控制落盘。`adaptive`、HTTP 模式和不被组写入器覆盖的路径使用 record task 或专用采集器。
 
@@ -142,11 +103,14 @@ sequenceDiagram
 |------|------|
 | `cmd/lalmax-nvr` | CLI、依赖组装、启动与停止顺序、顶层 HTTP 路由 |
 | `internal/api` | REST、媒体代理、SSE/WebSocket 业务入口 |
+| `internal/application` | 设备绑定、国标点播与控制、录像决策用例 |
+| `internal/adapter` | 连接设备、国标运行资源和入站媒体事件 |
 | `internal/config` | YAML 加载、默认值、校验、保存、加密与变更检测 |
 | `internal/camera` | 设备启停、拉流协调、录像路径选择 |
 | `internal/media` | embedded/http 引擎适配、播放 URL、流事件、推流接入 |
 | `internal/recorder` | 计划、调度、组写入器、record task 和专用采集器 |
 | `internal/storage` | 数据库、录像索引、文件生命周期和路径编码 |
+| `internal/g726` / `cmd/g726-export` | G.726 原始包归档、检查点和导出 |
 | `internal/merge` / `internal/vod` | 片段合并、连续 HLS fMP4 回放 |
 | `internal/event` / `internal/health` | 事件总线、持久化、健康检测和修复 |
 | `internal/onvif` + `onvif/` | NVR 侧 ONVIF 适配和独立 ONVIF 协议库 |
@@ -200,6 +164,6 @@ sequenceDiagram
 
 - JT1078/JT808 的模拟器和自动化验证范围见[验收记录](jtt-interoperability.md)，不得推定全部真机兼容。
 - SFU 仍为实验能力。
-- 实时转码默认关闭，依赖运行机上的 FFmpeg/GStreamer 能力和显式任务配置。
+- [派生流任务](transcoding-deployment.md)依赖运行机上的 FFmpeg/GStreamer 和显式任务配置。
 - 浏览器能否播放 H.265、音频或特定 WebRTC 组合还取决于浏览器与终端能力。
 - 当前实现限制应写在对应专题中；历史设计稿中的目标、路线图或性能数字不构成当前保证。

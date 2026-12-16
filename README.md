@@ -9,13 +9,85 @@
 [![Docker](https://img.shields.io/badge/Docker-2496ED?style=flat&logo=docker&logoColor=white)](https://www.docker.com/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow?style=flat)](LICENSE)
 
-A lightweight Network Video Recorder built on the [lal](https://github.com/q191201771/lal) / [lalmax](https://github.com/q191201771/lalmax) media stack. The core service ships as a single binary without CGO; optional transcoding and media tooling can use FFmpeg / GStreamer.
+**lalmax-nvr** is an open-source network video recorder built on [lal](https://github.com/q191201771/lal) and [lalmax](https://github.com/q191201771/lalmax). Connect cameras or publish streams, watch live video, schedule recordings and play back a time range across multiple files in your browser.
 
-This project was inspired by MiBeeNVR, and has since been developed into a dedicated NVR focused on the `lal` / `lalmax` media stack.
+[中文](README.zh.md) · [Website](https://lalmax-pro.github.io/lalmax-nvr/) · [Quick start](#quick-start) · [Architecture](#architecture) · [Documentation](docs/en/README.md) · [API](https://lalmax-pro.github.io/lalmax-nvr/docs/) · [Releases](https://github.com/lalmax-pro/lalmax-nvr/releases)
 
-[**Product website**](https://lalmax-pro.github.io/lalmax-nvr/) · [**API docs**](https://lalmax-pro.github.io/lalmax-nvr/docs/) (`/docs/` on a running NVR)
+The Go binary embeds the Svelte UI and media engine and supports `CGO_ENABLED=0`. SQLite is the default database. PostgreSQL and MySQL are also supported.
 
-[**中文**](README.zh.md)
+## Quick Start
+
+Run Docker Compose from the repository root. The default [Compose file](docker-compose.yml) mounts the host’s `./data` at `/data`. Make sure the container can write there.
+
+```sh
+git clone https://github.com/lalmax-pro/lalmax-nvr.git
+cd lalmax-nvr
+docker compose up -d
+```
+
+1. Open the [Web UI](http://localhost:9090) and complete initial setup.
+2. Add an RTSP camera or publish a stream. Verify live playback in the stream details and note its `stream_id`. If Docker bridge networking blocks ONVIF discovery, enter the address manually.
+3. Create a continuous plan for that stream under **Recording plans**. Once the first segment closes and is indexed, open the timeline to play it back.
+
+**Adding a camera or publishing a stream does not create a recording plan.** See [Getting started](docs/en/getting-started.md), [Release binaries](docs/QUICKSTART.md) and [Deployment](docs/en/deployment.md).
+
+<details>
+<summary>Build from source on Linux or macOS</summary>
+
+Use the Go version in [go.mod](go.mod), Node.js 22 and npm. From the repository root run
+
+```sh
+./scripts/unix/build.sh
+./scripts/unix/run.sh
+```
+
+See the [script guide](scripts/README.md) for background startup, logs, Windows and environment variables.
+
+</details>
+
+## Architecture
+
+In the default embedded mode, live viewers and eligible H.264/H.265 recordings share the same input through a stream group. **Recording can stop while live playback continues.**
+
+[![Live distribution, recording control, media files and index](docs/images/architecture.en.svg)](https://lalmax-pro.github.io/lalmax-nvr/architecture.en.html)
+
+- **Control** belongs to the NVR. The Web API manages devices and plans. The scheduler evaluates stream status, plans and event windows to control writing.
+- **Media** flows through lal / lalmax. The engine typically pulls RTSP, while GB28181 devices send PS/RTP after a SIP INVITE.
+- **Playback** looks up the recording index in the database and reads the corresponding files from disk. Back up the configuration, database and recordings together.
+
+External engines (`media.mode: http`) and adaptive plans use separate recording paths. Dedicated collectors handle MJPEG, HTTP JPEG and timelapse.
+
+[Interactive diagram](https://lalmax-pro.github.io/lalmax-nvr/architecture.en.html) · [Diagram source](docs/architecture.en.archify.json) · [Architecture and ports](docs/en/architecture.md) · [Recording flow](docs/en/recording-flow.md)
+
+## Core Features
+
+| Area | Capabilities and guides |
+|---|---|
+| Cameras | [RTSP, MJPEG and HTTP JPEG](docs/en/camera-guide.md), [ONVIF discovery and PTZ](docs/en/onvif-guide.md), [Xiaomi P2P](docs/en/xiaomi-setup.md) |
+| Devices and signaling | [GB28181 registration, cascading, playback and talk](docs/en/gb28181-guide.md), [SIP VoIP and PBX](docs/en/voip.md), [JT1078 media and JT808 signaling](docs/en/jtt-interoperability.md) |
+| Media sources | [RTMP / SRT / WHIP publishing](docs/en/media-sources.md), [IPTV / M3U](docs/en/iptv.md), [Emby](docs/en/emby.md) and uploaded video |
+| Recording | [Continuous, scheduled, event and adaptive plans](docs/en/recording-plans.md), MP4 segments, merging, retention, locking and continuous VOD |
+| Events | [AI detection and zone intrusion](docs/en/ai-setup-guide.md), [event history](docs/en/events.md), [MQTT triggers](docs/en/mqtt-integration.md), health checks and recovery |
+| Integrations | [Home Assistant](docs/en/home-assistant.md), [DLNA](docs/en/dlna.md), [WebDAV](docs/en/webdav-integration.md) and [FTP](docs/en/ftp-integration.md) |
+| Operations | [Database migration](docs/en/database-migration.md), [Prometheus and OpenTelemetry](docs/en/deployment.md), [security settings (Chinese)](docs/zh/security.md) |
+
+See the [JT1078/JT808 simulator results](docs/en/jtt-interoperability.md) for tested paths. Verify individual hardware and control commands separately.
+
+## Streaming Protocols
+
+| Protocol | Backend | Video | Audio |
+|----------|---------|-------|-------|
+| **WebCodecs** (WebSocket) | Builtin WS | H.264, H.265 | AAC, G.711 |
+| **fMP4** (MSE) | lalmax | H.264, H.265 | AAC |
+| **WebRTC** (WHEP) | lalmax | H.264, H.265 | G.711, Opus |
+| **HTTP-FLV** | lal (`:18080`) | H.264, H.265 | AAC, G.711, Opus |
+| **WS-FLV** | lal (`:18080`) | H.264, H.265 | AAC, G.711, Opus |
+| **HLS** (MPEG-TS) | lal (`:18080`) | H.264, H.265 | AAC, Opus |
+| **HLS / LL-HLS** (fMP4) | lalmax | H.264, H.265 | AAC, Opus |
+| **RTSP** | lal (`:15544`) | H.264, H.265 | AAC, G.711, Opus |
+| **RTMP** | lal (`:11935`) | H.264, H.265 | AAC, G.711, Opus |
+
+The table lists output codecs. G.711 covers PCMA and PCMU. Use the `play_urls` from stream details and check the player’s codec support. For video without sound, see [audio settings](docs/en/configuration.md#mediaaudio_transcode) and [troubleshooting](docs/en/troubleshooting.md).
 
 ## Home Assistant / HACS
 
@@ -25,9 +97,12 @@ In HACS, search for **lalmax-nvr**, open it and download the latest stable relea
 
 If **lalmax-nvr** is not yet visible in your HACS catalog, use **⋮ → Custom repositories** to add `https://github.com/lalmax-pro/lalmax-nvr` with type **Integration** as a fallback, then download it and restart HA.
 
-H.264/H.265 playback depends on client codec support; HEVC WebRTC requires an NVR build after V1.0.2. Use HLS for AAC audio. PTZ depends on the device's supported commands; no automatic transcoding is performed.
+HEVC playback depends on the client. Use HLS to retain AAC audio.
 
 ## Screenshots
+
+<details>
+<summary>View the dashboard, media sources and recordings</summary>
 
 These screenshots show the light-theme interface using demo cameras and recordings.
 
@@ -104,62 +179,7 @@ These screenshots show the light-theme interface using demo cameras and recordin
   </tr>
 </table>
 
-## Architecture
-
-lalmax-nvr uses the embedded [lalmax](https://github.com/q191201771/lalmax) media engine by default. Sources ingested into lalmax can share one stream group across live playback and recording.
-
-[![lalmax-nvr architecture](docs/images/architecture.svg)](https://lalmax-pro.github.io/lalmax-nvr/architecture.html)
-
-[Open the interactive architecture diagram](https://lalmax-pro.github.io/lalmax-nvr/architecture.html) (Chinese) · [Archify source](docs/architecture.archify.json)
-
-- **NVR service** manages camera lifecycle, ONVIF discovery, GB28181 and JT808 signaling, recording plans, segment merging, monitoring, and the Web UI.
-- **Recording paths** use a group subscriber for eligible H.264/H.265 streams in embedded mode. External lalmax (`media.mode: http`) and adaptive plans use recording tasks. MJPEG, HTTP JPEG, and timelapse use dedicated collectors.
-- **Integrations** include SIP VoIP, optional SFU meetings, and Home Assistant access to published cameras, events, and recordings. IPTV browser preview can use the HLS proxy before a channel enters lalmax for publication or recording.
-
-[Detailed architecture and ports](docs/en/architecture.md) · [Recording flow](docs/en/recording-flow.md) · [VoIP](docs/en/voip.md) · [Home Assistant](docs/en/home-assistant.md) · [Database guide](docs/en/database-migration.md)
-
-## Streaming Protocols
-
-| Protocol | Backend | Video | Audio |
-|----------|---------|-------|-------|
-| **WebCodecs** (WebSocket) | Builtin WS | H.264, H.265 | AAC, G.711 |
-| **fMP4** (MSE) | lalmax | H.264, H.265 | AAC |
-| **WebRTC** (WHEP) | lalmax | H.264, H.265 | G.711, Opus |
-| **HTTP-FLV** | lal (`:18080`) | H.264, H.265 | AAC, G.711, Opus |
-| **WS-FLV** | lal (`:18080`) | H.264, H.265 | AAC, G.711, Opus |
-| **HLS** (MPEG-TS) | lal (`:18080`) | H.264, H.265 | AAC, Opus |
-| **LL-HLS** (fMP4) | lalmax | H.264, H.265 | AAC, Opus |
-| **RTSP** | lal (`:15544`) | H.264, H.265 | AAC, G.711, Opus |
-| **RTMP** | lal (`:11935`) | H.264, H.265 | AAC, G.711, Opus |
-
-G.711 covers both A-law (PCMA) and µ-law (PCMU). Audio codecs not listed for a protocol are not muxed into that output.
-
-## Core Features
-
-- **Media Engine**: lalmax-powered relay — unified ingest, no duplicate camera pulls
-- **Camera Protocols**: RTSP (H.264/H.265/MJPEG), HTTP JPEG, ONVIF discovery & management
-- **GB28181**: SIP platform (上级); devices REGISTER then **push PS/RTP** after INVITE; cascade, recording query & playback with timeline, multi-protocol streaming (ws-flv, flv, hls, webrtc, etc.), playback control (pause/resume/speed/seek), batch download, platform event history, voice broadcast/intercom (SIP INVITE, UDP/TCP)
-- **SIP VoIP**: Register SIP phones and video door stations, or register the NVR to an upstream PBX and call its extensions from the Web UI. Browser-to-terminal duplex talk uses WebRTC; call status, DTMF, and persistent call history are available separately from GB28181 intercom. See the [VoIP guide](docs/en/voip.md)
-- **Recording**: embedded H.264/H.265 subscribes to the lalmax group. A plan (`continuous` / `scheduled` / `event` / `off`) only turns disk writing on or off; the pull or push stays up. `adaptive` and `media.mode: http` still use a record task. Promoting a stream to a device does not start recording. Retention, AAC + G.711 audio. Details: [Recording flow](docs/en/recording-flow.md)
-- **Recording Playback**: 24h timeline, hour zoom, single-file player, or **continuous VOD** (HLS fMP4 across a day, seek across gaps)
-- **Live View**: WebCodecs, fMP4, WebRTC, HTTP-FLV, WS-FLV, HLS, LL-HLS, copyable **RTSP** (`:15544`) and **RTMP** (`:11935`)
-- **RTMP / SRT / WHIP Ingest**: Accept pushed streams from cameras or encoders (WHIP: `http://host:12090/webrtc/whip?streamid={id}`)
-- **JT1078 ingest**: embedded lalmax accepts JT/T 1078 on TCP/UDP `:1078` as `{sim}_{channel}` (H.264/H.265, AAC/G.711). Optional JT808 signaling covers registration, live play, playback, resource query, FTP upload, PTZ, and talk downlink; once enabled, only granted channels may publish. See [configuration](docs/en/configuration.md)
-
-  > **Interoperability scope**: JT808 signaling and JT1078 live media, playback and talk were verified against [WuSim v0.2.0](https://github.com/xiaowu-iot/wusim/releases/tag/v0.2.0). See the [interop matrix and test command](docs/en/jtt-interoperability.md). This does not certify physical terminals or every codec and control path.
-
-- **Segment Merge**: Periodic backfill plus **rolling merge** into the current UTC hour file
-- **ONVIF**: WS-Discovery / Hello, PTZ, imaging, stream URI, encoding detect, IP self-heal, optional sub-stream
-- **Stream Management**: Runtime stream inventory, camera binding, optional **register as device** (does not start recording)
-- **Media Inputs**: Configure cameras, live URLs, IPTV, Emby, and encoder push from one place, with a source overview. Stream management also provides a separate uploaded-video (`local_video`) path; Jellyfin, Plex, and general NAS media libraries are not supported yet ([overview](docs/en/media-sources.md) · [IPTV guide](docs/en/iptv.md) · [Emby guide](docs/en/emby.md))
-- **DLNA**: Optional UPnP MediaServer — discover the NVR on the LAN and browse live streams and recordings on TVs or other DLNA players; configure `dlna.enabled` and the dedicated HTTP port (default `8200`) in `lalmax-nvr.yaml`
-- **Web UI**: Dark/light theme, responsive, i18n (EN/ZH), Chart.js dashboards
-- **AI zone intrusion** uses the optional `ai-detector` service to read lalmax RTSP, detect people entering configured zones, and archive the trigger frame in the event center. See the [setup guide](docs/zh/ai-setup-guide.md#独立-ai-区域布控).
-- **Home Assistant**: Camera entities for selected streams, detection events and automations, recording playback, PTZ and optional WebRTC; install the HA integration through HACS ([guide](docs/en/home-assistant.md))
-- **Smart home and file access**: MQTT recording triggers, WebDAV storage browsing, and [FTP with global-account bcrypt authentication](docs/en/ftp-integration.md)
-- **Health Monitoring**: Multi-layer camera health detection, auto-remediation, connection quality metrics (uptime, MTBF)
-- **Single-Binary Core**: Embedded SPA and `CGO_ENABLED=0`; optional transcoding, snapshots, and media inspection can use FFmpeg / GStreamer tools
-- **Xiaomi Support**: CS2 P2P protocol, cloud auth (community-driven)
+</details>
 
 <details>
   <summary>Zone intrusion alarm and snapshot</summary>
@@ -183,165 +203,35 @@ G.711 covers both A-law (PCMA) and µ-law (PCMU). Audio codecs not listed for a 
 
 The AI screenshots use fixed-camera pedestrian footage by Taurus Media Technik, released under CC0 1.0. [Test footage](https://commons.wikimedia.org/wiki/File:Video_Codec_Test_pedestrian_area_1080p25.y4m.webm)
 
-## Quick Start
-
-### Option 1: Docker
-
-```bash
-docker compose up -d
-```
-
-Open `http://localhost:9090` and complete the setup wizard in the browser.
-
-See [`docker-compose.yml`](docker-compose.yml) for volume mounts and environment variables.
-
-### Option 2: Build from Source
-
-```bash
-git clone https://github.com/lalmax-pro/lalmax-nvr.git
-cd lalmax-nvr
-./scripts/unix/build.sh
-./scripts/unix/start.sh
-```
-
-Open `http://localhost:9090`.
-
-Other scripts:
-
-```bash
-./scripts/unix/stop.sh        # Stop background process
-./scripts/unix/restart.sh     # Restart
-./scripts/unix/status.sh      # Show PID and health check
-./scripts/unix/logs.sh        # Follow logs
-./scripts/unix/run.sh         # Run in foreground
-./scripts/unix/test.sh        # Run all Go tests
-```
-
-See [`scripts/README.md`](scripts/README.md) for environment variable overrides.
-
 ## Configuration
 
-Key config section for the media engine:
-
-```yaml
-media:
-  mode: embedded    # Use lalmax media engine (recommended); "http" for external lalmax
-```
-
-With `media.mode: embedded` (or `http`):
-- H.264/H.265 RTSP/ONVIF cameras are pulled through lalmax
-- GB28181 devices **push** PS/RTP after SIP INVITE (the NVR is the SIP platform, not an RTSP client)
-- HLS/FLV/WebRTC/fMP4 playback is served by lalmax
-- Embedded recording subscribes to that same lalmax group. The plan flips the write switch. `http` mode falls back to a record task
-- Set `media.lalmax_public_url` to a hostname clients can reach (RTSP URLs otherwise show `127.0.0.1`)
-- MJPEG and HTTP/JPEG cameras still pull directly (lalmax limitation)
-
-See [Configuration](docs/en/configuration.md) for full reference.
+The default config path is `config/lalmax-nvr.yaml`. Set `media.lalmax_public_url` to a full URL that players can reach. See the [configuration guide](docs/en/configuration.md) and [example YAML](config/config.example.yaml) for engine modes and ports.
 
 ## Documentation
 
-Full catalog: **[docs/en/README.md](docs/en/README.md)** · **[Technical specification (Chinese)](docs/zh/README.md)** · **[GitHub Wiki](https://github.com/lalmax-pro/lalmax-nvr/wiki)** ([publishing guide](docs/GITHUB_WIKI.md)).
-
-| Document | Description |
-|----------|-------------|
-| [Architecture](docs/en/architecture.md) | Layers, ingest (pull, GB push, JT1078), VOD, ports, modules |
-| [Media and stream specification](docs/zh/media-sources.md) | Source model, stream IDs, ingest and playback contracts (Chinese) |
-| [Security](docs/zh/security.md) · [Development](docs/zh/development.md) | Access boundaries, code-change rules, and verification (Chinese) |
-| [Live transcoding](docs/zh/transcoding-deployment.md) | Setup, job lifecycle, and derived outputs (Chinese) |
-| [Recording plans](docs/en/recording-plans.md) · [Recording flow](docs/en/recording-flow.md) | When a stream is written, and how the group writer subscribes |
-| [Getting Started](docs/en/getting-started.md) | Install, first camera |
-| [Configuration](docs/en/configuration.md) | YAML reference |
-| [API Reference](docs/en/api-reference.md) | REST API |
-| [GB28181](docs/en/gb28181-guide.md) | National-standard devices, playback, talk |
-| [VoIP](docs/en/voip.md) | SIP endpoints and PBX, Web outbound calls, WebRTC duplex talk, and call history |
-| [JT1078 / JT808](docs/en/configuration.md#jt1078-ingest-configuration) | `:1078` media ingest and optional `:808` signaling |
-| [ONVIF](docs/en/onvif-guide.md) | Discovery, PTZ |
-| [Camera Guide](docs/en/camera-guide.md) | RTSP / HTTP setup |
-| [Home Assistant / HACS](docs/en/home-assistant.md) | Installation, stream publication, events, recordings, PTZ and WebRTC |
-| [Deployment](docs/en/deployment.md) | Reverse proxy, cross-compile |
-| [MQTT](docs/en/mqtt-integration.md) · [WebDAV](docs/en/webdav-integration.md) · [FTP](docs/en/ftp-integration.md) | Integrations |
-| [Troubleshooting](docs/en/troubleshooting.md) | Common issues |
+[English guides](docs/en/README.md) · [中文知识库](docs/zh/README.md) · [Troubleshooting](docs/en/troubleshooting.md) · [API and permissions](docs/en/api-reference.md) · [GitHub Wiki](https://github.com/lalmax-pro/lalmax-nvr/wiki) · [Documentation and historical records](docs/README.md)
 
 ## Project Structure
 
-```
-cmd/lalmax-nvr/        # Entry point
-internal/              # Core packages
-  ai/                  # AI inference
-  api/                 # REST API handlers + stream proxy
-  auth/                # Shared HTTP and media authentication policies
-  autodiscover/        # ONVIF WS-Discovery / Hello
-  ban/                 # Stream ban management
-  camera/              # Camera lifecycle manager
-  cleanup/             # Data cleanup tasks
-  civilcode/           # GB28181 administrative-division / industry codes
-  config/              # YAML config
-  dlna/                # UPnP MediaServer (LAN discovery, live streams, recordings)
-  docsportal/          # Embedded API docs (`/docs/`)
-  emby/                # Emby library browsing and stream ingestion
-  event/               # Event bus
-  ftp/                 # FTP server
-  gb28181/             # GB28181 SIP server (device mgmt, cascade, playback, intercom)
-  health/              # Camera health monitoring
-  iptv/                # M3U import, HLS proxy, and channel publish
-  jt808/               # JT/T 808 signaling (register, live, playback, query, upload, PTZ)
-  linkage/             # Alarm-rule actions (record, PTZ preset, webhook)
-  media/               # lalmax engine adapter
-  merge/               # Periodic + rolling segment merge
-  metrics/             # Prometheus metrics
-  middleware/          # HTTP middleware
-  model/               # Data models
-  mqtt/                # MQTT client
-  muxer/               # MP4 muxer
-  observability/       # OpenTelemetry traces and metrics
-  onvif/               # ONVIF client adapter (NVR-side)
-  recorder/            # lalmax group writer; record tasks; MJPEG/HTTP-JPEG collectors
-  rediscovery/         # Rediscover ONVIF device IPs by serial
-  relay/               # Stream relay
-  sfubridge/           # Bridges SFU tracks and lal media groups
-  sfumeetui/           # Embedded SFU Meet web assets
-  storage/             # SQLite / PostgreSQL / MySQL + file manager
-  streamhistory/       # Stream history tracking
-  transcode/           # Transcoding profiles, jobs, and derived streams
-  ui/                  # Embedded SPA static files
-  upload/              # File upload handling
-  vod/                 # Continuous VOD (HLS fMP4)
-  voip/                # SIP VoIP signaling, registration, calls, and WebRTC talk integration
-  webdav/              # WebDAV server
-  wsstream/            # WebSocket stream manager (WebCodecs)
-  xiaomi/              # Xiaomi camera support
-onvif/                 # Standalone ONVIF library (SOAP, discovery, PTZ, imaging, events)
-third/
-  lal/                 # Vendored lal media library
-  lalmax/              # Vendored lalmax (lal + extensions)
-    jt1078/            # JT/T 1078 TCP/UDP ingest
-    sfu/               # WebRTC SFU media and signaling
-tools/
-  jtsim/               # JT808 terminal simulator that also publishes JT1078
-  sfu-meet/            # Local SFU Meet demo server
-web/                   # Svelte 5 frontend
-site/                  # Product website
-custom_components/
-  lalmax_nvr/          # Home Assistant integration distributed via HACS
-config/                # config.example.yaml (copy to lalmax-nvr.yaml)
-scripts/               # Build and management scripts
-docker/                # Docker build assets
-tests/                 # Integration tests
-docs/                  # Technical specs, task guides, and GitHub Wiki sources (EN/ZH)
-```
+| Entry points | Responsibilities |
+|---|---|
+| [`cmd/lalmax-nvr`](cmd/lalmax-nvr/) | Startup, configuration, wiring and lifecycle |
+| [`internal/api`](internal/api/) · [`internal/application`](internal/application/) · [`internal/adapter`](internal/adapter/) | HTTP handlers, camera and GB use cases, recording policy and adapters |
+| [`internal/camera`](internal/camera/) · [`internal/media`](internal/media/) | Camera lifecycle, engine adapters and frame subscriptions |
+| [`third/lal`](third/lal/) · [`third/lalmax`](third/lalmax/) | Embedded media engine, protocols, stream groups and playback |
+| [`internal/recorder`](internal/recorder/) · [`internal/muxer`](internal/muxer/) · [`internal/storage`](internal/storage/) | Scheduling, muxing, file and index commits |
+| [`internal/merge`](internal/merge/) · [`internal/vod`](internal/vod/) · [`internal/g726`](internal/g726/) · [`cmd/g726-export`](cmd/g726-export/) | Merging, VOD, G.726 archives and export |
+| [`web`](web/) · [`internal/ui`](internal/ui/) · [`internal/docsportal`](internal/docsportal/) | Svelte console, embedded assets and runtime OpenAPI |
+| [`site`](site/) · [`docs`](docs/) · [`custom_components/lalmax_nvr`](custom_components/lalmax_nvr/) | Product website, guides and Wiki sources, Home Assistant integration |
+| [`config`](config/) · [`scripts`](scripts/) · [`docker`](docker/) · [`tests`](tests/) · [`tools`](tools/) | Examples, build and deployment, integration tests and simulators |
 
-> Playback (HLS, LL-HLS, HTTP-FLV, WS-FLV, WebRTC, fMP4, RTSP, RTMP) and
-> RTMP/SRT/WHIP ingest are served by the embedded lalmax engine. JT1078
-> media ingest is in `third/lalmax/jt1078`, and JT808 signaling is in
-> `internal/jt808`. The browser’s WebCodecs player is in `web/` and receives
-> media over the WebSocket transport in `internal/wsstream`.
+[Full code map](docs/en/project-structure.md) · [Dependency rules (Chinese)](docs/zh/code-architecture.md) · [Development (Chinese)](docs/zh/development.md)
 
 ## Contributing
 
-1. Run `go vet ./...` before submitting
-2. Run `python3 scripts/check_docs.py` for documentation changes
-3. Add tests for new features
-4. Write clear commit messages
+Run `go vet ./...` and the relevant tests. For documentation changes, run `python3 scripts/check_docs.py`. The [Wiki](docs/GITHUB_WIKI.md) is generated from repository files.
+
+Originally inspired by MiBeeNVR.
 
 ## License
 

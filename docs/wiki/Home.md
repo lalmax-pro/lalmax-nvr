@@ -8,15 +8,15 @@ lalmax-nvr 是基于 lal/lalmax 媒体引擎的网络视频录像机。本 Wiki 
 - **理解系统**：[系统架构](Architecture) → [媒体与流](Media-and-Streams)
 - **系统集成**：[API 与 OpenAPI](API) → [安全规范](Security)
 - **生产运行**：[部署与运行](Deployment-and-Operations) → [故障排除](Troubleshooting)
-- **参与开发**：[开发与验证](Development)
+- **参与开发**：[项目结构](Project-Structure) → [代码分层](Code-Architecture) → [开发与验证](Development)
 
 ## 阅读规则
 
 - **必须 / 不得**是实现约束或安全底线；**应 / 不应**是默认部署约定；**可**是可选项。
 - 默认端口、默认值和功能开关以当前配置及运行响应为准。
-- 完整接口 schema 以运行实例 `/docs/` 的 OpenAPI 页面为准。
+- 运行实例的 `/docs/` 展示随版本提供的 OpenAPI。未收录的路由和字段见 [API 指南](API)。
 - 历史 design、plan、validation 和 issue 跟踪文档不代表当前行为承诺。
-- JT1078/JT808 的模拟器互通范围见[验收记录](../zh/jtt-interoperability.md)，不等同于真实设备认证。
+- JT1078/JT808 的模拟器互通范围见[验收记录](JT-Interoperability)，不等同于真实设备认证。
 - SFU 仍为实验能力。
 
 ## 常用专题

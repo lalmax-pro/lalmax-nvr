@@ -212,6 +212,12 @@ curl -u 'admin:replace-with-a-private-password' \
 | `/api/integrations/home-assistant` | HA 发布流、快照、录像、事件、WebRTC 和 PTZ | [Home Assistant](home-assistant.md) |
 | `/api/sfu` | 实验性 SFU 房间、桥接和短期票据 | 实验文档与代码 |
 
+### 音频兼容设置与流诊断
+
+- `GET /api/settings` 中的 `media.audio_transcode` 为布尔值。拥有操作权限时可向 `PUT /api/settings` 提交 `{"media":{"audio_transcode":true}}`，省略该字段保留原值。生效范围见[配置规范](configuration.md#63-音频兼容转码)。
+- `GET /api/streams` 与 `GET /api/streams/{stream_id}` 在有过转码请求时可返回 `audio_transcode` 对象。`readers` 包含封装与录像使用者。`source_av_offset_ms` 表示最近输入音频和视频 DTS 的差，仅在两轨均存在时返回。
+- 未收录在 OpenAPI 的字段可核对[流响应结构](../../internal/api/handlers_streams_list.go)和[设置处理器](../../internal/api/handlers_system.go)。
+
 ## 7. 时间、分页和 URL 规则
 
 **API-301｜时间使用明确格式。** 查询时间范围使用 RFC3339，除非接口另有约定。录像数据库存储使用 UTC；周计划窗口则使用服务器本地时间，两者不得混淆。

@@ -2,7 +2,7 @@
 
 Recording is driven by **plans** attached to **lalmax streams** (`stream_id`), not cameras.
 
-A stream with **no plan is not recorded**. Registering a stream as a device (the old “promote” action) also **does not start recording**.
+Normal automatic recording requires an enabled plan. Registering a stream as a device does not start recording. Explicit recording of a derived stream is managed separately.
 
 Web UI: **Recording plans** in the sidebar (`#/recording-plans`). REST: `/api/recording-plans`.
 
@@ -12,7 +12,7 @@ Web UI: **Recording plans** in the sidebar (`#/recording-plans`). REST: `/api/re
 |---|---|---|---|
 | What | lalmax group `live/{stream_id}` | Name, location, PTZ, dashboard, groups | When to persist |
 | How | RTSP/ONVIF pull, GB28181, RTMP/SRT/WHIP publish | Add a camera, or **register** an existing stream as a device | Create on the Recording plans page |
-| Recording | Only if a plan is active | Does not decide recording | Sole policy |
+| Recording | Carries the media | Does not decide recording | Controls automatic recording |
 
 Typical use:
 
@@ -59,13 +59,13 @@ DELETE /api/recording-plans/{id}
 ```
 
 ```bash
-curl -u admin:password -X POST http://localhost:9090/api/recording-plans \
+curl -u admin -X POST http://localhost:9090/api/recording-plans \
   -H 'Content-Type: application/json' \
   -d '{"stream_id":"obs-1","name":"OBS","mode":"continuous","enabled":true}'
 ```
 
 For `scheduled`, `windows` is `{day_of_week:0-6, start_time:"HH:MM", end_time:"HH:MM"}`.
 
-Camera JSON `recording_mode` is read-only: the bound stream’s plan, or `off` if none. `POST /api/cameras/:id/pause-recording` sets that stream’s plan to `enabled: false`.
+Camera JSON `recording_mode` is read-only: the bound stream’s plan, or `off` if none. `POST /api/cameras/{id}/pause-recording` sets that stream’s plan to `enabled: false`.
 
 Recording rows carry `stream_id`. With a device, `camera_id` is the device ID; for plan-only recording both IDs are the stream ID.

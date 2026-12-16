@@ -4,9 +4,11 @@
 
 本目录是项目的知识库源文件。核心文档按技术规范编写，专题文档提供具体设备或第三方服务的操作步骤；运行中的 NVR 在 `/docs/` 提供 OpenAPI 交互文档。
 
+首次使用可按[启动和接入](getting-started.md) → [创建录像计划](recording-plans.md) → [检查时间轴](troubleshooting.md)操作。开发者可从[项目结构](project-structure.md)和[代码分层](code-architecture.md)查找实现。
+
 ## 1. 文档效力与阅读约定
 
-- **代码是实现事实源**：配置以 `internal/config`、路由以 `internal/api/handler.go`、接口模型以 `internal/docsportal/openapi.yaml` 为准。
+- **代码是实现事实源**：配置查看 `internal/config`，路由查看 `internal/api/handler.go` 和各协议注册代码。OpenAPI 描述已收录的接口，未收录的字段应核对处理器和实际响应。
 - **核心规范优先于历史设计稿**：`design`、`plan`、`validation`、`tracking-issue` 等文档记录设计或验证过程，不作为当前行为承诺。
 - **必须 / 不得**表示实现约束或安全底线；**应 / 不应**表示无特殊原因时应遵守的部署约定；**可**表示可选能力。
 - 规范条目的 `ARCH`、`CFG`、`MEDIA`、`REC`、`API`、`SEC`、`OPS`、`DEV` 编号用于评审和追踪，不表示 HTTP 状态码。
@@ -50,6 +52,8 @@
 - [小米摄像头](xiaomi-setup.md)
 - [IPTV](iptv.md)、[Emby](emby.md)、[MediaMTX](mediamtx-guide.md)
 - [实时转码部署](transcoding-deployment.md)与[转码设计](transcoding-design.md)
+- [JT1078 / JT808 互通范围](jtt-interoperability.md)
+- [SFU 会议（实验功能）](sfu-nvr.md)
 
 ### 4.2 集成与文件访问
 
@@ -64,6 +68,8 @@
 - [数据库配置与迁移](database-migration.md)：SQLite、PostgreSQL、MySQL。
 - [故障排除](troubleshooting.md)：按“进程 → 来源 → 流 → 播放 → 录像”定位。
 - [发布与自动构建](releases.md)。
+- [录像与服务生命周期](../recording-lifecycle.md) · [Home Assistant 联调测试](home-assistant-testing.md)
+- [设计提案、架构评审、历史验收和压测记录](../README.md#设计与验证记录--designs-and-validation-records)
 
 ## 5. 文档维护规则
 

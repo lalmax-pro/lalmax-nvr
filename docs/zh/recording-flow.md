@@ -240,6 +240,16 @@ MP4Muxer.WriteTimedSample(trackID, nalu, dts, pts, duration)
 
 小时合并 `internal/merge` 读的是已经关闭的片段。`merge.Manager` 订阅 `segment.completed`。`merge.rolling_enabled` 时，同一路在 `rolling_debounce`（默认 5s）内不再来新片段，就把本 UTC 小时窗口里的短片段追加进小时文件并改写 moov。`merge.enabled` 的周期扫描补更早的 pending 片段，片段要老于 `min_segment_age`，且同一窗口至少 `min_segments_to_merge` 段。合并按事件上的 `camera_id` 分组。组写入器发出的这个字段就是相机 ID。
 
+## 直播与录像如何共用音频
+
+内嵌发布组在向各协议分发前附加源音频帧。录像、HTTP-fMP4 与 HLS 按需读取同一份 AAC 输出，WHEP 会话可复用 Opus 输出。兼容音频直接保留。独立 RTSP 录像自行处理音频，外置媒体服务也有独立的配置。
+
+- 新观众从完整 GOP 的关键帧开始。共享处理器按源帧顺序编码，晚加入的读者只取自己起点以后的包。缓存不完整时等待下一关键帧。
+- 音频从源时间戳起算，按实际样本数推进。录像切段时只补足当前段的尾包，不冲刷其他读者，下一段跳过已覆盖的包。
+- 源断开或编码参数变化后重建状态。使用者包含封装器和录像器，不能将其当作在线人数。
+
+实现见 [audiopipe](../../third/lal/pkg/audiopipe/)、[源帧分发](../../third/lal/pkg/remux/audio_source.go)与 [MP4 写入](../../internal/muxer/mp4mux.go)。开关和生效边界见[音频兼容设置](configuration.md#63-音频兼容转码)。
+
 ## HLS 跨录像文件回放
 
 当列表里的录像只有 AAC 音轨或无音轨时，回放和导出会将多个录像文件排到同一条媒体时间轴上。各录像仍保留自己的初始化段、断点标记和录像时刻。分片 URL 携带本列表使用的时间平移量，只改分片解码时间，不改样本及其显示时间偏移，避免不在 HLS 断点重置时钟的客户端漏掉后续录像。包含按需 G.711 转 AAC 的列表仍保留每个录像独立的媒体时间轴。

@@ -4,9 +4,9 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="color-scheme" content="dark light">
-  <meta name="generator" content="archify 3.3.5">
+  <meta name="generator" content="archify 3.3.4">
   <meta name="archify-reader-contract" content="declared-wide-v1">
-  <title>lalmax-nvr 整体架构</title>
+  <title>lalmax-nvr · 内嵌模式的直播与录像</title>
   <script>
     // Resolve the theme before first paint so light-preference users don't
     // see a dark flash. The toolbar script below re-applies with UI state.
@@ -6260,19 +6260,19 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
            data-preset-badge-blueprint="蓝图 / 修订 01"
            data-preset-badge-editorial="编辑风格 / 现场笔记">
         <div class="pulse-dot"></div>
-        <h1>lalmax-nvr 整体架构</h1>
+        <h1>lalmax-nvr · 内嵌模式的直播与录像</h1>
       </div>
     </div>
 
 
 
-    <script id="archify-source-evidence-data" type="application/json">{"schemaVersion":1,"verified":true,"repository":{"url":"git@github.com:lalmax-pro/lalmax-nvr","revision":"33a363ef9d079c9b409a5bd454516b58fa60f757","shortRevision":"33a363e","label":"lalmax-pro/lalmax-nvr","linkMode":"local-only"},"referenceCount":41,"nodes":{"frontend":[{"path":"web/src/App.svelte","line":1,"endLine":30},{"path":"web/package.json","line":1,"endLine":31},{"path":"Dockerfile","line":1,"endLine":12}],"api":[{"path":"cmd/lalmax-nvr/app_http.go","line":26,"endLine":39},{"path":"internal/api/handler.go","line":398,"endLine":411}],"device":[{"path":"internal/camera/manager.go","line":107,"endLine":120},{"path":"cmd/lalmax-nvr/gb28181_lifecycle.go","line":29,"endLine":42},{"path":"docs/zh/architecture.md","line":135,"endLine":153}],"sources":[{"path":"cmd/lalmax-nvr/app_playback_services.go","line":72,"endLine":85},{"path":"cmd/lalmax-nvr/app_lifecycle.go","line":220,"endLine":233},{"path":"docs/zh/architecture.md","line":92,"endLine":104}],"media-adapter":[{"path":"internal/media/types.go","line":20,"endLine":33},{"path":"internal/media/runtime.go","line":25,"endLine":38},{"path":"docs/zh/architecture.md","line":78,"endLine":90}],"media-engine":[{"path":"docs/zh/architecture.md","line":9,"endLine":17},{"path":"docs/zh/architecture.md","line":39,"endLine":59},{"path":"go.mod","line":136,"endLine":138}],"recorder":[{"path":"internal/recorder/segment_commit.go","line":19,"endLine":32},{"path":"internal/recorder/scheduler.go","line":37,"endLine":50},{"path":"docs/zh/architecture.md","line":106,"endLine":131}],"transcode":[{"path":"cmd/lalmax-nvr/app_playback_services.go","line":18,"endLine":31},{"path":"docs/zh/architecture.md","line":147,"endLine":152},{"path":"docs/zh/architecture.md","line":195,"endLine":199}],"storage":[{"path":"internal/storage/recording_commit.go","line":171,"endLine":184},{"path":"internal/storage/recording_commit.go","line":232,"endLine":245},{"path":"docs/zh/architecture.md","line":106,"endLine":114}],"files":[{"path":"docs/zh/architecture.md","line":180,"endLine":193},{"path":"docker-compose.yml","line":52,"endLine":56}],"database":[{"path":"internal/storage/db.go","line":76,"endLine":142},{"path":"docs/zh/architecture.md","line":15,"endLine":17}],"ai":[{"path":"internal/ai/manager.go","line":20,"endLine":30},{"path":"internal/ai/manager.go","line":67,"endLine":84},{"path":"internal/ai/manager.go","line":175,"endLine":237}],"detector":[{"path":"docker-compose.ai.yml","line":1,"endLine":13},{"path":"docker-compose.ai.yml","line":46,"endLine":76},{"path":"docker/ai-detector/main.py","line":246,"endLine":280}],"llm":[{"path":"internal/ai/manager.go","line":87,"endLine":114},{"path":"internal/ai/manager.go","line":175,"endLine":237}],"home-assistant":[{"path":"docs/zh/home-assistant.md","line":1,"endLine":11},{"path":"docs/zh/home-assistant.md","line":64,"endLine":68},{"path":"docs/zh/home-assistant.md","line":91,"endLine":115}]}}</script>
+    <script id="archify-source-evidence-data" type="application/json">{"schemaVersion":1,"verified":true,"repository":{"url":"git@github.com:lalmax-pro/lalmax-nvr","revision":"bb46e1c5cc53dcb2be4dd469f8b36c3ee0d12db4","shortRevision":"bb46e1c","label":"lalmax-pro/lalmax-nvr","linkMode":"local-only"},"referenceCount":26,"nodes":{"ui":[{"path":"web/src/lib/api/recording-plans.ts","line":36,"endLine":55},{"path":"web/src/lib/api/cameras.ts","line":302,"endLine":330}],"api":[{"path":"internal/api/handlers_recording_plans.go","line":31,"endLine":42},{"path":"internal/api/handlers_recording_plans.go","line":89,"endLine":97},{"path":"internal/api/handlers_streams_list.go","line":98,"endLine":118}],"policy":[{"path":"internal/application/recording/decision.go","line":38,"endLine":61},{"path":"internal/recorder/scheduler.go","line":288,"endLine":308},{"path":"cmd/lalmax-nvr/recording_wiring.go","line":218,"endLine":228}],"inputs":[{"path":"internal/camera/manager.go","line":2527,"endLine":2548},{"path":"internal/gb28181/play.go","line":324,"endLine":346},{"path":"third/lal/pkg/logic/server_manager__.go","line":484,"endLine":503}],"stream":[{"path":"cmd/lalmax-nvr/main.go","line":1102,"endLine":1124},{"path":"third/lal/pkg/logic/group__core_streaming.go","line":248,"endLine":262},{"path":"third/lalmax/logic/group.go","line":300,"endLine":342}],"writer":[{"path":"internal/recorder/group_writer.go","line":405,"endLine":427},{"path":"internal/recorder/group_session.go","line":594,"endLine":605},{"path":"internal/recorder/group_session.go","line":751,"endLine":762}],"archive":[{"path":"internal/recorder/segment_commit.go","line":22,"endLine":41},{"path":"internal/storage/recording_commit.go","line":201,"endLine":225}],"live":[{"path":"third/lalmax/fmp4/http-fmp4/session.go","line":123,"endLine":143},{"path":"third/lalmax/fmp4/hls/session.go","line":100,"endLine":122},{"path":"third/lalmax/rtc/whepsession.go","line":148,"endLine":199}],"index":[{"path":"internal/storage/db.go","line":100,"endLine":108},{"path":"internal/storage/recording_commit.go","line":210,"endLine":225}],"vod":[{"path":"internal/api/handlers_vod.go","line":90,"endLine":129},{"path":"internal/api/handlers_vod.go","line":164,"endLine":210}]}}</script>
     <script id="archify-i18n-data" type="application/json">{"locale":"zh-CN","messages":{"viewer.kind.frontend":"前端","viewer.kind.backend":"后端","viewer.kind.database":"数据库","viewer.kind.cloud":"云服务","viewer.kind.security":"安全","viewer.kind.messagebus":"消息总线","viewer.kind.external":"外部系统","viewer.kind.neutral":"中性","viewer.kind.node":"节点","viewer.kind.start":"开始","viewer.kind.active":"活动","viewer.kind.waiting":"等待","viewer.kind.decision":"决策","viewer.kind.success":"成功","viewer.kind.failure":"失败","viewer.toolbar.actions":"图表操作","viewer.diagnosis.button":"架构诊断","viewer.diagnosis.title":"架构诊断","viewer.diagnosis.local":"Archify 自带，在本机运行","viewer.diagnosis.starMapTitle":"环形星图","viewer.diagnosis.starMap":"用环形星图查看文件和函数之间的依赖关系。","viewer.diagnosis.modelTitle":"可旋转 3D 模型","viewer.diagnosis.model":"旋转 3D 模型，查看各模块是怎么连在一起的。","viewer.diagnosis.countsTitle":"组件问题数","viewer.diagnosis.counts":"在这张图上查看各组件的问题数，找出依赖最密集的区域、循环依赖，以及图中没画出的依赖。","viewer.diagnosis.findingsTitle":"源码与 AI 修复","viewer.diagnosis.findings":"每条发现都能点开查看对应的源码，也能交给 AI 作为修复任务。","viewer.diagnosis.ask":"对你的 AI 助手说：","viewer.diagnosis.prompt":"用 Archify 为当前项目生成架构图，并启动架构诊断","viewer.diagnosis.copy":"复制提示词","viewer.theme.toggle.title":"切换主题（T）","viewer.theme.toggle":"切换颜色主题","viewer.theme.dark":"深色","viewer.theme.light":"浅色","viewer.preset.choose.title":"选择视觉风格（S 循环切换）","viewer.preset.choose":"选择视觉风格","viewer.preset.style":"风格","viewer.preset.menu":"视觉风格","viewer.preset.identity":"视觉表达","viewer.preset.cycles":"循环切换","viewer.preset.classic":"经典","viewer.preset.classic.short":"经典","viewer.preset.classic.hint":"稳定的技术默认风格","viewer.preset.flow":"信号流","viewer.preset.flow.short":"流动","viewer.preset.flow.hint":"突出动态流向","viewer.preset.blueprint":"蓝图","viewer.preset.blueprint.hint":"工程评审","viewer.preset.editorial":"编辑风格","viewer.preset.editorial.hint":"适合发布与上线说明","viewer.preset.badge.signalFlow":"信号流","viewer.preset.badge.blueprint":"蓝图 / 修订 01","viewer.preset.badge.editorial":"编辑风格 / 现场笔记","viewer.preset.badge.editorialPlate":"ARCHIFY / 图版 04","viewer.preset.current":"当前视觉风格：{style}。选择视觉风格","viewer.motion.live":"动态","viewer.motion.still":"静态","viewer.motion.pause":"暂停动效","viewer.motion.resume":"恢复动效","viewer.motion.reduced":"已根据减少动态效果偏好暂停动效","viewer.motion.hidden":"页面不可见时已暂停动效","viewer.motion.yielding":"暂停动效；当前让位于{owner}","viewer.motion.yielding.title":"动态预览已启用 · 正在让位于{owner}","viewer.owner.route":"路径探测","viewer.owner.lens":"语义透镜","viewer.owner.relationship":"关系预览","viewer.owner.intent":"意图追踪","viewer.owner.focus":"语义聚焦","viewer.owner.legend":"图例预览","viewer.owner.reader":"读者交互","viewer.present.enter":"进入演示模式","viewer.present.enter.title":"演示模式（F）","viewer.present.exit":"退出演示模式","viewer.present.exit.title":"退出演示模式（F 或 Escape）","viewer.present.present":"演示","viewer.present.exit.label":"退出","viewer.export.button":"导出","viewer.export.button.title":"导出图表（E）","viewer.export.diagram":"导出图表","viewer.export.menu":"导出","viewer.export.subtitle":"便携、整洁的输出","viewer.export.share":"分享","viewer.export.shareCard":"分享卡片","viewer.export.routeShareCard":"路径分享卡片","viewer.export.reachShareCard":"可达范围分享卡片","viewer.export.copyDiagram":"复制图表","viewer.export.clipboardPng":"复制 PNG 到剪贴板","viewer.export.raster":"位图","viewer.export.image":"图像","viewer.export.lossless":"无损图像","viewer.export.compact":"紧凑图像","viewer.export.modern":"现代图像格式","viewer.export.vectorMotion":"矢量与动效","viewer.export.vectorMotion.heading":"矢量与动效","viewer.export.editable":"可编辑矢量图","viewer.export.svg.auto":"SVG · 自动","viewer.export.svg.auto.hint":"匹配宿主主题","viewer.export.svg.light":"SVG · 浅色","viewer.export.svg.light.hint":"始终浅色","viewer.export.svg.dark":"SVG · 深色","viewer.export.svg.dark.hint":"始终深色","viewer.export.motion6s":"6 秒动效","viewer.export.unsupported":"当前浏览器不支持","viewer.export.clipboardUnsupported":"当前浏览器不支持写入图片剪贴板","viewer.export.clipboardUnsupported.short":"此浏览器不支持写入图片剪贴板。","viewer.export.motionUnavailable":"当前浏览器无法录制动效","viewer.export.webmUnavailable":"当前浏览器不支持 WebM","viewer.export.failed":"导出失败：{message}","viewer.export.unknownVariant":"未知的分享卡片类型：{variant}","viewer.export.routeRequired":"请先追踪路径，再导出路径分享卡片","viewer.export.reachRequired":"请先追踪编写可达范围，再导出可达范围分享卡片","viewer.export.unknown":"未知错误","viewer.export.routeFailed":"路径分享卡片导出失败：{message}","viewer.export.reachFailed":"可达范围分享卡片导出失败：{message}","viewer.export.copyFailed":"复制失败：{message}","viewer.export.copiedPng":"已将 PNG 复制到剪贴板","viewer.export.downloadedRoute":"已下载路径分享卡片","viewer.export.downloadedReach":"已下载可达范围分享卡片","viewer.export.downloadedWebm":"已下载 WebM","viewer.export.recording":"正在录制 6 秒动效…","viewer.export.card.routeSummary.one":"路径：{source} → {target} · {count} 步","viewer.export.card.routeSummary.other":"路径：{source} → {target} · {count} 步","viewer.export.card.reachSummary":"从{origin}开始的编写{direction} · {nodes} · {links} · 最深 {hops}","viewer.export.card.node.one":"{count} 个节点","viewer.export.card.node.other":"{count} 个节点","viewer.export.card.link.one":"{count} 条连接","viewer.export.card.link.other":"{count} 条连接","viewer.export.card.hop.one":"{count} 跳","viewer.export.card.hop.other":"{count} 跳","viewer.export.card.routeBadge":"ARCHIFY · 路径 · {hops}","viewer.export.card.reachBadge":"ARCHIFY · {direction}可达范围","viewer.export.direction.upstream":"上游","viewer.export.direction.downstream":"下游","viewer.export.error.canvasUnavailable":"无法为{label}使用画布","viewer.export.error.contextUnavailable":"无法为{label}创建二维画布上下文","viewer.export.error.toBlobUnavailable":"{label}无法使用 canvas.toBlob","viewer.export.error.toBlobNull":"{label}的 canvas.toBlob 未返回数据","viewer.export.error.variantsCombined":"无法同时组合多种分享卡片类型","viewer.export.error.viewerState":"分享卡片导出无法移除临时 Viewer 状态","viewer.export.error.routeState":"路径卡片导出无法安全保留已解析路径","viewer.export.error.reachState":"可达范围卡片导出无法安全保留编写的可达范围","viewer.export.error.webmRequirements":"WebM 动效导出需要追踪动画及浏览器 MediaRecorder 支持","viewer.export.error.mediaRecorder":"MediaRecorder 录制失败","viewer.export.error.emptyWebm":"MediaRecorder 生成了空的 WebM","viewer.export.error.webmBackground":"无法为 WebM 导出加载 SVG 背景","viewer.guide.title":"探索此系统","viewer.focus.selectedNodes":"已选择 {count} 个节点","viewer.guide.eyebrow":"图表指南","viewer.guide.close":"关闭图表指南","viewer.guide.inspecting":"正在检查已编译语义","viewer.guide.actions":"图表探索操作","viewer.guide.find":"查找任意节点","viewer.guide.find.hint":"搜索标签、职责、类型和稳定 ID。","viewer.guide.route":"追踪路径","viewer.guide.route.aria":"追踪有向路径","viewer.guide.route.hint":"查看两个语义节点如何按编写方向连接。","viewer.guide.map":"查看完整系统","viewer.guide.map.hint":"打开带实时视口和稳定节点的语义雷达。","viewer.guide.lens":"比较语义类型","viewer.guide.lens.hint":"统计角色、显示流量并比较直接编写的连接。","viewer.guide.present":"进入演示模式","viewer.guide.present.hint":"让实时图表占满视口，同时不改变导出。","viewer.guide.shortcuts":"其他键盘快捷键","viewer.guide.shortcut.export":"导出","viewer.guide.shortcut.theme":"主题","viewer.guide.shortcut.style":"风格","viewer.guide.shortcut.reset":"重置","viewer.guide.shortcut.zoomIn":"放大","viewer.guide.shortcut.zoomOut":"缩小","viewer.guide.shortcut.close":"关闭","viewer.guide.credit":"觉得好用？在 GitHub 给 Archify 点个 Star","viewer.guide.star":"Star","viewer.feedback.label":"反馈与支持","viewer.feedback.tagline":"把你想理解、规划或分享的事，变成可以互动的可视化作品。","viewer.feedback.trigger":"反馈","viewer.feedback.issue":"提交 Issue","viewer.feedback.issueHint":"反馈问题或功能建议","viewer.feedback.email":"发邮件反馈","viewer.feedback.copyEmail":"复制邮箱地址","viewer.feedback.starPrompt":"如果 Archify 帮到了你","viewer.feedback.star":"点个 Star","viewer.feedback.starLabel":"在 GitHub 给 Archify 点 Star","viewer.feedback.starTitle":"在 GitHub 支持 Archify","viewer.feedback.starBody":"你的每一颗 Star，都是我们持续开源打磨的最大动力。","viewer.guide.facts":"{nodes} · {relationships}","viewer.guide.fact.node.one":"{count} 个语义节点","viewer.guide.fact.node.other":"{count} 个语义节点","viewer.guide.fact.relationship.one":"{count} 条关系","viewer.guide.fact.relationship.other":"{count} 条关系","viewer.guide.open":"打开图表指南","viewer.finder.title":"查找节点","viewer.finder.close":"关闭节点查找器","viewer.finder.placeholder":"搜索标签或 ID","viewer.finder.search":"搜索图表节点","viewer.finder.results":"图表节点","viewer.finder.empty":"没有匹配的节点","viewer.finder.result.focus":"聚焦{label}","viewer.finder.result.routeStart":"选择{label}作为路径起点","viewer.finder.result.routeTarget":"选择{label}作为路径终点，{links}","viewer.finder.status.empty":"没有匹配的节点","viewer.finder.status.count.one":"{count} 个匹配节点","viewer.finder.status.count.other":"{count} 个匹配节点","viewer.finder.noun.nodes":"个节点","viewer.finder.link.one":"{count} 条连接","viewer.finder.link.other":"{count} 条连接","viewer.finder.result.focus.one":"聚焦{label}，{count} 条相关连接","viewer.finder.result.focus.other":"聚焦{label}，{count} 条相关连接","viewer.finder.status.filtered":"{visible}/{available} {noun}","viewer.finder.status.all":"{available} {noun}","viewer.passport.eyebrow":"语义护照","viewer.passport.metadata":"节点元数据","viewer.passport.evidence":"已验证的源代码证据","viewer.passport.verified":"已验证来源","viewer.passport.verificationScope":"已按固定修订版本验证本地 Git 证据，未检查远程访问权限。","viewer.passport.payload":"载荷","viewer.passport.payload.role.request":"请求","viewer.passport.payload.role.response":"响应","viewer.passport.payload.role.flow":"数据流","viewer.passport.payload.diff":"新增 {added} · 删除 {removed} · 修改 {modified} · 未变 {unchanged}","viewer.passport.payload.unchanged":"{count} 个未变字段","viewer.passport.payload.sample":"示例载荷（只读）","viewer.passport.payload.after":"变更后的载荷（只读）","viewer.passport.payload.before":"变更前的载荷（只读）","viewer.passport.payload.field.added":"新增 {path}：{after}","viewer.passport.payload.field.removed":"删除 {path}：{before}","viewer.passport.payload.field.modified":"修改 {path}：{before} → {after}","viewer.passport.payload.field.unchanged":"{path}：{after}","viewer.passport.reach":"编写可达范围","viewer.passport.reach.trace":"追踪编写的可达性","viewer.passport.upstream":"上游","viewer.passport.downstream":"下游","viewer.passport.upstream.trace":"追踪上游编写可达性","viewer.passport.downstream.trace":"追踪下游编写可达性","viewer.passport.close":"关闭语义护照","viewer.passport.move":"移动语义护照。可拖动、使用方向键移动，或按 Home 恢复自动位置。","viewer.passport.copy":"复制链接","viewer.passport.copy.focus":"复制聚焦节点的链接","viewer.passport.relations":"关系","viewer.passport.relations.show":"显示关联关系","viewer.passport.relations.hide":"隐藏关联关系","viewer.passport.relations.list":"关联关系","viewer.passport.copyRelation":"复制关系","viewer.passport.copyNode":"复制节点","viewer.passport.copyPinned":"复制固定关系的链接","viewer.passport.copySource":"复制来源节点的链接","viewer.passport.copy.focused.success":"已复制聚焦节点链接","viewer.passport.copy.pinned.success":"已复制固定关系链接","viewer.passport.copy.focused.failed":"无法复制聚焦节点链接","viewer.passport.copy.pinned.failed":"无法复制固定关系链接","viewer.passport.relationship.none":"没有关联关系","viewer.passport.relationship.count.one":"{count} 条关系","viewer.passport.relationship.count.other":"{count} 条关系","viewer.passport.relationship.show.one":"显示 {count} 条关联关系","viewer.passport.relationship.show.other":"显示 {count} 条关联关系","viewer.passport.relationship.summary":"{out} 条出向 · {in} 条入向{loops}","viewer.passport.relationship.loops":" · {count} 条自环","viewer.passport.relationship.explorer":"直接关系浏览器","viewer.passport.relationship.help":"使用方向键浏览关系。按 Enter 或空格键固定详情；按 Escape 清除。","viewer.passport.relationship.loopsBack":"回环","viewer.passport.relationship.connectsTo":"连接到","viewer.passport.relationship.connectsFrom":"连接自","viewer.passport.relationship.pinned":"已固定关系 · {from} → {to} · {label}","viewer.passport.relationship.inspect":"检查第 {index}/{total} 条关系：{from} 到 {to}，{label}。按 Enter 查看详情。","viewer.passport.relationship.group.out":"出向","viewer.passport.relationship.group.in":"入向","viewer.passport.relationship.group.loop":"自环","viewer.passport.relationship.row":"{group}：{relationship}，{neighbor}","viewer.passport.relationship.direction.out":"出 →","viewer.passport.relationship.direction.in":"← 入","viewer.passport.relationship.direction.loop":"自环","viewer.passport.sourceCount.one":"{count} 个已验证来源引用","viewer.passport.sourceCount.other":"{count} 个已验证来源引用","viewer.passport.repository.open":"打开已验证的仓库修订版本 {revision}","viewer.passport.source.open":"打开修订版本 {revision} 中已验证的来源 {path}","viewer.passport.source.openLink":"打开 ↗","viewer.passport.reach.upstream.one":"追踪 {count} 个上游编写节点","viewer.passport.reach.upstream.other":"追踪 {count} 个上游编写节点","viewer.passport.reach.downstream.one":"追踪 {count} 个下游编写节点","viewer.passport.reach.downstream.other":"追踪 {count} 个下游编写节点","viewer.passport.reach.noUpstream":"没有上游编写节点","viewer.passport.reach.noDownstream":"没有下游编写节点","viewer.passport.reach.status":"{direction} · {nodes} 个节点 · {links} 条连接 · 最深 {hops} 跳","viewer.route.eyebrow":"路径","viewer.route.start":"点击路径的起点","viewer.route.start.find":"查找起点","viewer.route.start.find.aria":"查找路径起点","viewer.route.copy":"复制链接","viewer.route.copy.aria":"复制已追踪路径的链接","viewer.route.clear":"清除","viewer.route.clear.aria":"清除路径探测","viewer.route.traced":"路径","viewer.route.pickTwo":"在图上点两个节点","viewer.route.pickOne":"在图上点一个节点","viewer.route.controls":"路径旅程控制","viewer.route.previous":"上一个路径位置","viewer.route.play":"播放路径旅程","viewer.route.pause":"暂停路径旅程","viewer.route.replay":"重播路径旅程","viewer.route.next":"下一个路径位置","viewer.route.journey":"旅程","viewer.route.pause.label":"暂停","viewer.route.replay.label":"重播","viewer.route.overview":"总览","viewer.route.overview.aria":"显示完整路径总览","viewer.route.instructions":"先点起点，再点终点，沿箭头方向找路。","viewer.route.destination":"从{label}出发，走到哪里？","viewer.route.destination.find":"查找目标","viewer.route.destination.find.aria":"查找可达的路径目标","viewer.route.differentDestination":"选择其他目标","viewer.route.distinct":"请选两个不同的节点。","viewer.route.unreachable":"走不到{label}","viewer.route.unreachable.detail":"沿箭头方向，从{source}走不到{target}。请选一个高亮节点。","viewer.route.start.instructions":"接着选终点，能走到的节点会亮起。","viewer.route.copy.success":"已复制路径链接","viewer.route.copy.failed":"无法复制路径链接","viewer.route.position":"路径位置 {index}/{total}：{label}","viewer.route.step":"第 {index}/{total} 步 · {phase} · {label}","viewer.route.motionRequired":"自动旅程需要动态模式","viewer.route.trigger.clear":"清除已追踪路径","viewer.route.overview.status":"{nodes} · {hops} · 最短路径","viewer.route.overview.node.one":"{count} 个节点","viewer.route.overview.node.other":"{count} 个节点","viewer.route.overview.hop.one":"{count} 步","viewer.route.overview.hop.other":"{count} 步","viewer.route.phase.playing":"播放中","viewer.route.phase.complete":"已完成","viewer.route.phase.inspecting":"检查中","viewer.route.destination.count.one":"有 {count} 个能走到的节点已高亮，点一下。","viewer.route.destination.count.other":"有 {count} 个能走到的节点已高亮，点一个。","viewer.route.noOutgoing":"这个节点没有向外的箭头。清除后换一个起点。","viewer.route.result.title":"{source} 到 {target}","viewer.route.finder.source.title":"选择路径起点","viewer.route.finder.source.placeholder":"搜索路径来源","viewer.route.finder.source.empty":"没有匹配的路径来源","viewer.route.finder.source.results":"可作为路径起点的节点","viewer.route.finder.source.noun":"个路径来源","viewer.route.finder.source.badge":"起点","viewer.route.finder.target.title":"从{label}出发的目标","viewer.route.finder.target.placeholder":"搜索可达目标","viewer.route.finder.target.empty":"没有匹配的可达目标","viewer.route.finder.target.results":"可达路径目标","viewer.route.finder.target.noun":"个可达目标","viewer.route.hop.one":"{count} 跳","viewer.route.hop.other":"{count} 跳","viewer.lens.eyebrow":"语义透镜","viewer.lens.title":"比较系统角色","viewer.lens.close":"关闭语义透镜","viewer.lens.instruction":"最多选择两种语义类型。选择一种可显示其真实流量；选择两种只比较直接编写的关系。","viewer.lens.kinds":"语义类型","viewer.lens.choose":"选择一种类型以检查其节点和相连关系。","viewer.lens.copy":"复制语义透镜链接","viewer.lens.clear":"清除语义透镜","viewer.lens.open":"打开语义透镜","viewer.lens.openActive":"打开当前语义透镜","viewer.lens.legend":"语义图例","viewer.lens.legend.inspect.one":"检查{label}，{count} 个节点","viewer.lens.legend.inspect.other":"检查{label}，{count} 个节点","viewer.lens.kind.count.one":"{label}，{count} 个节点","viewer.lens.kind.count.other":"{label}，{count} 个节点","viewer.lens.compare.one":"{first} → {second}：{forward} · {second} → {first}：{reverse} · 共 {count} 条直接关系","viewer.lens.compare.other":"{first} → {second}：{forward} · {second} → {first}：{reverse} · 共 {count} 条直接关系","viewer.lens.single":"{nodes} · {relationships} · 已连接节点保持可见","viewer.lens.node.one":"{count} 个{label}节点","viewer.lens.node.other":"{count} 个{label}节点","viewer.lens.relationship.one":"{count} 条相连关系","viewer.lens.relationship.other":"{count} 条相连关系","viewer.radar.title":"语义雷达","viewer.radar.building":"正在构建总览","viewer.radar.openFull":"打开完整语义雷达","viewer.radar.open":"打开雷达","viewer.radar.close":"关闭语义雷达","viewer.radar.surface":"图表总览。点击节点进行聚焦，或使用方向键平移。","viewer.radar.click":"点击节点","viewer.radar.drag":"拖动平移","viewer.radar.space":"语义雷达需要更多地图可见空间。","viewer.radar.nodes":"语义图表雷达节点","viewer.radar.focus":"从语义雷达聚焦{label}","viewer.radar.status":"{count} 个节点 · {viewport}","viewer.radar.fullMap":"{count} 个节点 · 完整地图","viewer.radar.compacted":"已收紧雷达，避免遮挡语义护照或地图控件。","viewer.radar.cancelWaiting":"取消等待更多地图空间的语义雷达","viewer.radar.needsSpace":"语义雷达需要更多可见地图空间","viewer.radar.viewport.full":"完整地图","viewer.radar.viewport.width":"宽度 {percent}%","viewer.radar.viewport.scale":"视口 {percent}%","viewer.nav.controls":"图表视图控制","viewer.nav.route":"追踪有向路径","viewer.nav.route.title":"追踪路径（R）","viewer.nav.route.short":"路径","viewer.nav.radar":"打开语义雷达","viewer.nav.radar.title":"语义雷达（M）","viewer.nav.radar.short":"地图","viewer.nav.lens":"打开语义透镜","viewer.nav.lens.title":"语义透镜（L）","viewer.nav.lens.short":"透镜","viewer.nav.find":"查找节点","viewer.nav.find.title":"查找节点（/）","viewer.outline.title":"节点索引","viewer.rail.show":"要点与索引","viewer.rail.controls":"侧栏","viewer.rail.collapse":"收起侧栏","viewer.rail.bottom":"移到图下方","viewer.rail.right":"移到图右侧","viewer.nav.guide":"打开图表指南","viewer.nav.guide.title":"图表指南（?）","viewer.nav.zoomOut":"缩小","viewer.nav.zoomOut.title":"缩小（-）","viewer.nav.reset":"重置图表视图","viewer.nav.reset.title":"重置视图（0）","viewer.nav.read":"阅读","viewer.nav.zoomIn":"放大","viewer.nav.zoomIn.title":"放大（+）","viewer.nav.camera":"{hint}。重置图表视图","viewer.nav.camera.title":"{semantic}{hint} · 重置视图（0）","viewer.nav.camera.semantic":"语义相机已启用 · ","viewer.nav.level.map":"概览","viewer.nav.level.read":"阅读","viewer.nav.level.full":"完整","viewer.nav.level.auto":"自动","viewer.nav.detail.map":"放大以显示关系标签和节点上下文","viewer.nav.detail.read":"再次放大以显示标签和注释","viewer.nav.detail.full":"完整图表详情","viewer.intent.summary":"{label}。{out} 条出向，{in} 条入向{loops}。共 {total} 条连接。按 Enter 查看详情。","viewer.intent.loops":"，{count} 条自环","viewer.common.copied":"已复制","viewer.common.copyFailed":"复制失败","viewer.common.copyLink":"复制链接","viewer.common.clear":"清除","viewer.common.close":"关闭","viewer.passport.explain":"解释","viewer.passport.explain.show":"显示此节点的解释","viewer.passport.explanation":"解释","viewer.passport.explanation.back":"{label} 的解释。激活以返回语义护照","viewer.passport.explanation.backLink":"返回语义护照","viewer.passport.drilldowns":"子图","viewer.passport.drilldowns.list":"打开子图","viewer.passport.drilldowns.hint":"Ctrl+单击或双击打开列表第一项","viewer.passport.drilldowns.open":"打开{label}","viewer.passport.back":"返回上一级","viewer.passport.back.aria":"返回父级图","viewer.nav.back":"返回","viewer.nav.back.title":"返回父级图"}}</script>
     <!-- Main Diagram -->
     <div class="diagram-container" data-detail-level="read"
          data-preset-badge-editorial-plate="ARCHIFY / 图版 04">
-      <svg viewBox="0 0 1270 958" role="img" lang="zh-CN" aria-labelledby="archify-diagram-title archify-diagram-description" data-animation="trace" data-preset="classic" data-quality-profile="showcase" data-node-ui="" data-reader-fit="intrinsic-height" data-reader-min-text="7.5" data-reader-primary-text="14">
-        <title id="archify-diagram-title">lalmax-nvr 整体架构</title>
+      <svg viewBox="0 0 902 460" role="img" lang="zh-CN" aria-labelledby="archify-diagram-title archify-diagram-description" data-animation="trace" data-preset="classic" data-quality-profile="showcase" data-node-ui="" data-reader-fit="intrinsic-height" data-reader-min-text="7.5" data-reader-primary-text="14">
+        <title id="archify-diagram-title">lalmax-nvr · 内嵌模式的直播与录像</title>
         <desc id="archify-diagram-description">由 Archify 生成的架构图。</desc>
         <!-- Definitions -->
         <defs>
@@ -6322,363 +6322,217 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
 
         <!-- Connection paths (before components for correct z-order) -->
         <g data-graph-role="automatic-crossover" style="--step:0">
-          <path data-graph-role="automatic-crossover-underlay" d="M 171.1 170 L 171.1 186 Q 171.1 194 179.1 194 L 328 194 Q 336 194 336 186 L 336 133 Q 336 125 344 125 L 360 125" fill="none" stroke="var(--mask)" stroke-width="5.8" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>
-          <path data-edge-from="frontend" data-edge-to="api" data-edge-label="REST · SSE · WebSocket · 文件回放" data-edge-key="0" data-edge-id="frontend-api" data-composition-points="171.1,170;171.1,194;336,194;336,125;360,125" data-composition-crossover="halo" data-composition-independent="true" d="M 171.1 170 L 171.1 186 Q 171.1 194 179.1 194 L 328 194 Q 336 194 336 186 L 336 133 Q 336 125 344 125 L 360 125" class="a-emphasis" data-animate="edge" style="--step:0" stroke-width="1.8" marker-end="url(#arrowhead-emphasis)"/>
+          <path data-graph-role="automatic-crossover-underlay" d="M 184 73 L 262 73" fill="none" stroke="var(--mask)" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>
+          <path data-edge-from="ui" data-edge-to="api" data-edge-label="HTTP" data-edge-key="0" data-edge-id="ui-to-api" data-composition-points="184,73;262,73" data-composition-crossover="halo" data-composition-independent="true" d="M 184 73 L 262 73" class="a-default" data-animate="edge" style="--step:0" stroke-width="1.5" marker-end="url(#arrowhead)"/>
         </g>
         <g data-graph-role="automatic-crossover" style="--step:1">
-          <path data-graph-role="automatic-crossover-underlay" d="M 781 440 L 781 424 Q 781 416 773 416 L 163 416 Q 155 416 155 408 L 155 170" fill="none" stroke="var(--mask)" stroke-width="5.8" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>
-          <path data-edge-from="media-engine" data-edge-to="frontend" data-edge-label="HLS · FLV · WebRTC · fMP4" data-edge-key="1" data-edge-id="media-frontend" data-composition-points="781,440;781,416;155,416;155,170" data-composition-crossover="halo" data-composition-independent="true" d="M 781 440 L 781 424 Q 781 416 773 416 L 163 416 Q 155 416 155 408 L 155 170" class="a-emphasis" data-animate="edge" style="--step:1" stroke-width="1.8" marker-end="url(#arrowhead-emphasis)"/>
+          <path data-graph-role="automatic-crossover-underlay" d="M 410 73 L 488 73" fill="none" stroke="var(--mask)" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>
+          <path data-edge-from="api" data-edge-to="policy" data-edge-label="计划" data-edge-key="1" data-edge-id="api-to-policy" data-composition-points="410,73;488,73" data-composition-crossover="halo" data-composition-independent="true" d="M 410 73 L 488 73" class="a-default" data-animate="edge" style="--step:1" stroke-width="1.5" marker-end="url(#arrowhead)"/>
         </g>
         <g data-graph-role="automatic-crossover" style="--step:2">
-          <path data-graph-role="automatic-crossover-underlay" d="M 466.95 170 L 466.95 260" fill="none" stroke="var(--mask)" stroke-width="5.8" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>
-          <path data-edge-from="api" data-edge-to="device" data-edge-label="设备 / 流 / 计划管理" data-edge-key="2" data-edge-id="api-device" data-composition-points="466.95,170;466.95,260" data-composition-crossover="halo" data-composition-independent="true" d="M 466.95 170 L 466.95 260" class="a-emphasis" data-animate="edge" style="--step:2" stroke-width="1.8" marker-end="url(#arrowhead-emphasis)"/>
+          <path data-graph-role="automatic-crossover-underlay" d="M 336 106 L 336 183" fill="none" stroke="var(--mask)" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>
+          <path data-edge-from="api" data-edge-to="stream" data-edge-label="查询流" data-edge-key="2" data-edge-id="api-to-stream" data-composition-points="336,106;336,183" data-composition-crossover="halo" data-composition-independent="true" d="M 336 106 L 336 183" class="a-default" data-animate="edge" style="--step:2" stroke-width="1.5" marker-end="url(#arrowhead)"/>
         </g>
         <g data-graph-role="automatic-crossover" style="--step:3">
-          <path data-graph-role="automatic-crossover-underlay" d="M 360 334 L 32 334 Q 24 334 24 342 L 24 628 Q 24 636 32 636 L 40 636" fill="none" stroke="var(--mask)" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>
-          <path data-edge-from="device" data-edge-to="database" data-edge-label="设备绑定与状态" data-edge-key="3" data-edge-id="device-db" data-composition-points="360,334;24,334;24,636;40,636" data-composition-crossover="halo" data-composition-independent="true" d="M 360 334 L 32 334 Q 24 334 24 342 L 24 628 Q 24 636 32 636 L 40 636" class="a-default" data-animate="edge" style="--step:3" stroke-width="1.5" marker-end="url(#arrowhead)"/>
+          <path data-graph-role="automatic-crossover-underlay" d="M 184 216 L 262 216" fill="none" stroke="var(--mask)" stroke-width="5.8" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>
+          <path data-edge-from="inputs" data-edge-to="stream" data-edge-label="接入" data-edge-key="3" data-edge-id="inputs-to-stream" data-composition-points="184,216;262,216" data-composition-crossover="halo" data-composition-independent="true" d="M 184 216 L 262 216" class="a-emphasis" data-animate="edge" style="--step:3" stroke-width="1.8" marker-end="url(#arrowhead-emphasis)"/>
         </g>
         <g data-graph-role="automatic-crossover" style="--step:4">
-          <path data-graph-role="automatic-crossover-underlay" d="M 590 305 L 680 305" fill="none" stroke="var(--mask)" stroke-width="5.8" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>
-          <path data-edge-from="device" data-edge-to="media-adapter" data-edge-label="拉流与生命周期" data-edge-key="4" data-edge-id="device-adapter" data-composition-points="590,305;680,305" data-composition-crossover="halo" data-composition-independent="true" d="M 590 305 L 680 305" class="a-emphasis" data-animate="edge" style="--step:4" stroke-width="1.8" marker-end="url(#arrowhead-emphasis)"/>
+          <path data-graph-role="automatic-crossover-underlay" d="M 336 249 L 336 326" fill="none" stroke="var(--mask)" stroke-width="5.8" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>
+          <path data-edge-from="stream" data-edge-to="live" data-edge-label="分发" data-edge-key="4" data-edge-id="stream-to-live" data-composition-points="336,249;336,326" data-composition-crossover="halo" data-composition-independent="true" d="M 336 249 L 336 326" class="a-emphasis" data-animate="edge" style="--step:4" stroke-width="1.8" marker-end="url(#arrowhead-emphasis)"/>
         </g>
         <g data-graph-role="automatic-crossover" style="--step:5">
-          <path data-graph-role="automatic-crossover-underlay" d="M 824.05 350 L 824.05 440" fill="none" stroke="var(--mask)" stroke-width="5.8" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>
-          <path data-edge-from="media-adapter" data-edge-to="media-engine" data-edge-label="进程内媒体控制" data-edge-key="5" data-edge-id="adapter-engine" data-composition-points="824.05,350;824.05,440" data-composition-crossover="halo" data-composition-independent="true" d="M 824.05 350 L 824.05 440" class="a-emphasis" data-animate="edge" style="--step:5" stroke-width="1.8" marker-end="url(#arrowhead-emphasis)"/>
+          <path data-graph-role="automatic-crossover-underlay" d="M 410 216 L 488 216" fill="none" stroke="var(--mask)" stroke-width="5.8" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>
+          <path data-edge-from="stream" data-edge-to="writer" data-edge-label="订阅" data-edge-key="5" data-edge-id="stream-to-writer" data-composition-points="410,216;488,216" data-composition-crossover="halo" data-composition-independent="true" d="M 410 216 L 488 216" class="a-emphasis" data-animate="edge" style="--step:5" stroke-width="1.8" marker-end="url(#arrowhead-emphasis)"/>
         </g>
         <g data-graph-role="automatic-crossover" style="--step:6">
-          <path data-graph-role="automatic-crossover-underlay" d="M 270 478 L 680 478" fill="none" stroke="var(--mask)" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>
-          <path data-edge-from="sources" data-edge-to="media-engine" data-edge-label="拉流 / 推流 / 帧与 RTP 汇入" data-edge-key="6" data-edge-id="sources-engine" data-composition-points="270,478;680,478" data-composition-crossover="halo" data-composition-independent="true" d="M 270 478 L 680 478" class="a-default" data-animate="edge" style="--step:6" stroke-width="1.5" marker-end="url(#arrowhead)"/>
+          <path data-graph-role="automatic-crossover-underlay" d="M 562 106 L 562 183" fill="none" stroke="var(--mask)" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>
+          <path data-edge-from="policy" data-edge-to="writer" data-edge-label="写盘开关" data-edge-key="6" data-edge-id="policy-to-writer" data-composition-points="562,106;562,183" data-composition-crossover="halo" data-composition-independent="true" d="M 562 106 L 562 183" class="a-default" data-animate="edge" style="--step:6" stroke-width="1.5" marker-end="url(#arrowhead)"/>
         </g>
         <g data-graph-role="automatic-crossover" style="--step:7">
-          <path data-graph-role="automatic-crossover-underlay" d="M 270 492 L 467 492 Q 475 492 475 500 L 475 620" fill="none" stroke="var(--mask)" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>
-          <path data-edge-from="sources" data-edge-to="recorder" data-edge-label="JPEG / MJPEG 直接采集" data-edge-key="7" data-edge-id="sources-recorder" data-composition-points="270,492;475,492;475,620" data-composition-crossover="halo" data-composition-independent="true" d="M 270 492 L 467 492 Q 475 492 475 500 L 475 620" class="a-default" data-animate="edge" style="--step:7" stroke-width="1.5" marker-end="url(#arrowhead)"/>
+          <path data-graph-role="automatic-crossover-underlay" d="M 636 216 L 714 216" fill="none" stroke="var(--mask)" stroke-width="5.8" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>
+          <path data-edge-from="writer" data-edge-to="archive" data-edge-label="落盘" data-edge-key="7" data-edge-id="writer-to-archive" data-composition-points="636,216;714,216" data-composition-crossover="halo" data-composition-independent="true" d="M 636 216 L 714 216" class="a-emphasis" data-animate="edge" style="--step:7" stroke-width="1.8" marker-end="url(#arrowhead-emphasis)"/>
         </g>
         <g data-graph-role="automatic-crossover" style="--step:8">
-          <path data-graph-role="automatic-crossover-underlay" d="M 680 514 L 582 514 Q 574 514 574 522 L 574 620" fill="none" stroke="var(--mask)" stroke-width="5.8" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>
-          <path data-edge-from="media-engine" data-edge-to="recorder" data-edge-label="组订阅或 RTSP 拉取" data-edge-key="8" data-edge-id="engine-recorder" data-composition-points="680,514;574,514;574,620" data-composition-crossover="halo" data-composition-independent="true" d="M 680 514 L 582 514 Q 574 514 574 522 L 574 620" class="a-emphasis" data-animate="edge" style="--step:8" stroke-width="1.8" marker-end="url(#arrowhead-emphasis)"/>
+          <path data-graph-role="automatic-crossover-underlay" d="M 562 249 L 562 326" fill="none" stroke="var(--mask)" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>
+          <path data-edge-from="writer" data-edge-to="index" data-edge-label="文件就绪后建索引" data-edge-key="8" data-edge-id="writer-to-index" data-composition-points="562,249;562,326" data-composition-crossover="halo" data-composition-independent="true" d="M 562 249 L 562 326" class="a-default" data-animate="edge" style="--step:8" stroke-width="1.5" marker-end="url(#arrowhead)"/>
         </g>
         <g data-graph-role="automatic-crossover" style="--step:9">
-          <path data-graph-role="automatic-crossover-underlay" d="M 788 530 L 788 620" fill="none" stroke="var(--mask)" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>
-          <path data-edge-from="media-engine" data-edge-to="transcode" data-edge-label="源流" data-edge-key="9" data-edge-id="engine-transcode" data-composition-points="788,530;788,620" data-composition-crossover="halo" data-composition-independent="true" d="M 788 530 L 788 620" class="a-default" data-animate="edge" style="--step:9" stroke-width="1.5" marker-end="url(#arrowhead)"/>
+          <path data-graph-role="automatic-crossover-underlay" d="M 636 359 L 714 359" fill="none" stroke="var(--mask)" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>
+          <path data-edge-from="index" data-edge-to="vod" data-edge-label="定位" data-edge-key="9" data-edge-id="index-to-vod" data-composition-points="636,359;714,359" data-composition-crossover="halo" data-composition-independent="true" d="M 636 359 L 714 359" class="a-default" data-animate="edge" style="--step:9" stroke-width="1.5" marker-end="url(#arrowhead)"/>
         </g>
         <g data-graph-role="automatic-crossover" style="--step:10">
-          <path data-graph-role="automatic-crossover-underlay" d="M 802 620 L 802 530" fill="none" stroke="var(--mask)" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>
-          <path data-edge-from="transcode" data-edge-to="media-engine" data-edge-label="派生流与中继输出" data-edge-key="10" data-edge-id="transcode-engine" data-composition-points="802,620;802,530" data-composition-crossover="halo" data-composition-independent="true" d="M 802 620 L 802 530" class="a-default" data-animate="edge" style="--step:10" stroke-width="1.5" marker-end="url(#arrowhead)"/>
-        </g>
-        <g data-graph-role="automatic-crossover" style="--step:11">
-          <path data-graph-role="automatic-crossover-underlay" d="M 475 710 L 475 800" fill="none" stroke="var(--mask)" stroke-width="5.8" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>
-          <path data-edge-from="recorder" data-edge-to="storage" data-edge-label="片段封装与落盘" data-edge-key="11" data-edge-id="recorder-storage" data-composition-points="475,710;475,800" data-composition-crossover="halo" data-composition-independent="true" d="M 475 710 L 475 800" class="a-emphasis" data-animate="edge" style="--step:11" stroke-width="1.8" marker-end="url(#arrowhead-emphasis)"/>
-        </g>
-        <g data-graph-role="automatic-crossover" style="--step:12">
-          <path data-graph-role="automatic-crossover-underlay" d="M 360 672 L 270 672" fill="none" stroke="var(--mask)" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>
-          <path data-edge-from="recorder" data-edge-to="database" data-edge-label="录像索引" data-edge-key="12" data-edge-id="recorder-db" data-composition-points="360,672;270,672" data-composition-crossover="halo" data-composition-independent="true" d="M 360 672 L 270 672" class="a-default" data-animate="edge" style="--step:12" stroke-width="1.5" marker-end="url(#arrowhead)"/>
-        </g>
-        <g data-graph-role="automatic-crossover" style="--step:13">
-          <path data-graph-role="automatic-crossover-underlay" d="M 458.9 800 L 458.9 784 Q 458.9 776 450.9 776 L 302 776 Q 294 776 294 784 L 294 837 Q 294 845 286 845 L 270 845" fill="none" stroke="var(--mask)" stroke-width="5.8" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>
-          <path data-edge-from="storage" data-edge-to="files" data-edge-label="原子写入 · 合并 · 清理" data-edge-key="13" data-edge-id="storage-files" data-composition-points="458.9,800;458.9,776;294,776;294,845;270,845" data-composition-crossover="halo" data-composition-independent="true" d="M 458.9 800 L 458.9 784 Q 458.9 776 450.9 776 L 302 776 Q 294 776 294 784 L 294 837 Q 294 845 286 845 L 270 845" class="a-emphasis" data-animate="edge" style="--step:12" stroke-width="1.8" marker-end="url(#arrowhead-emphasis)"/>
-        </g>
-        <g data-graph-role="automatic-crossover" style="--step:14">
-          <path data-graph-role="automatic-crossover-underlay" d="M 816 530 L 816 546 Q 816 554 824 554 L 968 554 Q 976 554 976 546 L 976 493 Q 976 485 984 485 L 1000 485" fill="none" stroke="var(--mask)" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>
-          <path data-edge-from="media-engine" data-edge-to="detector" data-edge-label="RTSP / HTTP-FLV 视频" data-edge-key="14" data-edge-id="engine-detector" data-composition-points="816,530;816,554;976,554;976,485;1000,485" data-composition-crossover="halo" data-composition-independent="true" d="M 816 530 L 816 546 Q 816 554 824 554 L 968 554 Q 976 554 976 546 L 976 493 Q 976 485 984 485 L 1000 485" class="a-default" data-animate="edge" style="--step:12" stroke-width="1.5" marker-end="url(#arrowhead)"/>
-        </g>
-        <g data-graph-role="automatic-crossover" style="--step:15">
-          <path data-graph-role="automatic-crossover-underlay" d="M 1122 440 L 1122 350" fill="none" stroke="var(--mask)" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>
-          <path data-edge-from="detector" data-edge-to="ai" data-edge-label="检测结果 Webhook" data-edge-key="15" data-edge-id="detector-ai" data-composition-points="1122,440;1122,350" data-composition-crossover="halo" data-composition-independent="true" d="M 1122 440 L 1122 350" class="a-dashed" data-animate="edge" style="--step:12" stroke-width="1.5" marker-end="url(#arrowhead-dashed)"/>
-        </g>
-        <g data-graph-role="automatic-crossover" style="--step:16">
-          <path data-graph-role="automatic-crossover-underlay" d="M 482 170 L 482 219 Q 482 227 490 227 L 1100 227 Q 1108 227 1108 235 L 1108 260" fill="none" stroke="var(--mask)" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>
-          <path data-edge-from="api" data-edge-to="ai" data-edge-label="浏览器检测 / AI 配置" data-edge-key="16" data-edge-id="api-ai" data-composition-points="482,170;482,227;1108,227;1108,260" data-composition-crossover="halo" data-composition-independent="true" d="M 482 170 L 482 219 Q 482 227 490 227 L 1100 227 Q 1108 227 1108 235 L 1108 260" class="a-default" data-animate="edge" style="--step:12" stroke-width="1.5" marker-end="url(#arrowhead)"/>
-        </g>
-        <g data-graph-role="automatic-crossover" style="--step:17">
-          <path data-graph-role="automatic-crossover-underlay" d="M 1108 350 L 1108 366 Q 1108 374 1100 374 L 952.4 374 Q 944.4 374 944.4 382 L 944.4 555 Q 944.4 563 936.4 563 L 170 563 Q 162 563 162 571 L 162 620" fill="none" stroke="var(--mask)" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>
-          <path data-edge-from="ai" data-edge-to="database" data-edge-label="检测与分析历史" data-edge-key="17" data-edge-id="ai-db" data-composition-points="1108,350;1108,374;944.4,374;944.4,563;162,563;162,620" data-composition-crossover="halo" data-composition-independent="true" d="M 1108 350 L 1108 366 Q 1108 374 1100 374 L 952.4 374 Q 944.4 374 944.4 382 L 944.4 555 Q 944.4 563 936.4 563 L 170 563 Q 162 563 162 571 L 162 620" class="a-default" data-animate="edge" style="--step:12" stroke-width="1.5" marker-end="url(#arrowhead)"/>
-        </g>
-        <g data-graph-role="automatic-crossover" style="--step:18">
-          <path data-graph-role="automatic-crossover-underlay" d="M 1122 260 L 1122 170" fill="none" stroke="var(--mask)" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>
-          <path data-edge-from="ai" data-edge-to="llm" data-edge-label="可选多模态分析" data-edge-key="18" data-edge-id="ai-llm" data-composition-points="1122,260;1122,170" data-composition-crossover="halo" data-composition-independent="true" d="M 1122 260 L 1122 170" class="a-dashed" data-animate="edge" style="--step:12" stroke-width="1.5" marker-end="url(#arrowhead-dashed)"/>
-        </g>
-        <g data-graph-role="automatic-crossover" style="--step:19">
-          <path data-graph-role="automatic-crossover-underlay" d="M 680 125 L 664 125 Q 656 125 656 133 L 656 186 Q 656 194 648 194 L 504 194 Q 496 194 496 186 L 496 170" fill="none" stroke="var(--mask)" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>
-          <path data-edge-from="home-assistant" data-edge-to="api" data-edge-label="目录 · SSE · 录像 · PTZ" data-edge-key="19" data-edge-id="ha-api" data-composition-points="680,125;656,125;656,194;496,194;496,170" data-composition-crossover="halo" data-composition-independent="true" d="M 680 125 L 664 125 Q 656 125 656 133 L 656 186 Q 656 194 648 194 L 504 194 Q 496 194 496 186 L 496 170" class="a-default" data-animate="edge" style="--step:12" stroke-width="1.5" marker-end="url(#arrowhead)"/>
-        </g>
-        <g data-graph-role="automatic-crossover" style="--step:20">
-          <path data-graph-role="automatic-crossover-underlay" d="M 910 125 L 926 125 Q 934 125 934 133 L 934 477 Q 934 485 926 485 L 910 485" fill="none" stroke="var(--mask)" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>
-          <path data-edge-from="home-assistant" data-edge-to="media-engine" data-edge-label="RTSP / WHEP 取流" data-edge-key="20" data-edge-id="ha-engine" data-composition-points="910,125;934,125;934,485;910,485" data-composition-crossover="halo" data-composition-independent="true" d="M 910 125 L 926 125 Q 934 125 934 133 L 934 477 Q 934 485 926 485 L 910 485" class="a-default" data-animate="edge" style="--step:12" stroke-width="1.5" marker-end="url(#arrowhead)"/>
+          <path data-graph-role="automatic-crossover-underlay" d="M 788 249 L 788 326" fill="none" stroke="var(--mask)" stroke-width="5.8" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>
+          <path data-edge-from="archive" data-edge-to="vod" data-edge-label="读取分片" data-edge-key="10" data-edge-id="archive-to-vod" data-composition-points="788,249;788,326" data-composition-crossover="halo" data-composition-independent="true" d="M 788 249 L 788 326" class="a-emphasis" data-animate="edge" style="--step:10" stroke-width="1.8" marker-end="url(#arrowhead-emphasis)"/>
         </g>
 
         <!-- Components -->
-        <g id="node-frontend" data-node-id="frontend" data-node-label="浏览器中的 Svelte 前端" tabindex="0" role="button" aria-label="聚焦浏览器中的 Svelte 前端，管理界面 · 实时监控 · 录像回放, 架构组件" aria-pressed="false" data-node-kind="frontend" data-node-sublabel="管理界面 · 实时监控 · 录像回放" data-node-tag="Svelte 5 · Vite · Tailwind" data-node-context="架构组件">
-          <title>浏览器中的 Svelte 前端 · 管理界面 · 实时监控 · 录像回放 · 架构组件 · Svelte 5 · Vite · Tailwind</title>
-          <rect x="40" y="80" width="230" height="90" rx="8" class="c-mask"/>
-          <rect x="40" y="80" width="230" height="90" rx="8" class="c-frontend" data-animate="node" style="--step:0" stroke-width="1.5"/>
-          <g aria-hidden="true" data-semantic-sigil="frontend" class="semantic-sigil s-frontend" transform="translate(46 86) scale(0.6875)">
+        <g id="node-ui" data-node-id="ui" data-node-label="Web 管理界面" tabindex="0" role="button" aria-label="聚焦Web 管理界面，管理设备与录像计划, 架构组件" aria-pressed="false" data-node-kind="frontend" data-node-sublabel="管理设备与录像计划" data-node-context="架构组件">
+          <title>Web 管理界面 · 管理设备与录像计划 · 架构组件</title>
+          <rect x="36" y="40" width="148" height="66" rx="8" class="c-mask"/>
+          <rect x="36" y="40" width="148" height="66" rx="8" class="c-frontend" data-animate="node" style="--step:0" stroke-width="1.5"/>
+          <g aria-hidden="true" data-semantic-sigil="frontend" class="semantic-sigil s-frontend" transform="translate(42 46) scale(0.6875)">
             <rect x="2" y="3" width="12" height="10" rx="2"/>
             <path d="M2 6.5h12"/>
             <circle cx="4.1" cy="4.8" r=".7" class="sigil-fill"/>
             <circle cx="6.3" cy="4.8" r=".7" class="sigil-fill"/>
           </g>
-          <text data-node-label="" data-detail-anchor="" x="155" y="123" class="t-primary" font-size="14" font-weight="600" text-anchor="middle">浏览器中的 Svelte 前端</text>
-        <text data-detail="context" x="155" y="139" class="t-muted" font-size="10.5" text-anchor="middle">管理界面 · 实时监控 · 录像回放</text>
-        <text data-detail="fine" x="155" y="162" class="t-frontend" font-size="7" text-anchor="middle">Svelte 5 · Vite · Tailwind</text>
+          <text data-node-label="" data-detail-anchor="" x="110" y="71" class="t-primary" font-size="13.8" font-weight="600" text-anchor="middle">Web 管理界面</text>
+        <text data-detail="context" x="110" y="87" class="t-muted" font-size="10.5" text-anchor="middle">管理设备与录像计划</text>
         </g>
 
-        <g id="node-api" data-node-id="api" data-node-label="Go HTTP API 与业务入口" tabindex="0" role="button" aria-label="聚焦Go HTTP API 与业务入口，Chi :9090 · REST · SSE/WS · OpenAPI, 架构组件" aria-pressed="false" data-node-kind="backend" data-node-sublabel="Chi :9090 · REST · SSE/WS · OpenAPI" data-node-tag="认证 / RBAC / 媒体授权" data-node-context="架构组件" data-emphasis="">
-          <title>Go HTTP API 与业务入口 · Chi :9090 · REST · SSE/WS · OpenAPI · 架构组件 · 认证 / RBAC / 媒体授权</title>
-          <rect x="360" y="80" width="230" height="90" rx="8" class="c-mask"/>
-          <rect x="360" y="80" width="230" height="90" rx="8" class="c-backend" data-animate="node" style="--step:1" stroke-width="1.5"/>
-          <g aria-hidden="true" data-semantic-sigil="backend" class="semantic-sigil s-backend" transform="translate(366 86) scale(0.6875)">
+        <g id="node-api" data-node-id="api" data-node-label="NVR 接口" tabindex="0" role="button" aria-label="聚焦NVR 接口，查询流与更新计划, 架构组件" aria-pressed="false" data-node-kind="backend" data-node-sublabel="查询流与更新计划" data-node-context="架构组件">
+          <title>NVR 接口 · 查询流与更新计划 · 架构组件</title>
+          <rect x="262" y="40" width="148" height="66" rx="8" class="c-mask"/>
+          <rect x="262" y="40" width="148" height="66" rx="8" class="c-backend" data-animate="node" style="--step:1" stroke-width="1.5"/>
+          <g aria-hidden="true" data-semantic-sigil="backend" class="semantic-sigil s-backend" transform="translate(268 46) scale(0.6875)">
             <path d="M6 3 3 8l3 5M10 3l3 5-3 5"/>
           </g>
-          <text data-node-label="" data-detail-anchor="" x="475" y="123" class="t-primary" font-size="14" font-weight="600" text-anchor="middle">Go HTTP API 与业务入口</text>
-        <text data-detail="context" x="475" y="139" class="t-muted" font-size="10.5" text-anchor="middle">Chi :9090 · REST · SSE/WS · OpenAPI</text>
-        <text data-detail="fine" x="475" y="162" class="t-backend" font-size="7" text-anchor="middle">认证 / RBAC / 媒体授权</text>
+          <text data-node-label="" data-detail-anchor="" x="336" y="71" class="t-primary" font-size="14" font-weight="600" text-anchor="middle">NVR 接口</text>
+        <text data-detail="context" x="336" y="87" class="t-muted" font-size="10.5" text-anchor="middle">查询流与更新计划</text>
         </g>
 
-        <g id="node-device" data-node-id="device" data-node-label="设备、事件与健康" tabindex="0" role="button" aria-label="聚焦设备、事件与健康，camera · event · health · autodiscover, 架构组件" aria-pressed="false" data-node-kind="backend" data-node-sublabel="camera · event · health · autodiscover" data-node-tag="启停、发现、修复、流绑定" data-node-context="架构组件">
-          <title>设备、事件与健康 · camera · event · health · autodiscover · 架构组件 · 启停、发现、修复、流绑定</title>
-          <rect x="360" y="260" width="230" height="90" rx="8" class="c-mask"/>
-          <rect x="360" y="260" width="230" height="90" rx="8" class="c-backend" data-animate="node" style="--step:3" stroke-width="1.5"/>
-          <g aria-hidden="true" data-semantic-sigil="backend" class="semantic-sigil s-backend" transform="translate(366 266) scale(0.6875)">
+        <g id="node-policy" data-node-id="policy" data-node-label="录像调度" tabindex="0" role="button" aria-label="聚焦录像调度，流状态、计划与事件, 架构组件" aria-pressed="false" data-node-kind="backend" data-node-sublabel="流状态、计划与事件" data-node-context="架构组件">
+          <title>录像调度 · 流状态、计划与事件 · 架构组件</title>
+          <rect x="488" y="40" width="148" height="66" rx="8" class="c-mask"/>
+          <rect x="488" y="40" width="148" height="66" rx="8" class="c-backend" data-animate="node" style="--step:2" stroke-width="1.5"/>
+          <g aria-hidden="true" data-semantic-sigil="backend" class="semantic-sigil s-backend" transform="translate(494 46) scale(0.6875)">
             <path d="M6 3 3 8l3 5M10 3l3 5-3 5"/>
           </g>
-          <text data-node-label="" data-detail-anchor="" x="475" y="303" class="t-primary" font-size="14" font-weight="600" text-anchor="middle">设备、事件与健康</text>
-        <text data-detail="context" x="475" y="319" class="t-muted" font-size="9.7" text-anchor="middle">camera · event · health · autodiscover</text>
-        <text data-detail="fine" x="475" y="342" class="t-backend" font-size="7" text-anchor="middle">启停、发现、修复、流绑定</text>
+          <text data-node-label="" data-detail-anchor="" x="562" y="71" class="t-primary" font-size="14" font-weight="600" text-anchor="middle">录像调度</text>
+        <text data-detail="context" x="562" y="87" class="t-muted" font-size="10.5" text-anchor="middle">流状态、计划与事件</text>
         </g>
 
-        <g id="node-sources" data-node-id="sources" data-node-label="媒体与设备来源" tabindex="0" role="button" aria-label="聚焦媒体与设备来源，RTSP/ONVIF · GB28181 · JT1078 · RTMP/SRT/WHIP, 架构组件" aria-pressed="false" data-node-kind="external" data-node-sublabel="RTSP/ONVIF · GB28181 · JT1078 · RTMP/SRT/WHIP" data-node-tag="IPTV · Emby · 小米 · VoIP · JPEG/MJPEG" data-node-context="架构组件">
-          <title>媒体与设备来源 · RTSP/ONVIF · GB28181 · JT1078 · RTMP/SRT/WHIP · 架构组件 · IPTV · Emby · 小米 · VoIP · JPEG/MJPEG</title>
-          <rect x="40" y="440" width="230" height="90" rx="8" class="c-mask"/>
-          <rect x="40" y="440" width="230" height="90" rx="8" class="c-external" data-animate="node" style="--step:6" stroke-width="1.5"/>
-          <g aria-hidden="true" data-semantic-sigil="external" class="semantic-sigil s-external" transform="translate(46 446) scale(0.6875)">
+        <g id="node-inputs" data-node-id="inputs" data-node-label="摄像头与推流端" tabindex="0" role="button" aria-label="聚焦摄像头与推流端，RTSP · GB28181 · RTMP, 架构组件" aria-pressed="false" data-node-kind="external" data-node-sublabel="RTSP · GB28181 · RTMP" data-node-context="架构组件">
+          <title>摄像头与推流端 · RTSP · GB28181 · RTMP · 架构组件</title>
+          <rect x="36" y="183" width="148" height="66" rx="8" class="c-mask"/>
+          <rect x="36" y="183" width="148" height="66" rx="8" class="c-external" data-animate="node" style="--step:3" stroke-width="1.5"/>
+          <g aria-hidden="true" data-semantic-sigil="external" class="semantic-sigil s-external" transform="translate(42 189) scale(0.6875)">
             <rect x="2.5" y="5" width="8.5" height="8" rx="1.5"/>
             <path d="M8 2.5h5.5V8M13.5 2.5 7.5 8.5"/>
           </g>
-          <text data-node-label="" data-detail-anchor="" x="155" y="483" class="t-primary" font-size="14" font-weight="600" text-anchor="middle">媒体与设备来源</text>
-        <text data-detail="context" x="155" y="499" class="t-muted" font-size="8.2" text-anchor="middle">RTSP/ONVIF · GB28181 · JT1078 · RTMP/SRT/WHIP</text>
-        <text data-detail="fine" x="155" y="522" class="t-external" font-size="7" text-anchor="middle">IPTV · Emby · 小米 · VoIP · JPEG/MJPEG</text>
+          <text data-node-label="" data-detail-anchor="" x="110" y="214" class="t-primary" font-size="11.9" font-weight="600" text-anchor="middle">摄像头与推流端</text>
+        <text data-detail="context" x="110" y="230" class="t-muted" font-size="10.5" text-anchor="middle">RTSP · GB28181 · RTMP</text>
         </g>
 
-        <g id="node-media-adapter" data-node-id="media-adapter" data-node-label="媒体引擎适配层" tabindex="0" role="button" aria-label="聚焦媒体引擎适配层，internal/media · Engine 接口, 架构组件" aria-pressed="false" data-node-kind="backend" data-node-sublabel="internal/media · Engine 接口" data-node-tag="embedded 同进程 / http 外部引擎" data-node-context="架构组件">
-          <title>媒体引擎适配层 · internal/media · Engine 接口 · 架构组件 · embedded 同进程 / http 外部引擎</title>
-          <rect x="680" y="260" width="230" height="90" rx="8" class="c-mask"/>
-          <rect x="680" y="260" width="230" height="90" rx="8" class="c-backend" data-animate="node" style="--step:5" stroke-width="1.5"/>
-          <g aria-hidden="true" data-semantic-sigil="backend" class="semantic-sigil s-backend" transform="translate(686 266) scale(0.6875)">
+        <g id="node-stream" data-node-id="stream" data-node-label="lal / lalmax" tabindex="0" role="button" aria-label="聚焦lal / lalmax，流组与 GOP 缓存, 架构组件" aria-pressed="false" data-node-kind="backend" data-node-sublabel="流组与 GOP 缓存" data-node-context="架构组件">
+          <title>lal / lalmax · 流组与 GOP 缓存 · 架构组件</title>
+          <rect x="262" y="183" width="148" height="66" rx="8" class="c-mask"/>
+          <rect x="262" y="183" width="148" height="66" rx="8" class="c-backend" data-animate="node" style="--step:3" stroke-width="1.5"/>
+          <g aria-hidden="true" data-semantic-sigil="backend" class="semantic-sigil s-backend" transform="translate(268 189) scale(0.6875)">
             <path d="M6 3 3 8l3 5M10 3l3 5-3 5"/>
           </g>
-          <text data-node-label="" data-detail-anchor="" x="795" y="303" class="t-primary" font-size="14" font-weight="600" text-anchor="middle">媒体引擎适配层</text>
-        <text data-detail="context" x="795" y="319" class="t-muted" font-size="10.5" text-anchor="middle">internal/media · Engine 接口</text>
-        <text data-detail="fine" x="795" y="342" class="t-backend" font-size="7" text-anchor="middle">embedded 同进程 / http 外部引擎</text>
+          <text data-node-label="" data-detail-anchor="" x="336" y="214" class="t-primary" font-size="13.8" font-weight="600" text-anchor="middle">lal / lalmax</text>
+        <text data-detail="context" x="336" y="230" class="t-muted" font-size="10.5" text-anchor="middle">流组与 GOP 缓存</text>
         </g>
 
-        <g id="node-media-engine" data-node-id="media-engine" data-node-label="内嵌 lal / lalmax" tabindex="0" role="button" aria-label="聚焦内嵌 lal / lalmax，统一媒体组 · 分发 · 协议转换, 架构组件" aria-pressed="false" data-node-kind="backend" data-node-sublabel="统一媒体组 · 分发 · 协议转换" data-node-tag="默认 embedded · 同进程" data-node-context="架构组件" data-emphasis="">
-          <title>内嵌 lal / lalmax · 统一媒体组 · 分发 · 协议转换 · 架构组件 · 默认 embedded · 同进程</title>
-          <rect x="680" y="440" width="230" height="90" rx="8" class="c-mask"/>
-          <rect x="680" y="440" width="230" height="90" rx="8" class="c-backend" data-animate="node" style="--step:1" stroke-width="1.5"/>
-          <g aria-hidden="true" data-semantic-sigil="backend" class="semantic-sigil s-backend" transform="translate(686 446) scale(0.6875)">
+        <g id="node-writer" data-node-id="writer" data-node-label="组订阅录像" tabindex="0" role="button" aria-label="聚焦组订阅录像，H.264 · H.265, 架构组件" aria-pressed="false" data-node-kind="backend" data-node-sublabel="H.264 · H.265" data-node-context="架构组件">
+          <title>组订阅录像 · H.264 · H.265 · 架构组件</title>
+          <rect x="488" y="183" width="148" height="66" rx="8" class="c-mask"/>
+          <rect x="488" y="183" width="148" height="66" rx="8" class="c-backend" data-animate="node" style="--step:6" stroke-width="1.5"/>
+          <g aria-hidden="true" data-semantic-sigil="backend" class="semantic-sigil s-backend" transform="translate(494 189) scale(0.6875)">
             <path d="M6 3 3 8l3 5M10 3l3 5-3 5"/>
           </g>
-          <text data-node-label="" data-detail-anchor="" x="795" y="483" class="t-primary" font-size="14" font-weight="600" text-anchor="middle">内嵌 lal / lalmax</text>
-        <text data-detail="context" x="795" y="499" class="t-muted" font-size="10.5" text-anchor="middle">统一媒体组 · 分发 · 协议转换</text>
-        <text data-detail="fine" x="795" y="522" class="t-backend" font-size="7" text-anchor="middle">默认 embedded · 同进程</text>
+          <text data-node-label="" data-detail-anchor="" x="562" y="214" class="t-primary" font-size="14" font-weight="600" text-anchor="middle">组订阅录像</text>
+        <text data-detail="context" x="562" y="230" class="t-muted" font-size="10.5" text-anchor="middle">H.264 · H.265</text>
         </g>
 
-        <g id="node-recorder" data-node-id="recorder" data-node-label="录像计划与写入器" tabindex="0" role="button" aria-label="聚焦录像计划与写入器，GroupWriter · Record Task · 专用采集器, 架构组件" aria-pressed="false" data-node-kind="backend" data-node-sublabel="GroupWriter · Record Task · 专用采集器" data-node-tag="计划控制写盘，不等于停流" data-node-context="架构组件">
-          <title>录像计划与写入器 · GroupWriter · Record Task · 专用采集器 · 架构组件 · 计划控制写盘，不等于停流</title>
-          <rect x="360" y="620" width="230" height="90" rx="8" class="c-mask"/>
-          <rect x="360" y="620" width="230" height="90" rx="8" class="c-backend" data-animate="node" style="--step:8" stroke-width="1.5"/>
-          <g aria-hidden="true" data-semantic-sigil="backend" class="semantic-sigil s-backend" transform="translate(366 626) scale(0.6875)">
-            <path d="M6 3 3 8l3 5M10 3l3 5-3 5"/>
-          </g>
-          <text data-node-label="" data-detail-anchor="" x="475" y="663" class="t-primary" font-size="14" font-weight="600" text-anchor="middle">录像计划与写入器</text>
-        <text data-detail="context" x="475" y="679" class="t-muted" font-size="9.7" text-anchor="middle">GroupWriter · Record Task · 专用采集器</text>
-        <text data-detail="fine" x="475" y="702" class="t-backend" font-size="7" text-anchor="middle">计划控制写盘，不等于停流</text>
-        </g>
-
-        <g id="node-transcode" data-node-id="transcode" data-node-label="转码与中继" tabindex="0" role="button" aria-label="聚焦转码与中继，FFmpeg · GStreamer · Relay, 架构组件" aria-pressed="false" data-node-kind="backend" data-node-sublabel="FFmpeg · GStreamer · Relay" data-node-tag="可选派生流与转发" data-node-context="架构组件">
-          <title>转码与中继 · FFmpeg · GStreamer · Relay · 架构组件 · 可选派生流与转发</title>
-          <rect x="680" y="620" width="230" height="90" rx="8" class="c-mask"/>
-          <rect x="680" y="620" width="230" height="90" rx="8" class="c-backend" data-animate="node" style="--step:10" stroke-width="1.5"/>
-          <g aria-hidden="true" data-semantic-sigil="backend" class="semantic-sigil s-backend" transform="translate(686 626) scale(0.6875)">
-            <path d="M6 3 3 8l3 5M10 3l3 5-3 5"/>
-          </g>
-          <text data-node-label="" data-detail-anchor="" x="795" y="663" class="t-primary" font-size="14" font-weight="600" text-anchor="middle">转码与中继</text>
-        <text data-detail="context" x="795" y="679" class="t-muted" font-size="10.5" text-anchor="middle">FFmpeg · GStreamer · Relay</text>
-        <text data-detail="fine" x="795" y="702" class="t-backend" font-size="7" text-anchor="middle">可选派生流与转发</text>
-        </g>
-
-        <g id="node-storage" data-node-id="storage" data-node-label="存储与媒体后处理" tabindex="0" role="button" aria-label="聚焦存储与媒体后处理，storage · merge · vod · cleanup, 架构组件" aria-pressed="false" data-node-kind="backend" data-node-sublabel="storage · merge · vod · cleanup" data-node-tag="原子落盘 / 合并 / 回放 / 保留策略" data-node-context="架构组件">
-          <title>存储与媒体后处理 · storage · merge · vod · cleanup · 架构组件 · 原子落盘 / 合并 / 回放 / 保留策略</title>
-          <rect x="360" y="800" width="230" height="90" rx="8" class="c-mask"/>
-          <rect x="360" y="800" width="230" height="90" rx="8" class="c-backend" data-animate="node" style="--step:12" stroke-width="1.5"/>
-          <g aria-hidden="true" data-semantic-sigil="backend" class="semantic-sigil s-backend" transform="translate(366 806) scale(0.6875)">
-            <path d="M6 3 3 8l3 5M10 3l3 5-3 5"/>
-          </g>
-          <text data-node-label="" data-detail-anchor="" x="475" y="843" class="t-primary" font-size="14" font-weight="600" text-anchor="middle">存储与媒体后处理</text>
-        <text data-detail="context" x="475" y="859" class="t-muted" font-size="10.5" text-anchor="middle">storage · merge · vod · cleanup</text>
-        <text data-detail="fine" x="475" y="882" class="t-backend" font-size="7" text-anchor="middle">原子落盘 / 合并 / 回放 / 保留策略</text>
-        </g>
-
-        <g id="node-files" data-node-id="files" data-node-label="媒体文件与配置" tabindex="0" role="button" aria-label="聚焦媒体文件与配置，/data · MP4 · JPEG · 快照 · 备份, 架构组件" aria-pressed="false" data-node-kind="database" data-node-sublabel="/data · MP4 · JPEG · 快照 · 备份" data-node-tag="文件系统卷" data-node-context="架构组件">
-          <title>媒体文件与配置 · /data · MP4 · JPEG · 快照 · 备份 · 架构组件 · 文件系统卷</title>
-          <rect x="40" y="800" width="230" height="90" rx="8" class="c-mask"/>
-          <rect x="40" y="800" width="230" height="90" rx="8" class="c-database" data-animate="node" style="--step:12" stroke-width="1.5"/>
-          <g aria-hidden="true" data-semantic-sigil="database" class="semantic-sigil s-database" transform="translate(46 806) scale(0.6875)">
+        <g id="node-archive" data-node-id="archive" data-node-label="录像文件" tabindex="0" role="button" aria-label="聚焦录像文件，磁盘上的 MP4 分片, 架构组件" aria-pressed="false" data-node-kind="database" data-node-sublabel="磁盘上的 MP4 分片" data-node-context="架构组件">
+          <title>录像文件 · 磁盘上的 MP4 分片 · 架构组件</title>
+          <rect x="714" y="183" width="148" height="66" rx="8" class="c-mask"/>
+          <rect x="714" y="183" width="148" height="66" rx="8" class="c-database" data-animate="node" style="--step:8" stroke-width="1.5"/>
+          <g aria-hidden="true" data-semantic-sigil="database" class="semantic-sigil s-database" transform="translate(720 189) scale(0.6875)">
             <ellipse cx="8" cy="4" rx="5" ry="2"/>
             <path d="M3 4v8c0 1.1 2.2 2 5 2s5-.9 5-2V4M3 8c0 1.1 2.2 2 5 2s5-.9 5-2"/>
           </g>
-          <text data-node-label="" data-detail-anchor="" x="155" y="843" class="t-primary" font-size="14" font-weight="600" text-anchor="middle">媒体文件与配置</text>
-        <text data-detail="context" x="155" y="859" class="t-muted" font-size="10.5" text-anchor="middle">/data · MP4 · JPEG · 快照 · 备份</text>
-        <text data-detail="fine" x="155" y="882" class="t-database" font-size="7" text-anchor="middle">文件系统卷</text>
+          <text data-node-label="" data-detail-anchor="" x="788" y="214" class="t-primary" font-size="14" font-weight="600" text-anchor="middle">录像文件</text>
+        <text data-detail="context" x="788" y="230" class="t-muted" font-size="10.5" text-anchor="middle">磁盘上的 MP4 分片</text>
         </g>
 
-        <g id="node-database" data-node-id="database" data-node-label="元数据数据库" tabindex="0" role="button" aria-label="聚焦元数据数据库，SQLite · PostgreSQL · MySQL, 架构组件" aria-pressed="false" data-node-kind="database" data-node-sublabel="SQLite · PostgreSQL · MySQL" data-node-tag="设备、用户、计划、事件、录像索引" data-node-context="架构组件">
-          <title>元数据数据库 · SQLite · PostgreSQL · MySQL · 架构组件 · 设备、用户、计划、事件、录像索引</title>
-          <rect x="40" y="620" width="230" height="90" rx="8" class="c-mask"/>
-          <rect x="40" y="620" width="230" height="90" rx="8" class="c-database" data-animate="node" style="--step:4" stroke-width="1.5"/>
-          <g aria-hidden="true" data-semantic-sigil="database" class="semantic-sigil s-database" transform="translate(46 626) scale(0.6875)">
+        <g id="node-live" data-node-id="live" data-node-label="直播客户端" tabindex="0" role="button" aria-label="聚焦直播客户端，HLS · WHEP · fMP4, 架构组件" aria-pressed="false" data-node-kind="frontend" data-node-sublabel="HLS · WHEP · fMP4" data-node-context="架构组件">
+          <title>直播客户端 · HLS · WHEP · fMP4 · 架构组件</title>
+          <rect x="262" y="326" width="148" height="66" rx="8" class="c-mask"/>
+          <rect x="262" y="326" width="148" height="66" rx="8" class="c-frontend" data-animate="node" style="--step:5" stroke-width="1.5"/>
+          <g aria-hidden="true" data-semantic-sigil="frontend" class="semantic-sigil s-frontend" transform="translate(268 332) scale(0.6875)">
+            <rect x="2" y="3" width="12" height="10" rx="2"/>
+            <path d="M2 6.5h12"/>
+            <circle cx="4.1" cy="4.8" r=".7" class="sigil-fill"/>
+            <circle cx="6.3" cy="4.8" r=".7" class="sigil-fill"/>
+          </g>
+          <text data-node-label="" data-detail-anchor="" x="336" y="357" class="t-primary" font-size="14" font-weight="600" text-anchor="middle">直播客户端</text>
+        <text data-detail="context" x="336" y="373" class="t-muted" font-size="10.5" text-anchor="middle">HLS · WHEP · fMP4</text>
+        </g>
+
+        <g id="node-index" data-node-id="index" data-node-label="录像索引" tabindex="0" role="button" aria-label="聚焦录像索引，SQLite / PostgreSQL / MySQL, 架构组件" aria-pressed="false" data-node-kind="database" data-node-sublabel="SQLite / PostgreSQL / MySQL" data-node-context="架构组件">
+          <title>录像索引 · SQLite / PostgreSQL / MySQL · 架构组件</title>
+          <rect x="488" y="326" width="148" height="66" rx="8" class="c-mask"/>
+          <rect x="488" y="326" width="148" height="66" rx="8" class="c-database" data-animate="node" style="--step:9" stroke-width="1.5"/>
+          <g aria-hidden="true" data-semantic-sigil="database" class="semantic-sigil s-database" transform="translate(494 332) scale(0.6875)">
             <ellipse cx="8" cy="4" rx="5" ry="2"/>
             <path d="M3 4v8c0 1.1 2.2 2 5 2s5-.9 5-2V4M3 8c0 1.1 2.2 2 5 2s5-.9 5-2"/>
           </g>
-          <text data-node-label="" data-detail-anchor="" x="155" y="663" class="t-primary" font-size="14" font-weight="600" text-anchor="middle">元数据数据库</text>
-        <text data-detail="context" x="155" y="679" class="t-muted" font-size="10.5" text-anchor="middle">SQLite · PostgreSQL · MySQL</text>
-        <text data-detail="fine" x="155" y="702" class="t-database" font-size="7" text-anchor="middle">设备、用户、计划、事件、录像索引</text>
+          <text data-node-label="" data-detail-anchor="" x="562" y="357" class="t-primary" font-size="14" font-weight="600" text-anchor="middle">录像索引</text>
+        <text data-detail="context" x="562" y="373" class="t-muted" font-size="8.6" text-anchor="middle">SQLite / PostgreSQL / MySQL</text>
         </g>
 
-        <g id="node-ai" data-node-id="ai" data-node-label="AI 检测协调" tabindex="0" role="button" aria-label="聚焦AI 检测协调，Webhook · 检测历史 · 多模态触发, 架构组件" aria-pressed="false" data-node-kind="backend" data-node-sublabel="Webhook · 检测历史 · 多模态触发" data-node-tag="internal/ai" data-node-context="架构组件">
-          <title>AI 检测协调 · Webhook · 检测历史 · 多模态触发 · 架构组件 · internal/ai</title>
-          <rect x="1000" y="260" width="230" height="90" rx="8" class="c-mask"/>
-          <rect x="1000" y="260" width="230" height="90" rx="8" class="c-backend" data-animate="node" style="--step:12" stroke-width="1.5"/>
-          <g aria-hidden="true" data-semantic-sigil="backend" class="semantic-sigil s-backend" transform="translate(1006 266) scale(0.6875)">
-            <path d="M6 3 3 8l3 5M10 3l3 5-3 5"/>
+        <g id="node-vod" data-node-id="vod" data-node-label="录像回放" tabindex="0" role="button" aria-label="聚焦录像回放，按时间范围连续播放, 架构组件" aria-pressed="false" data-node-kind="frontend" data-node-sublabel="按时间范围连续播放" data-node-context="架构组件">
+          <title>录像回放 · 按时间范围连续播放 · 架构组件</title>
+          <rect x="714" y="326" width="148" height="66" rx="8" class="c-mask"/>
+          <rect x="714" y="326" width="148" height="66" rx="8" class="c-frontend" data-animate="node" style="--step:10" stroke-width="1.5"/>
+          <g aria-hidden="true" data-semantic-sigil="frontend" class="semantic-sigil s-frontend" transform="translate(720 332) scale(0.6875)">
+            <rect x="2" y="3" width="12" height="10" rx="2"/>
+            <path d="M2 6.5h12"/>
+            <circle cx="4.1" cy="4.8" r=".7" class="sigil-fill"/>
+            <circle cx="6.3" cy="4.8" r=".7" class="sigil-fill"/>
           </g>
-          <text data-node-label="" data-detail-anchor="" x="1115" y="303" class="t-primary" font-size="14" font-weight="600" text-anchor="middle">AI 检测协调</text>
-        <text data-detail="context" x="1115" y="319" class="t-muted" font-size="10.5" text-anchor="middle">Webhook · 检测历史 · 多模态触发</text>
-        <text data-detail="fine" x="1115" y="342" class="t-backend" font-size="7" text-anchor="middle">internal/ai</text>
-        </g>
-
-        <g id="node-detector" data-node-id="detector" data-node-label="独立 AI 检测器" tabindex="0" role="button" aria-label="聚焦独立 AI 检测器，Python · YOLO · ByteTrack · OpenCV, 架构组件" aria-pressed="false" data-node-kind="external" data-node-sublabel="Python · YOLO · ByteTrack · OpenCV" data-node-tag="可独立容器部署" data-node-context="架构组件">
-          <title>独立 AI 检测器 · Python · YOLO · ByteTrack · OpenCV · 架构组件 · 可独立容器部署</title>
-          <rect x="1000" y="440" width="230" height="90" rx="8" class="c-mask"/>
-          <rect x="1000" y="440" width="230" height="90" rx="8" class="c-external" data-animate="node" style="--step:12" stroke-width="1.5"/>
-          <g aria-hidden="true" data-semantic-sigil="external" class="semantic-sigil s-external" transform="translate(1006 446) scale(0.6875)">
-            <rect x="2.5" y="5" width="8.5" height="8" rx="1.5"/>
-            <path d="M8 2.5h5.5V8M13.5 2.5 7.5 8.5"/>
-          </g>
-          <text data-node-label="" data-detail-anchor="" x="1115" y="483" class="t-primary" font-size="14" font-weight="600" text-anchor="middle">独立 AI 检测器</text>
-        <text data-detail="context" x="1115" y="499" class="t-muted" font-size="10.5" text-anchor="middle">Python · YOLO · ByteTrack · OpenCV</text>
-        <text data-detail="fine" x="1115" y="522" class="t-external" font-size="7" text-anchor="middle">可独立容器部署</text>
-        </g>
-
-        <g id="node-llm" data-node-id="llm" data-node-label="多模态模型服务" tabindex="0" role="button" aria-label="聚焦多模态模型服务，DeepSeek · OpenAI 兼容接口, 架构组件" aria-pressed="false" data-node-kind="cloud" data-node-sublabel="DeepSeek · OpenAI 兼容接口" data-node-tag="可选截图分析" data-node-context="架构组件">
-          <title>多模态模型服务 · DeepSeek · OpenAI 兼容接口 · 架构组件 · 可选截图分析</title>
-          <rect x="1000" y="80" width="230" height="90" rx="8" class="c-mask"/>
-          <rect x="1000" y="80" width="230" height="90" rx="8" class="c-cloud" data-animate="node" style="--step:12" stroke-width="1.5"/>
-          <g aria-hidden="true" data-semantic-sigil="cloud" class="semantic-sigil s-cloud" transform="translate(1006 86) scale(0.6875)">
-            <path d="M4.3 12.5h7.3a2.4 2.4 0 0 0 .2-4.8 4 4 0 0 0-7.5-1.3A3.1 3.1 0 0 0 4.3 12.5Z"/>
-          </g>
-          <text data-node-label="" data-detail-anchor="" x="1115" y="123" class="t-primary" font-size="14" font-weight="600" text-anchor="middle">多模态模型服务</text>
-        <text data-detail="context" x="1115" y="139" class="t-muted" font-size="10.5" text-anchor="middle">DeepSeek · OpenAI 兼容接口</text>
-        <text data-detail="fine" x="1115" y="162" class="t-cloud" font-size="7" text-anchor="middle">可选截图分析</text>
-        </g>
-
-        <g id="node-home-assistant" data-node-id="home-assistant" data-node-label="Home Assistant" tabindex="0" role="button" aria-label="聚焦Home Assistant，摄像头 · 事件 · 录像 · PTZ · WebRTC, 架构组件" aria-pressed="false" data-node-kind="external" data-node-sublabel="摄像头 · 事件 · 录像 · PTZ · WebRTC" data-node-tag="HACS 自定义集成" data-node-context="架构组件">
-          <title>Home Assistant · 摄像头 · 事件 · 录像 · PTZ · WebRTC · 架构组件 · HACS 自定义集成</title>
-          <rect x="680" y="80" width="230" height="90" rx="8" class="c-mask"/>
-          <rect x="680" y="80" width="230" height="90" rx="8" class="c-external" data-animate="node" style="--step:12" stroke-width="1.5"/>
-          <g aria-hidden="true" data-semantic-sigil="external" class="semantic-sigil s-external" transform="translate(686 86) scale(0.6875)">
-            <rect x="2.5" y="5" width="8.5" height="8" rx="1.5"/>
-            <path d="M8 2.5h5.5V8M13.5 2.5 7.5 8.5"/>
-          </g>
-          <text data-node-label="" data-detail-anchor="" x="795" y="123" class="t-primary" font-size="14" font-weight="600" text-anchor="middle">Home Assistant</text>
-        <text data-detail="context" x="795" y="139" class="t-muted" font-size="10.5" text-anchor="middle">摄像头 · 事件 · 录像 · PTZ · WebRTC</text>
-        <text data-detail="fine" x="795" y="162" class="t-external" font-size="7" text-anchor="middle">HACS 自定义集成</text>
+          <text data-node-label="" data-detail-anchor="" x="788" y="357" class="t-primary" font-size="14" font-weight="600" text-anchor="middle">录像回放</text>
+        <text data-detail="context" x="788" y="373" class="t-muted" font-size="10.5" text-anchor="middle">按时间范围连续播放</text>
         </g>
 
         <!-- Connection labels -->
-        <g data-detail="context" data-edge-from="frontend" data-edge-to="api" data-edge-label="REST · SSE · WebSocket · 文件回放" data-edge-key="0" data-edge-id="frontend-api">
-          <rect x="169.35000000000002" y="174" width="168.4" height="14" rx="3" class="c-mask"/>
-          <text x="253.55" y="184" class="t-edge-emphasis" font-size="8.4" font-weight="500" text-anchor="middle">REST · SSE · WebSocket · 文件回放</text>
+        <g data-detail="context" data-edge-from="ui" data-edge-to="api" data-edge-label="HTTP" data-edge-key="0" data-edge-id="ui-to-api">
+          <rect x="208" y="53" width="30" height="14" rx="3" class="c-mask"/>
+          <text x="223" y="63" class="t-edge-default" font-size="10" font-weight="500" text-anchor="middle">HTTP</text>
         </g>
-        <g data-detail="context" data-edge-from="media-engine" data-edge-to="frontend" data-edge-label="HLS · FLV · WebRTC · fMP4" data-edge-key="1" data-edge-id="media-frontend">
-          <rect x="403" y="396" width="130" height="14" rx="3" class="c-mask"/>
-          <text x="468" y="406" class="t-edge-emphasis" font-size="10" font-weight="500" textLength="126" lengthAdjust="spacingAndGlyphs" text-anchor="middle">HLS · FLV · WebRTC · fMP4</text>
+        <g data-detail="context" data-edge-from="api" data-edge-to="policy" data-edge-label="计划" data-edge-key="1" data-edge-id="api-to-policy">
+          <rect x="434" y="53" width="30" height="14" rx="3" class="c-mask"/>
+          <text x="449" y="63" class="t-edge-default" font-size="10" font-weight="500" text-anchor="middle">计划</text>
         </g>
-        <g data-detail="context" data-edge-from="api" data-edge-to="device" data-edge-label="设备 / 流 / 计划管理" data-edge-key="2" data-edge-id="api-device">
-          <rect x="354.95" y="208" width="106" height="14" rx="3" class="c-mask"/>
-          <text x="407.95" y="218" class="t-edge-emphasis" font-size="9" font-weight="500" text-anchor="middle">设备 / 流 / 计划管理</text>
+        <g data-detail="context" data-edge-from="api" data-edge-to="stream" data-edge-label="查询流" data-edge-key="2" data-edge-id="api-to-stream">
+          <rect x="291.20000000000005" y="137.5" width="38.8" height="14" rx="3" class="c-mask"/>
+          <text x="310.6" y="147.5" class="t-edge-default" font-size="10" font-weight="500" text-anchor="middle">查询流</text>
         </g>
-        <g data-detail="context" data-edge-from="device" data-edge-to="database" data-edge-label="设备绑定与状态" data-edge-key="3" data-edge-id="device-db">
-          <rect x="0" y="319.0232558139544" width="77.2" height="14" rx="3" class="c-mask"/>
-          <text x="38.6" y="329.0232558139544" class="t-edge-default" font-size="9.5" font-weight="500" text-anchor="middle">设备绑定与状态</text>
+        <g data-detail="context" data-edge-from="inputs" data-edge-to="stream" data-edge-label="接入" data-edge-key="3" data-edge-id="inputs-to-stream">
+          <rect x="208" y="196" width="30" height="14" rx="3" class="c-mask"/>
+          <text x="223" y="206" class="t-edge-emphasis" font-size="10" font-weight="500" text-anchor="middle">接入</text>
         </g>
-        <g data-detail="context" data-edge-from="device" data-edge-to="media-adapter" data-edge-label="拉流与生命周期" data-edge-key="4" data-edge-id="device-adapter">
-          <rect x="596.4" y="285" width="77.2" height="14" rx="3" class="c-mask"/>
-          <text x="635" y="295" class="t-edge-emphasis" font-size="9.5" font-weight="500" text-anchor="middle">拉流与生命周期</text>
+        <g data-detail="context" data-edge-from="stream" data-edge-to="live" data-edge-label="分发" data-edge-key="4" data-edge-id="stream-to-live">
+          <rect x="300" y="280.5" width="30" height="14" rx="3" class="c-mask"/>
+          <text x="315" y="290.5" class="t-edge-emphasis" font-size="10" font-weight="500" text-anchor="middle">分发</text>
         </g>
-        <g data-detail="context" data-edge-from="media-adapter" data-edge-to="media-engine" data-edge-label="进程内媒体控制" data-edge-key="5" data-edge-id="adapter-engine">
-          <rect x="740.8499999999999" y="388" width="77.2" height="14" rx="3" class="c-mask"/>
-          <text x="779.4499999999999" y="398" class="t-edge-emphasis" font-size="9.5" font-weight="500" text-anchor="middle">进程内媒体控制</text>
+        <g data-detail="context" data-edge-from="stream" data-edge-to="writer" data-edge-label="订阅" data-edge-key="5" data-edge-id="stream-to-writer">
+          <rect x="434" y="196" width="30" height="14" rx="3" class="c-mask"/>
+          <text x="449" y="206" class="t-edge-emphasis" font-size="10" font-weight="500" text-anchor="middle">订阅</text>
         </g>
-        <g data-detail="context" data-edge-from="sources" data-edge-to="media-engine" data-edge-label="拉流 / 推流 / 帧与 RTP 汇入" data-edge-key="6" data-edge-id="sources-engine">
-          <rect x="405.2" y="458" width="139.6" height="14" rx="3" class="c-mask"/>
-          <text x="475" y="468" class="t-edge-default" font-size="8.8" font-weight="500" text-anchor="middle">拉流 / 推流 / 帧与 RTP 汇入</text>
+        <g data-detail="context" data-edge-from="policy" data-edge-to="writer" data-edge-label="写盘开关" data-edge-key="6" data-edge-id="policy-to-writer">
+          <rect x="507.59999999999997" y="137.5" width="48.4" height="14" rx="3" class="c-mask"/>
+          <text x="531.8" y="147.5" class="t-edge-default" font-size="10" font-weight="500" text-anchor="middle">写盘开关</text>
         </g>
-        <g data-detail="context" data-edge-from="sources" data-edge-to="recorder" data-edge-label="JPEG / MJPEG 直接采集" data-edge-key="7" data-edge-id="sources-recorder">
-          <rect x="317.1" y="502" width="110.8" height="14" rx="3" class="c-mask"/>
-          <text x="372.5" y="512" class="t-edge-default" font-size="8.7" font-weight="500" text-anchor="middle">JPEG / MJPEG 直接采集</text>
+        <g data-detail="context" data-edge-from="writer" data-edge-to="archive" data-edge-label="落盘" data-edge-key="7" data-edge-id="writer-to-archive">
+          <rect x="660" y="196" width="30" height="14" rx="3" class="c-mask"/>
+          <text x="675" y="206" class="t-edge-emphasis" font-size="10" font-weight="500" text-anchor="middle">落盘</text>
         </g>
-        <g data-detail="context" data-edge-from="media-engine" data-edge-to="recorder" data-edge-label="组订阅或 RTSP 拉取" data-edge-key="8" data-edge-id="engine-recorder">
-          <rect x="578.8" y="494" width="96.39999999999999" height="14" rx="3" class="c-mask"/>
-          <text x="627" y="504" class="t-edge-emphasis" font-size="9" font-weight="500" text-anchor="middle">组订阅或 RTSP 拉取</text>
+        <g data-detail="context" data-edge-from="writer" data-edge-to="index" data-edge-label="文件就绪后建索引" data-edge-key="8" data-edge-id="writer-to-index">
+          <rect x="469.20000000000005" y="280.5" width="86.8" height="14" rx="3" class="c-mask"/>
+          <text x="512.6" y="290.5" class="t-edge-default" font-size="9.4" font-weight="500" text-anchor="middle">文件就绪后建索引</text>
         </g>
-        <g data-detail="context" data-edge-from="media-engine" data-edge-to="transcode" data-edge-label="源流" data-edge-key="9" data-edge-id="engine-transcode">
-          <rect x="752" y="568" width="30" height="14" rx="3" class="c-mask"/>
-          <text x="767" y="578" class="t-edge-default" font-size="10" font-weight="500" text-anchor="middle">源流</text>
+        <g data-detail="context" data-edge-from="index" data-edge-to="vod" data-edge-label="定位" data-edge-key="9" data-edge-id="index-to-vod">
+          <rect x="660" y="339" width="30" height="14" rx="3" class="c-mask"/>
+          <text x="675" y="349" class="t-edge-default" font-size="10" font-weight="500" text-anchor="middle">定位</text>
         </g>
-        <g data-detail="context" data-edge-from="transcode" data-edge-to="media-engine" data-edge-label="派生流与中继输出" data-edge-key="10" data-edge-id="transcode-engine">
-          <rect x="808" y="568" width="86.8" height="14" rx="3" class="c-mask"/>
-          <text x="851.4" y="578" class="t-edge-default" font-size="9.4" font-weight="500" text-anchor="middle">派生流与中继输出</text>
-        </g>
-        <g data-detail="context" data-edge-from="recorder" data-edge-to="storage" data-edge-label="片段封装与落盘" data-edge-key="11" data-edge-id="recorder-storage">
-          <rect x="481" y="748" width="77.2" height="14" rx="3" class="c-mask"/>
-          <text x="519.6" y="758" class="t-edge-emphasis" font-size="9.5" font-weight="500" text-anchor="middle">片段封装与落盘</text>
-        </g>
-        <g data-detail="context" data-edge-from="recorder" data-edge-to="database" data-edge-label="录像索引" data-edge-key="12" data-edge-id="recorder-db">
-          <rect x="290.8" y="652" width="48.4" height="14" rx="3" class="c-mask"/>
-          <text x="315" y="662" class="t-edge-default" font-size="10" font-weight="500" text-anchor="middle">录像索引</text>
-        </g>
-        <g data-detail="context" data-edge-from="storage" data-edge-to="files" data-edge-label="原子写入 · 合并 · 清理" data-edge-key="13" data-edge-id="storage-files">
-          <rect x="318.65" y="756" width="115.6" height="14" rx="3" class="c-mask"/>
-          <text x="376.45" y="766" class="t-edge-emphasis" font-size="9" font-weight="500" text-anchor="middle">原子写入 · 合并 · 清理</text>
-        </g>
-        <g data-detail="context" data-edge-from="media-engine" data-edge-to="detector" data-edge-label="RTSP / HTTP-FLV 视频" data-edge-key="14" data-edge-id="engine-detector">
-          <rect x="903" y="572" width="106" height="14" rx="3" class="c-mask"/>
-          <text x="956" y="582" class="t-edge-default" font-size="8.6" font-weight="500" text-anchor="middle">RTSP / HTTP-FLV 视频</text>
-        </g>
-        <g data-detail="context" data-edge-from="detector" data-edge-to="ai" data-edge-label="检测结果 Webhook" data-edge-key="15" data-edge-id="detector-ai">
-          <rect x="1078.6" y="420" width="86.8" height="14" rx="3" class="c-mask"/>
-          <text x="1122" y="430" class="t-edge-dashed" font-size="9" font-weight="500" text-anchor="middle">检测结果 Webhook</text>
-        </g>
-        <g data-detail="context" data-edge-from="api" data-edge-to="ai" data-edge-label="浏览器检测 / AI 配置" data-edge-key="16" data-edge-id="api-ai">
-          <rect x="742" y="207" width="106" height="14" rx="3" class="c-mask"/>
-          <text x="795" y="217" class="t-edge-default" font-size="9" font-weight="500" text-anchor="middle">浏览器检测 / AI 配置</text>
-        </g>
-        <g data-detail="context" data-edge-from="ai" data-edge-to="database" data-edge-label="检测与分析历史" data-edge-key="17" data-edge-id="ai-db">
-          <rect x="987.6" y="354" width="77.2" height="14" rx="3" class="c-mask"/>
-          <text x="1026.2" y="364" class="t-edge-default" font-size="9.5" font-weight="500" text-anchor="middle">检测与分析历史</text>
-        </g>
-        <g data-detail="context" data-edge-from="ai" data-edge-to="llm" data-edge-label="可选多模态分析" data-edge-key="18" data-edge-id="ai-llm">
-          <rect x="1038.8000000000002" y="208" width="77.2" height="14" rx="3" class="c-mask"/>
-          <text x="1077.4" y="218" class="t-edge-dashed" font-size="9.5" font-weight="500" text-anchor="middle">可选多模态分析</text>
-        </g>
-        <g data-detail="context" data-edge-from="home-assistant" data-edge-to="api" data-edge-label="目录 · SSE · 录像 · PTZ" data-edge-key="19" data-edge-id="ha-api">
-          <rect x="529.5999999999999" y="178.375" width="120.39999999999999" height="14" rx="3" class="c-mask"/>
-          <text x="589.8" y="188.375" class="t-edge-default" font-size="8.6" font-weight="500" text-anchor="middle">目录 · SSE · 录像 · PTZ</text>
-        </g>
-        <g data-detail="context" data-edge-from="home-assistant" data-edge-to="media-engine" data-edge-label="RTSP / WHEP 取流" data-edge-key="20" data-edge-id="ha-engine">
-          <rect x="940" y="208" width="86.8" height="14" rx="3" class="c-mask"/>
-          <text x="983.4" y="218" class="t-edge-default" font-size="8.8" font-weight="500" text-anchor="middle">RTSP / WHEP 取流</text>
+        <g data-detail="context" data-edge-from="archive" data-edge-to="vod" data-edge-label="读取分片" data-edge-key="10" data-edge-id="archive-to-vod">
+          <rect x="733.5999999999999" y="280.5" width="48.4" height="14" rx="3" class="c-mask"/>
+          <text x="757.8" y="290.5" class="t-edge-emphasis" font-size="10" font-weight="500" text-anchor="middle">读取分片</text>
         </g>
 
         <!-- Boundary labels (foreground masks keep routes out of titles) -->
@@ -6686,26 +6540,22 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
 
         <!-- Legend -->
         <g data-legend="" data-legend-bridge="">
-          <text x="40" y="922" class="t-primary" font-size="12" font-weight="650">图例</text>
-          <g data-legend-semantic-kind="frontend" data-legend-kind="frontend" data-legend-label="前端" data-legend-x="40" data-legend-baseline="942" data-legend-width="68">
-            <rect x="40" y="933" width="16" height="10" rx="2.5" class="c-frontend" stroke-width="1"/>
-            <text x="62" y="942" class="t-muted" font-size="10" font-weight="500">前端</text>
+          <text x="40" y="424" class="t-primary" font-size="12" font-weight="650">图例</text>
+          <g data-legend-semantic-kind="frontend" data-legend-kind="frontend" data-legend-label="前端" data-legend-x="40" data-legend-baseline="444" data-legend-width="68">
+            <rect x="40" y="435" width="16" height="10" rx="2.5" class="c-frontend" stroke-width="1"/>
+            <text x="62" y="444" class="t-muted" font-size="10" font-weight="500">前端</text>
           </g>
-          <g data-legend-semantic-kind="backend" data-legend-kind="backend" data-legend-label="后端" data-legend-x="130" data-legend-baseline="942" data-legend-width="68">
-            <rect x="130" y="933" width="16" height="10" rx="2.5" class="c-backend" stroke-width="1"/>
-            <text x="152" y="942" class="t-muted" font-size="10" font-weight="500">后端</text>
+          <g data-legend-semantic-kind="backend" data-legend-kind="backend" data-legend-label="后端" data-legend-x="130" data-legend-baseline="444" data-legend-width="68">
+            <rect x="130" y="435" width="16" height="10" rx="2.5" class="c-backend" stroke-width="1"/>
+            <text x="152" y="444" class="t-muted" font-size="10" font-weight="500">后端</text>
           </g>
-          <g data-legend-semantic-kind="database" data-legend-kind="database" data-legend-label="数据库" data-legend-x="220" data-legend-baseline="942" data-legend-width="81">
-            <rect x="220" y="933" width="16" height="10" rx="2.5" class="c-database" stroke-width="1"/>
-            <text x="242" y="942" class="t-muted" font-size="10" font-weight="500">数据库</text>
+          <g data-legend-semantic-kind="database" data-legend-kind="database" data-legend-label="持久化存储" data-legend-x="220" data-legend-baseline="444" data-legend-width="105">
+            <rect x="220" y="435" width="16" height="10" rx="2.5" class="c-database" stroke-width="1"/>
+            <text x="242" y="444" class="t-muted" font-size="10" font-weight="500">持久化存储</text>
           </g>
-          <g data-legend-semantic-kind="cloud" data-legend-kind="cloud" data-legend-label="云服务" data-legend-x="323" data-legend-baseline="942" data-legend-width="81">
-            <rect x="323" y="933" width="16" height="10" rx="2.5" class="c-cloud" stroke-width="1"/>
-            <text x="345" y="942" class="t-muted" font-size="10" font-weight="500">云服务</text>
-          </g>
-          <g data-legend-semantic-kind="external" data-legend-kind="external" data-legend-label="外部系统" data-legend-x="426" data-legend-baseline="942" data-legend-width="93">
-            <rect x="426" y="933" width="16" height="10" rx="2.5" class="c-external" stroke-width="1"/>
-            <text x="448" y="942" class="t-muted" font-size="10" font-weight="500">外部系统</text>
+          <g data-legend-semantic-kind="external" data-legend-kind="external" data-legend-label="外部系统" data-legend-x="347" data-legend-baseline="444" data-legend-width="93">
+            <rect x="347" y="435" width="16" height="10" rx="2.5" class="c-external" stroke-width="1"/>
+            <text x="369" y="444" class="t-muted" font-size="10" font-weight="500">外部系统</text>
           </g>
         </g>
       </svg>
@@ -6910,36 +6760,33 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
       <div class="card">
         <div class="card-header">
           <div class="card-dot cyan"></div>
-          <h3>部署形态</h3>
+          <h3>一路流，多种输出</h3>
         </div>
         <ul>
-          <li>多阶段 Docker 构建：前端产物嵌入 Go 二进制，运行镜像基于 Alpine 并包含 FFmpeg。</li>
-          <li>核心服务支持 CGO_ENABLED=0 单文件运行；/data 持久化数据库、配置和媒体文件。</li>
-          <li>9090、12090、4888、15544 等端口按启用协议开放，不要求全部暴露。</li>
+          <li>摄像头、国标设备或编码器接入后，直播和组录像共用同一路输入。</li>
+          <li>新观众从完整 GOP 开始播放。缓存不完整时等待下一个关键帧。</li>
         </ul>
       </div>
 
       <div class="card">
         <div class="card-header">
           <div class="card-dot emerald"></div>
-          <h3>关键数据边界</h3>
+          <h3>何时写盘</h3>
         </div>
         <ul>
-          <li>业务与媒体分层：NVR 管设备、策略和索引；lal/lalmax 管接入、媒体组与协议转换。</li>
-          <li>录像索引在数据库，实际媒体在文件系统；数据库备份不等于完整录像备份。</li>
-          <li>HTTP JPEG、MJPEG 与仅代理播放的 IPTV 是统一媒体组之外的显式例外。</li>
+          <li>设备在线、流可播放、录像写盘是三个独立状态。</li>
+          <li>调度器根据流状态、录像计划和事件窗口控制写盘，停止写盘不必断开直播。</li>
         </ul>
       </div>
 
       <div class="card">
         <div class="card-header">
           <div class="card-dot violet"></div>
-          <h3>周边与按需能力</h3>
+          <h3>录像与回放</h3>
         </div>
         <ul>
-          <li>MQTT、DLNA、FTP、WebDAV 提供自动化触发、局域网发现和文件访问；SFU 会议为实验能力。</li>
-          <li>site/ 是独立 React 产品与文档站；tools/jtsim 和 tools/sfu-meet 是模拟及实验工具。</li>
-          <li>外部 lalmax、独立 AI 检测器和多模态模型均为可选路径，不改变默认单进程主链路。</li>
+          <li>图中展示内嵌模式的组录像。外置引擎及自适应计划另有录制路径。</li>
+          <li>录像文件保存在磁盘，数据库记录路径和时间范围。备份时需要两者。</li>
         </ul>
       </div>
     </div>
@@ -7006,7 +6853,101 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
         </button>
       </div>
     </details>
-  </footer>
+  <!-- archify-update-notice:start --><style data-archify-update-notice-style="">.archify-update-notice{display:flex;justify-content:center;box-sizing:border-box;width:100%;margin:16px 0 20px;grid-column:1/-1;flex:1 0 100%;font:500 11px/1.45 ui-sans-serif,system-ui,-apple-system,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;letter-spacing:0;text-align:center}
+.page-feedback>.archify-update-notice{margin:0}
+.archify-update-notice[data-header]{position:absolute;width:max-content;margin:0;z-index:10}
+.archify-update-notice__pill{display:flex;flex-wrap:wrap;align-items:center;justify-content:center;column-gap:8px;row-gap:2px;box-sizing:border-box;width:max-content;max-width:calc(100% - 32px);padding:2px 2px 2px 12px;border:1px solid rgba(100,116,139,.30);border-radius:14px;background:rgba(255,255,255,.88);color:#475569}
+.archify-update-notice[data-header] .archify-update-notice__pill{flex-wrap:nowrap;max-width:none;white-space:nowrap}
+.archify-update-notice__link,.archify-update-notice__copy{color:#0f766e;text-decoration:underline;text-underline-offset:2px}
+.archify-update-notice__copy{font:inherit;background:none;border:0;padding:0;cursor:pointer}
+.archify-update-notice__close{display:inline-flex;align-items:center;justify-content:center;width:24px;height:24px;border-radius:999px;color:#64748b;cursor:pointer;font-size:14px;line-height:1}
+.archify-update-notice__close:hover{background:rgba(100,116,139,.16)}
+.archify-update-notice__close:focus-within{outline:2px solid currentColor;outline-offset:1px}
+.archify-update-notice__dismiss{position:absolute;width:1px;height:1px;margin:0;opacity:0;pointer-events:none}
+.archify-update-notice:has(.archify-update-notice__dismiss:checked){display:none}
+html[data-theme="dark"] .archify-update-notice__pill{background:rgba(15,23,42,.80);color:#cbd5e1;border-color:rgba(148,163,184,.28)}
+html[data-theme="dark"] :is(.archify-update-notice__link,.archify-update-notice__copy){color:#5eead4}
+html[data-theme="dark"] .archify-update-notice__close{color:#94a3b8}
+@media (prefers-color-scheme:dark){html:not([data-theme]) .archify-update-notice__pill{background:rgba(15,23,42,.80);color:#cbd5e1;border-color:rgba(148,163,184,.28)}html:not([data-theme]) :is(.archify-update-notice__link,.archify-update-notice__copy){color:#5eead4}}
+html .archify-update-notice[data-header] .archify-update-notice__pill{border-color:color-mix(in srgb,var(--panel-border,#94a3b8) 85%,transparent);background:color-mix(in srgb,var(--panel,#fff) 78%,transparent);box-shadow:0 1px 2px rgba(15,23,42,.04),0 8px 20px -14px rgba(15,23,42,.22);backdrop-filter:blur(12px)}
+html[data-present="true"] .archify-update-notice,html[data-embed="true"] .archify-update-notice{display:none}
+@media (min-width:1080px){html:not([data-present="true"], [data-embed="true"]):has(.archify-update-notice[data-viewer]) .header-row{width:fit-content;max-width:100%}}
+@media print{.archify-update-notice{display:none!important}}</style>
+<div class="archify-update-notice no-print" data-archify-update-notice="" data-installed-version="3.3.4" data-available-version="3.3.5" role="note" aria-label="Archify 更新"><div class="archify-update-notice__pill"><span class="archify-update-notice__text">↑ Archify 3.3.5 可用</span><button class="archify-update-notice__copy" type="button" hidden data-prompt="请帮我把已安装的 Archify 更新到 3.3.5（先确认当前安装方式和范围，再按 https://archify.si/llms.txt 执行更新）。" data-copied-label="已复制，可发给 Agent"><span aria-live="polite">复制更新指令</span></button><a class="archify-update-notice__link" href="https://github.com/tt-a1i/archify/releases/tag/v3.3.5" target="_blank" rel="noopener noreferrer">说明</a><label class="archify-update-notice__close" title="关闭更新提醒"><input class="archify-update-notice__dismiss" type="checkbox" aria-label="关闭更新提醒"><span aria-hidden="true">×</span></label></div><script>(() => {
+  const notice = document.currentScript.parentElement;
+  const copy = notice.querySelector('.archify-update-notice__copy');
+  const label = copy.firstElementChild;
+  const originalLabel = label.textContent;
+  let resetLabel;
+  copy.hidden = false;
+  copy.addEventListener('click', async () => {
+    const prompt = copy.dataset.prompt;
+    try {
+      await navigator.clipboard.writeText(prompt);
+    } catch {
+      const textarea = document.createElement('textarea');
+      textarea.value = prompt;
+      textarea.readOnly = true;
+      textarea.style.cssText = 'position:fixed;inset:0 auto auto 0;opacity:0';
+      document.body.append(textarea);
+      textarea.focus({ preventScroll: true });
+      textarea.select();
+      try {
+        if (!document.execCommand('copy')) return;
+      } catch {
+        return;
+      } finally {
+        textarea.remove();
+        copy.focus({ preventScroll: true });
+      }
+    }
+    label.textContent = copy.dataset.copiedLabel;
+    copy.dataset.copied = 'true';
+    clearTimeout(resetLabel);
+    resetLabel = setTimeout(() => {
+      label.textContent = originalLabel;
+      delete copy.dataset.copied;
+    }, 2000);
+  });
+
+  const header = document.querySelector('.header');
+  const toolbar = document.querySelector('.toolbar');
+  const title = header?.querySelector('h1');
+  const root = document.documentElement;
+  if (!title || !toolbar || root.matches('[data-archify-artifact="explainer"], [data-hosted="explainer"]')) return;
+  const row = title.closest('.header-row') || title;
+  const footer = notice.parentElement;
+  notice.dataset.viewer = '';
+  const wide = matchMedia('(min-width: 1080px)');
+  const pill = notice.firstElementChild;
+  function dock() {
+    if (!notice.isConnected) {
+      observer.disconnect();
+      return;
+    }
+    const box = pill.getBoundingClientRect();
+    if (!box.width) return;
+    const heading = row.getBoundingClientRect();
+    const left = Math.max(heading.right, title.getBoundingClientRect().right) + 12;
+    const right = toolbar.getBoundingClientRect().left - 12;
+    if (!wide.matches || right - left < box.width) {
+      if (notice.hasAttribute('data-header')) {
+        delete notice.dataset.header;
+        footer.append(notice);
+      }
+      return;
+    }
+    notice.style.left = (left + (right - left - box.width) / 2 + scrollX) + 'px';
+    notice.style.top = (heading.top + (heading.height - box.height) / 2 + scrollY) + 'px';
+    if (!notice.hasAttribute('data-header')) {
+      notice.dataset.header = '';
+      document.body.append(notice);
+    }
+  }
+  const observer = new ResizeObserver(() => requestAnimationFrame(dock));
+  for (const element of new Set([root, header, row, title, toolbar, pill])) observer.observe(element);
+})();</script></div><!-- archify-update-notice:end -->
+</footer>
 
   <dialog id="code-analysis-dialog" class="no-print" aria-labelledby="code-analysis-title">
     <header class="analysis-info-header">

@@ -29,18 +29,21 @@ Compose 示例映射了多种可选协议端口。只开放实际需要的端口
 
 ### 2.2 二进制初始化与启动
 
+发布包内可执行文件名可能含平台后缀。请先改名为 `lalmax-nvr`，或在命令中使用解压后的实际名称。
+
 `init` 默认写入当前目录的 `lalmax-nvr.yaml`，而主程序默认读取 `config/lalmax-nvr.yaml`。为避免两个默认路径不一致，应显式传递配置路径：
 
 ```bash
+chmod +x ./lalmax-nvr
+mkdir -p config
 ./lalmax-nvr init \
   --username admin \
-  --password 'replace-with-a-private-password' \
-  --data-dir /var/lib/lalmax-nvr \
+  --data-dir ./data \
   --config config/lalmax-nvr.yaml
 ./lalmax-nvr -config config/lalmax-nvr.yaml
 ```
 
-密码至少 8 个字符。`init` 保存 bcrypt 哈希，不保存该明文密码；已存在的配置文件默认不会被覆盖，`--force` 仅用于明确需要重建配置的场景。
+交互式终端会提示输入密码，至少 8 个字符。使用相对路径时，请始终从同一工作目录启动。`init` 保存 bcrypt 哈希，不保存该明文密码；已存在的配置文件默认不会被覆盖，`--force` 仅用于明确需要重建配置的场景。
 
 ### 2.3 从源码构建
 

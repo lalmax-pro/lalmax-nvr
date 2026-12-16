@@ -240,6 +240,16 @@ Video `duration` is the DTS delta of this access unit from the previous frame. L
 
 Hour merge in `internal/merge` reads segments that are already closed. `merge.Manager` subscribes to `segment.completed`. With `merge.rolling_enabled`, once `rolling_debounce` (default 5s) passes with no newer segment for that id, short files in the current UTC hour are appended to the hour file and moov is rewritten. The periodic pass (`merge.enabled`) backfills older pending segments. A segment must be older than `min_segment_age`, and a window needs at least `min_segments_to_merge` segments. Merge groups by the event's `camera_id`. For the group writer that field is the camera id.
 
+## Shared audio across live playback and recording
+
+The embedded publisher attaches a source frame before protocol fan-out. Recording, HTTP-fMP4 and HLS can read the same AAC output. WHEP viewers can share Opus output. Compatible tracks pass through. A direct RTSP recorder processes its own audio, and a remote engine has independent settings.
+
+- A viewer starts at a complete cached GOP or waits for the next keyframe. The shared processor encodes frames in source order. Readers skip output before their individual start times.
+- Audio starts on the source clock and advances by sample count. At a recording cut the reader collects delayed packets for that segment without flushing other readers. The next segment skips overlapping packets.
+- Republishing or changing the audio configuration resets the state. Readers include muxers and recorders as well as viewers.
+
+See [audiopipe](../../third/lal/pkg/audiopipe/), [source dispatch](../../third/lal/pkg/remux/audio_source.go), [MP4 writing](../../internal/muxer/mp4mux.go) and [audio configuration](configuration.md#mediaaudio_transcode).
+
 ## HLS playback across recording files
 
 Playback and export playlists put recordings with AAC or no audio on one media timeline. Each recording keeps its own init segment, discontinuity, and program date/time. The fragment URLs carry the playlist-specific clock shift; only the fragment decode times change, not the samples or their composition offsets. This prevents clients that do not reset their decoder clock at an HLS discontinuity from dropping media when the next file starts. Playlists that include on-demand G.711-to-AAC conversion still use per-recording clocks.
