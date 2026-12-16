@@ -312,11 +312,11 @@ func (h *Handler) handleGB28181Playback(w http.ResponseWriter, r *http.Request) 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ssrc":      result.SSRC,
 		"stream_id": streamID,
-		"urls":      h.buildGB28181PlayURLs(r.Context(), streamID, "rtp"),
+		"urls":      h.buildGB28181PlayURLs(r.Context(), streamID),
 	})
 }
 
-func (h *Handler) buildGB28181PlayURLs(ctx context.Context, streamID, appName string) []map[string]string {
+func (h *Handler) buildGB28181PlayURLs(ctx context.Context, streamID string) []map[string]string {
 	if h.mediaEngine == nil {
 		return nil
 	}
@@ -325,7 +325,8 @@ func (h *Handler) buildGB28181PlayURLs(ctx context.Context, streamID, appName st
 	for _, protocol := range protocols {
 		playURL, err := h.mediaEngine.BuildPlayURL(ctx, media.PlayURLRequest{
 			StreamID: streamID,
-			AppName:  appName,
+			// lal registers GB RTP input via AddCustomizePubSession in the live app.
+			AppName:  "live",
 			Protocol: protocol,
 		})
 		if err != nil || playURL == nil || playURL.URL == "" {
