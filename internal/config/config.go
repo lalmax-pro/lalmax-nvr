@@ -207,6 +207,7 @@ func (p RecordingProfile) ValidFor(engine RecordingEngine) bool {
 }
 
 type MediaConfig struct {
+	AudioTranscode       bool                        `yaml:"audio_transcode"`
 	RecordingEngine      RecordingEngine             `yaml:"recording_engine,omitempty"`
 	VerifyRecordingStart bool                        `yaml:"verify_recording_start,omitempty"`
 	RecordingProfiles    map[string]RecordingProfile `yaml:"recording_profiles,omitempty"`

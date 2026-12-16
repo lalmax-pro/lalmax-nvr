@@ -156,16 +156,19 @@ type StreamSession struct {
 	StartedAt time.Time
 }
 
+type AudioTranscodeStats = base.AudioTranscodeStats
+
 type StreamInfo struct {
-	StreamID      string
-	AppName       string
-	Active        bool
-	Publisher     *SessionInfo
-	Subscribers   []SessionInfo
-	InFPS         float64
-	AudioCodec    string
-	VideoCodec    string
-	LastFrameTime time.Time
+	StreamID       string
+	AppName        string
+	Active         bool
+	Publisher      *SessionInfo
+	Subscribers    []SessionInfo
+	InFPS          float64
+	AudioTranscode *AudioTranscodeStats
+	AudioCodec     string
+	VideoCodec     string
+	LastFrameTime  time.Time
 }
 
 type SessionInfo struct {

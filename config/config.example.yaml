@@ -40,6 +40,8 @@ storage:
 
 # lal/lalmax media engine configuration.
 media:
+  # G.711 to AAC for MP4, HTTP-fMP4 and HLS. AAC to Opus for WHEP.
+  audio_transcode: false
   mode: "embedded"                         # embedded | http
   # Direct lalmax HTTP playback (WHEP/LL-HLS/fMP4) requires NVR login by default.
   # To allow anonymous browser playback on a TRUSTED LAN only, explicitly set:

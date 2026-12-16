@@ -10,8 +10,10 @@ package remux
 
 import (
 	"encoding/hex"
+	"time"
 
 	"github.com/q191201771/lal/pkg/aac"
+	"github.com/q191201771/lal/pkg/audiopipe"
 	"github.com/q191201771/lal/pkg/avc"
 	"github.com/q191201771/lal/pkg/base"
 	"github.com/q191201771/lal/pkg/hevc"
@@ -51,7 +53,9 @@ type IRtmp2MpegtsRemuxerObserver interface {
 
 // Rtmp2MpegtsRemuxer 输入rtmp流，输出mpegts流
 type Rtmp2MpegtsRemuxer struct {
-	uk string
+	uk             string
+	audioBridge    AACBridge
+	convertedClock audiopipe.SampleClock
 
 	observer        IRtmp2MpegtsRemuxerObserver
 	filter          *rtmp2MpegtsFilter
@@ -123,10 +127,26 @@ func NewRtmp2MpegtsRemuxer(observer IRtmp2MpegtsRemuxerObserver) *Rtmp2MpegtsRem
 //
 // @param msg: msg.Payload 调用结束后，函数内部不会持有这块内存
 func (s *Rtmp2MpegtsRemuxer) FeedRtmpMessage(msg base.RtmpMsg) {
+	if msg.Header.MsgTypeId == base.RtmpTypeIdAudio && len(msg.Payload) < 2 {
+		return
+	}
+	if audiopipe.Enabled() {
+		s.audioBridge.Push(msg, s.filter.Push)
+		return
+	}
+	if s.audioBridge.Active() {
+		// A stale ASC would make every subsequent IDR wait for cached AAC.
+		s.audioBridge.Finish(s.filter.Push)
+		s.FlushAudio()
+		s.ascCtx = nil
+		s.convertedClock = audiopipe.SampleClock{}
+		s.filter.setAudioCodec(-1)
+	}
 	s.filter.Push(msg)
 }
 
 func (s *Rtmp2MpegtsRemuxer) Dispose() {
+	s.audioBridge.Finish(s.filter.Push)
 	s.FlushAudio()
 }
 
@@ -409,6 +429,11 @@ func (s *Rtmp2MpegtsRemuxer) feedAudio(msg base.RtmpMsg) {
 
 	pts := uint64(msg.Header.TimestampAbs) * 90
 	if msg.AudioCodecId() == base.RtmpSoundFormatAac {
+		if s.audioBridge.Active() {
+			// Each converted AAC-LC frame spans exactly 1920 PES ticks.
+			tick := s.convertedClock.Advance(time.Duration(msg.Dts())*time.Millisecond, audiopipe.Rate, 1024)
+			pts = uint64(tick) * 90000 / audiopipe.Rate
+		}
 		if !s.audioCacheEmpty() && s.audioCacheFirstFramePts+maxAudioCacheDelayByAudio < pts {
 			s.FlushAudio()
 		}
@@ -417,7 +442,7 @@ func (s *Rtmp2MpegtsRemuxer) feedAudio(msg base.RtmpMsg) {
 			s.audioCacheFirstFramePts = pts
 		}
 
-		adtsHeader := s.ascCtx.PackAdtsHeader(int(msg.Header.MsgLen - 2))
+		adtsHeader := s.ascCtx.PackAdtsHeader(len(msg.Payload) - 2)
 		s.audioCacheFrames = append(s.audioCacheFrames, adtsHeader...)
 		s.audioCacheFrames = append(s.audioCacheFrames, msg.Payload[2:]...)
 	} else {
@@ -463,6 +488,13 @@ func (s *Rtmp2MpegtsRemuxer) resetVideoOutBuffer() {
 }
 
 func (s *Rtmp2MpegtsRemuxer) onFrame(frame *mpegts.Frame) {
+	// Converted AAC trails video while the encoder fills a frame. Drain the
+	// preceding PES before the IDR opens the next TS fragment. Compare the
+	// two source timestamps before the timestamp filter rebases either one.
+	if frame.Sid == mpegts.StreamIdVideo && frame.Key && s.opened && s.audioBridge.Active() &&
+		!s.audioCacheEmpty() && s.audioCacheFirstFramePts < frame.Dts {
+		s.FlushAudio()
+	}
 	//Log.Debugf("in frame=%s", frame.DebugString())
 	s.timestampFilter.Do(frame)
 	//Log.Debugf("ou frame=%s", frame.DebugString())
@@ -480,7 +512,7 @@ func (s *Rtmp2MpegtsRemuxer) onFrame(frame *mpegts.Frame) {
 		//  (收到过音频seq header && fragment没有打开) || 说明 音视频都有，且都已ready
 		//  (收到过音频seq header && fragment已经打开 && 音频缓存数据不为空) 说明 为什么音频缓存需不为空？
 		// )
-		boundary = frame.Key && (!s.audioSeqHeaderCached() || !s.opened || !s.audioCacheEmpty())
+		boundary = frame.Key && (s.audioBridge.Active() || !s.audioSeqHeaderCached() || !s.opened || !s.audioCacheEmpty())
 	}
 
 	if boundary {

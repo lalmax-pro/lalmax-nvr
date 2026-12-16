@@ -91,7 +91,11 @@ func NewServerCommandSession(observer IServerCommandSessionObserver, conn net.Co
 }
 
 func (session *ServerCommandSession) RunLoop() error {
-	return session.runCmdLoop()
+	err := session.runCmdLoop()
+	if session.pubSession != nil {
+		session.pubSession.baseInSession.drainPublisher()
+	}
+	return err
 }
 
 func (session *ServerCommandSession) Dispose() error {

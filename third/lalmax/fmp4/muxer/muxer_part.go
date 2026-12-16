@@ -1,6 +1,10 @@
 package muxer
 
-import "time"
+import (
+	"time"
+
+	"github.com/q191201771/lal/pkg/audiopipe"
+)
 
 func durationGoToMp4(v time.Duration, timeScale uint32) uint64 {
 	timeScale64 := uint64(timeScale)
@@ -82,7 +86,7 @@ func (p *MuxerPart) Encode(lastSampleDuration time.Duration, end bool) error {
 	if p.AudioSamples != nil {
 		part.Tracks = append(part.Tracks, &PartTrack{
 			ID:       1 + len(part.Tracks),
-			BaseTime: durationGoToMp4(p.audioStartDTS, p.audioTimeScale),
+			BaseTime: uint64(audiopipe.Ticks(p.audioStartDTS, int(p.audioTimeScale))),
 			Samples:  p.AudioSamples,
 		})
 	}

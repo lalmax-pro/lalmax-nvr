@@ -8,6 +8,7 @@ import (
 	"github.com/q191201771/lalmax/fmp4/hls"
 
 	"github.com/q191201771/lal/pkg/base"
+	"github.com/q191201771/lal/pkg/remux"
 	"github.com/q191201771/naza/pkg/nazalog"
 )
 
@@ -55,6 +56,7 @@ type Group struct {
 	lifecycleMux   sync.RWMutex
 	stopOnce       sync.Once
 	msgMux         sync.Mutex
+	audioSource    remux.AudioSource
 	activeHookSent bool
 	hasVideo       bool
 	closed         atomic.Bool
@@ -183,6 +185,7 @@ func (group *Group) OnMsg(msg base.RtmpMsg) {
 	defer group.lifecycleMux.RUnlock()
 
 	group.msgMux.Lock()
+	group.audioSource.Attach(&msg)
 	if group.hlssvr != nil {
 		group.hlssvr.OnMsgWithAppName(group.key.AppName, group.key.StreamName, msg)
 	}
@@ -258,6 +261,7 @@ func (group *Group) OnStop() {
 	group.stopOnce.Do(func() {
 		group.lifecycleMux.Lock()
 		group.closed.Store(true)
+		group.audioSource.End()
 
 		if group.hlssvr != nil {
 			group.hlssvr.OnStopWithAppName(group.key.AppName, group.key.StreamName)
@@ -326,6 +330,12 @@ func (group *Group) AddSubscriberWithSnapshot(info SubscriberInfo, subscriber Su
 		return nil, false
 	}
 	snapshot := group.getGopReplayMessages()
+	for _, msg := range snapshot {
+		if msg.IsVideoKeyNalu() {
+			state.hasSendVideo = true
+			break
+		}
+	}
 	group.consumers.Store(info.SubscriberID, state)
 	group.msgMux.Unlock()
 	nazalog.Infof("AddSubscriberWithSnapshot, streamKey:%s, subscriberId:%s, replayMsgs:%d",
@@ -621,7 +631,8 @@ func (group *Group) getGopReplayMessages() []base.RtmpMsg {
 	defer group.gopCacheMux.RUnlock()
 
 	gopCount := group.gopCache.GetGopCount()
-	if gopCount == 0 {
+	start := group.gopCache.replayStart()
+	if start == gopCount {
 		return nil
 	}
 
@@ -632,8 +643,13 @@ func (group *Group) getGopReplayMessages() []base.RtmpMsg {
 	if v := group.gopCache.audioheader; v != nil && v.IsAacSeqHeader() {
 		msgs = append(msgs, v.Clone())
 	}
-	for i := 0; i < gopCount; i++ {
+	announced := false
+	for i := start; i < gopCount; i++ {
 		for _, item := range group.gopCache.GetGopDataAt(i) {
+			if !announced && item.Audio != nil {
+				item.Audio.MarkReplay()
+				announced = true
+			}
 			msgs = append(msgs, item.Clone())
 		}
 	}

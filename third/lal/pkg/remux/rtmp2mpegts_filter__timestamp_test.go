@@ -38,12 +38,12 @@ func TestRtmp2MpegtsTimestampFilter_Do(t *testing.T) {
 		{Sid: mpegts.StreamIdVideo, Dts: 7200, Cts: 200, Pts: 25200},
 		{Sid: mpegts.StreamIdVideo, Dts: 10800, Cts: 80, Pts: 18000},
 		{Sid: mpegts.StreamIdVideo, Dts: 14400, Cts: 0, Pts: 14400},
-		{Sid: mpegts.StreamIdAudio, Dts: 0, Cts: 0, Pts: 0},
+		{Sid: mpegts.StreamIdAudio, Dts: 3060, Cts: 0, Pts: 3060},
 		{Sid: mpegts.StreamIdVideo, Dts: 18000, Cts: 40, Pts: 21600},
 		{Sid: mpegts.StreamIdVideo, Dts: 21600, Cts: 200, Pts: 39600},
 		{Sid: mpegts.StreamIdVideo, Dts: 25200, Cts: 80, Pts: 32400},
 		{Sid: mpegts.StreamIdVideo, Dts: 28800, Cts: 0, Pts: 28800},
-		{Sid: mpegts.StreamIdAudio, Dts: 14670, Cts: 0, Pts: 14670},
+		{Sid: mpegts.StreamIdAudio, Dts: 17730, Cts: 0, Pts: 17730},
 		{Sid: mpegts.StreamIdVideo, Dts: 32400, Cts: 0, Pts: 36000},
 	}
 

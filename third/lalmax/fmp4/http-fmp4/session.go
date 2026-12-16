@@ -31,6 +31,8 @@ type HttpFmp4Session struct {
 	group        *maxlogic.Group
 	subscriberId string
 
+	live             chan base.RtmpMsg
+	done             chan struct{}
 	rtmp2Fmp4Remuxer *muxer.Rtmp2Fmp4Remuxer
 	w                gin.ResponseWriter
 	conn             connection.Connection
@@ -44,7 +46,8 @@ func NewHttpFmp4Session(appName, streamid string) *HttpFmp4Session {
 	u, _ := uuid.NewV4()
 
 	session := &HttpFmp4Session{
-		appName:      appName,
+		appName: appName,
+		live:    make(chan base.RtmpMsg, wChanSize), done: make(chan struct{}),
 		streamid:     streamid,
 		subscriberId: u.String(),
 		log:          nazalog.WithPrefix(u.String()),
@@ -62,7 +65,7 @@ func (session *HttpFmp4Session) OnInitFmp4(init []byte) {
 
 func (session *HttpFmp4Session) OnFmp4Packets(currentPart *muxer.MuxerPart, lastSampleDuration time.Duration, end bool, isVideo bool) {
 	if currentPart != nil {
-		if err := currentPart.Encode(lastSampleDuration, end); err == nil {
+		if end || currentPart.Encode(lastSampleDuration, false) == nil {
 			session.conn.Write(currentPart.Bytes())
 		}
 	}
@@ -74,7 +77,10 @@ func (session *HttpFmp4Session) Dispose() error {
 func (session *HttpFmp4Session) dispose() error {
 	var retErr error
 	session.disposeOnce.Do(func() {
-		session.OnStop()
+		close(session.done)
+		if session.group != nil {
+			session.group.RemoveSubscriber(session.subscriberId)
+		}
 		if session.conn == nil {
 			retErr = base.ErrSessionNotStarted
 			return
@@ -113,20 +119,25 @@ func (session *HttpFmp4Session) handleSession(c *gin.Context) {
 	}
 	session.conn = connection.New(conn, func(option *connection.Option) {
 		option.ReadBufSize = readBufSize
-		option.WriteChanSize = wChanSize
+		option.WriteTimeoutMs = 5000
 	})
 	if err = session.writeHttpHeader(session.w.Header()); err != nil {
 		nazalog.Errorf("session writeHttpHeader. err=%+v", err)
+		session.dispose()
 		return
 	}
-	session.group.AddSubscriber(maxlogic.SubscriberInfo{
+	snapshot, ok := session.group.AddSubscriberWithSnapshot(maxlogic.SubscriberInfo{
 		SubscriberID: session.subscriberId,
 		Protocol:     maxlogic.SubscriberProtocolHTTPFMP4,
 	}, session)
-
+	if !ok {
+		session.dispose()
+		return
+	}
+	go session.run(snapshot)
 	go func() {
 		readBuf := make([]byte, 1024)
-		_, err = session.conn.Read(readBuf)
+		_, _ = session.conn.Read(readBuf)
 		session.dispose()
 	}()
 
@@ -161,14 +172,46 @@ func (session *HttpFmp4Session) write(buf []byte) (err error) {
 	return err
 }
 func (session *HttpFmp4Session) OnMsg(msg base.RtmpMsg) {
-	if session.rtmp2Fmp4Remuxer != nil {
-		session.rtmp2Fmp4Remuxer.FeedRtmpMessage(msg)
+	// Group serializes OnMsg and OnStop. Never block its publisher.
+	select {
+	case <-session.done:
+	case session.live <- msg.Clone():
+	default:
+		session.log.Warnf("HTTP-fMP4 subscriber queue full")
+		session.dispose()
 	}
 }
 
 func (session *HttpFmp4Session) OnStop() {
-	if session.group != nil {
-		session.group.RemoveSubscriber(session.subscriberId)
+	close(session.live)
+}
+
+// Only this goroutine owns the remuxer and writes media. Drain queued live
+// frames after the atomic GOP snapshot, including on a normal source EOF.
+func (session *HttpFmp4Session) run(snapshot []base.RtmpMsg) {
+	defer session.dispose()
+	m := session.rtmp2Fmp4Remuxer
+	defer m.Dispose()
+	for _, msg := range snapshot {
+		select {
+		case <-session.done:
+			return
+		default:
+		}
+		m.FeedRtmpMessage(msg)
+	}
+	snapshot = nil
+	for {
+		select {
+		case <-session.done:
+			return
+		case msg, ok := <-session.live:
+			if !ok {
+				m.FlushLastSegment()
+				return
+			}
+			m.FeedRtmpMessage(msg)
+		}
 	}
 }
 

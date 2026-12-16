@@ -17,6 +17,7 @@ import (
 	"github.com/lalmax-pro/lalmax-nvr/internal/muxer"
 	"github.com/lalmax-pro/lalmax-nvr/internal/observability"
 	"github.com/lalmax-pro/lalmax-nvr/internal/storage"
+	"github.com/q191201771/lal/pkg/audiopipe"
 	"github.com/q191201771/lal/pkg/base"
 	"go.opentelemetry.io/otel/attribute"
 )
@@ -600,12 +601,16 @@ func (s *recSession) writeAudio(msg base.RtmpMsg, af audioFrame) {
 	if af.codec == "aac" && s.aacClock.rate != 0 {
 		duration = s.aacClock.next()
 	}
-	if err := s.mux.WriteTimedSample(s.audioTrack, af.frame, dts, dts, duration); err != nil {
+	if err := s.mux.WriteSourceAudio(s.audioTrack, af.frame, dts, duration, msg.Audio); err != nil {
+		if errors.Is(err, audiopipe.ErrDiscontinuity) {
+			s.breakAudio("audio_discontinuity")
+			return
+		}
 		s.writeErr = err
 		slog.Error("group recorder failed to write audio", "camera_id", s.cameraID, "error", err)
 	} else {
 		if s.audioSamples == 0 {
-			s.obs.Mark("audio", s.audioTrackCodec)
+			s.obs.Mark("audio", s.mux.OutputAudioCodec(s.audioTrackCodec))
 		}
 		s.audioSamples++
 	}
@@ -640,10 +645,11 @@ func (s *recSession) openSegment() (retErr error) {
 	if err != nil {
 		return err
 	}
-	m := muxer.NewMP4Muxer(tempPath)
+	m := muxer.NewRecordingMuxer(tempPath)
 	var trackID int
 	if s.audioOnly {
-		// The first media packet supplies the audio track.
+		// The index describes the stored codec. Admission uses the input.
+		s.codec = m.OutputAudioCodec(s.codec)
 	} else if s.codec == string(model.FormatH265) {
 		trackID, err = m.AddH265Track(s.vps, s.sps, s.pps)
 	} else {
@@ -703,15 +709,6 @@ func (s *recSession) closeSegment() {
 	if start.IsZero() {
 		start = s.segStart
 	}
-	duration := s.mux.IndexDuration()
-	if s.source != nil {
-
-		s.source.TailEstimated = !s.audioOnly && !s.tailKnown
-		if !s.audioOnly {
-			s.source.Clock = "mapped_dts"
-		}
-		snapshotTracks(s.source, s.mux, rawPending)
-	}
 	codec := s.codec
 	if err := s.mux.Close(); err != nil {
 		finalizeErr = err
@@ -720,6 +717,14 @@ func (s *recSession) closeSegment() {
 		os.Remove(tempPath)
 		s.resetSegment()
 		return
+	}
+	duration := s.mux.IndexDuration()
+	if s.source != nil {
+		s.source.TailEstimated = !s.audioOnly && !s.tailKnown
+		if !s.audioOnly {
+			s.source.Clock = "mapped_dts"
+		}
+		snapshotTracks(s.source, s.mux, rawPending)
 	}
 	if rawPending {
 		s.obs.Mark("audio", "g726")

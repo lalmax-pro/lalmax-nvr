@@ -583,6 +583,25 @@ HLS playback is independent of recording pulls: disabling `hls.enabled` or using
 
 ## Media Engine Configuration
 
+### `media.audio_transcode`
+
+Enable **Settings → General → Audio transcoding** and save. This boolean defaults to `false`. The settings API accepts `{"media":{"audio_transcode":true}}` in a partial `PUT /api/settings` request.
+
+- When disabled, new MP4 recordings preserve G.711 as `alaw` or `ulaw`. HTTP-fMP4 and HLS omit G.711, and WHEP omits AAC.
+- When enabled, PCMA and PCMU become 48 kHz mono AAC-LC for MP4 recordings, HTTP-fMP4, HLS TS, fMP4 HLS and LL-HLS. AAC becomes Opus for WHEP when the client offers Opus. Compatible audio passes through. Audio conversion is lossy.
+- For each embedded publisher, recordings, HTTP-fMP4 and HLS share AAC output. WHEP viewers share Opus output. Encoders stay available for two seconds after the last consumer leaves. Republishing or changing the source audio configuration starts a new conversion. Direct RTSP recordings run independently.
+- New viewers reuse the cached GOP and its encoded audio on the source timeline. A truncated GOP requires a fresh keyframe. Packaging, encryption and network I/O still incur costs per viewer.
+- The next recording segment uses the new setting. Reconnect HTTP-fMP4 and WHEP viewers. HLS playlists may need reloading after the next segment boundary. Existing files are unchanged.
+- The switch controls local recording and the embedded media engine. An external lalmax instance manages its own live output. G.711 in FLV is treated as 8 kHz mono. Direct RTSP recording supports mono G.711 from 8 to 48 kHz at integer ratios to 48 kHz.
+
+#### Monitoring shared audio
+
+Stream details and stream lists include an optional `audio_transcode` object after a conversion request. Open **Shared audio transcoding** on the stream details page. Counters reset on a new publisher or audio configuration.
+
+- Active encoders include encoders pending release. Consumers include viewers, recorders and muxers. Embedded HTTP-TS can keep the AAC encoder active for its GOP cache even with no viewers.
+- Input DTS difference is the latest source audio DTS minus the latest source video DTS in milliseconds. It varies with packet interleaving. Check the output or the player to evaluate perceived sync. Audio-only streams omit this field.
+- Starts and conversion errors count shared codec events. G.711 padding, overlap trimming and duplicate drops count affected input frames once, even if multiple viewers replay a GOP.
+
 ### `media.mode`
 - **Type**: string
 - **Default**: `"embedded"`

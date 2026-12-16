@@ -681,14 +681,15 @@ type rtpPubPayload struct {
 }
 
 type groupPayload struct {
-	StreamName            string           `json:"stream_name"`
-	AppName               string           `json:"app_name"`
-	AudioCodec            string           `json:"audio_codec"`
-	VideoCodec            string           `json:"video_codec"`
-	Pub                   sessionPayload   `json:"pub"`
-	Subs                  []sessionPayload `json:"subs"`
-	Pull                  sessionPayload   `json:"pull"`
-	LastVideoFrameUnixSec int64            `json:"last_video_frame_unix_sec"`
+	StreamName            string               `json:"stream_name"`
+	AppName               string               `json:"app_name"`
+	AudioTranscode        *AudioTranscodeStats `json:"audio_transcode,omitempty"`
+	AudioCodec            string               `json:"audio_codec"`
+	VideoCodec            string               `json:"video_codec"`
+	Pub                   sessionPayload       `json:"pub"`
+	Subs                  []sessionPayload     `json:"subs"`
+	Pull                  sessionPayload       `json:"pull"`
+	LastVideoFrameUnixSec int64                `json:"last_video_frame_unix_sec"`
 	FPS                   []struct {
 		UnixSec int64   `json:"unix_sec"`
 		V       float64 `json:"v"`
@@ -701,7 +702,7 @@ type groupPayload struct {
 func groupToStreamInfo(group groupPayload) StreamInfo {
 	isPubActive := group.Pub.SessionID != "" || group.Pub.ID != ""
 	isPullActive := group.Pull.SessionID != "" || group.Pull.ID != ""
-	info := StreamInfo{StreamID: group.StreamName, AppName: group.AppName, Active: isPubActive || isPullActive, AudioCodec: group.AudioCodec, VideoCodec: group.VideoCodec}
+	info := StreamInfo{StreamID: group.StreamName, AppName: group.AppName, Active: isPubActive || isPullActive, AudioCodec: group.AudioCodec, AudioTranscode: group.AudioTranscode, VideoCodec: group.VideoCodec}
 	if group.LastVideoFrameUnixSec > 0 {
 		info.LastFrameTime = time.Unix(group.LastVideoFrameUnixSec, 0)
 	}

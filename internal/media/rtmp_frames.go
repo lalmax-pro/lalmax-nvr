@@ -172,6 +172,7 @@ func rtmpAudioToFrames(msg base.RtmpMsg) []MediaFrame {
 		return []MediaFrame{{
 			Kind:  FrameAudio,
 			Codec: codec,
+			Audio: msg.Audio,
 			PTS:   pts,
 			Data:  append([]byte(nil), msg.Payload[1:]...),
 		}}

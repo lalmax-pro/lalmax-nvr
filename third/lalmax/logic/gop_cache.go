@@ -49,7 +49,11 @@ func (c *GopCache) Feed(msg base.RtmpMsg) {
 		}
 		if msg.AudioCodecId() == base.RtmpSoundFormatG711A || msg.AudioCodecId() == base.RtmpSoundFormatG711U || msg.AudioCodecId() == base.RtmpSoundFormatOpus {
 			if c.audioheader == nil || c.audioheader.AudioCodecId() != msg.AudioCodecId() {
+				if c.audioheader != nil {
+					c.Clear()
+				}
 				m := msg.Clone()
+				m.Audio = nil
 				c.audioheader = &m
 			}
 		}
@@ -90,6 +94,8 @@ func (c *GopCache) feedLastGop(msg base.RtmpMsg) {
 	idx := (c.last - 1 + c.gopSize) % c.gopSize
 	if c.singleGopMaxFrameNum == 0 || c.data[idx].size() < c.singleGopMaxFrameNum {
 		c.data[idx].feed(msg)
+	} else {
+		c.data[idx].truncated = true
 	}
 }
 
@@ -113,6 +119,17 @@ func (c *GopCache) GetGopCount() int {
 	return (c.last + c.gopSize - c.first) % c.gopSize
 }
 
+// A truncated GOP cannot be followed by live delta frames. Replay
+// only complete GOPs after the last hole or wait for the next IDR.
+func (c *GopCache) replayStart() int {
+	for i := c.GetGopCount() - 1; i >= 0; i-- {
+		if c.data[(c.first+i)%c.gopSize].truncated {
+			return i + 1
+		}
+	}
+	return 0
+}
+
 func (c *GopCache) GetGopDataAt(pos int) []base.RtmpMsg {
 	if pos >= c.GetGopCount() || pos < 0 {
 		return nil
@@ -122,7 +139,8 @@ func (c *GopCache) GetGopDataAt(pos int) []base.RtmpMsg {
 
 // clear 保留底层容量用于复用；release 用于码流头变化时释放旧 payload。
 type Gop struct {
-	data []base.RtmpMsg
+	data      []base.RtmpMsg
+	truncated bool
 }
 
 func (g *Gop) feed(msg base.RtmpMsg) {
@@ -130,6 +148,7 @@ func (g *Gop) feed(msg base.RtmpMsg) {
 }
 
 func (g *Gop) clear() {
+	g.truncated = false
 	if len(g.data) == 0 {
 		return
 	}
@@ -140,6 +159,7 @@ func (g *Gop) clear() {
 }
 
 func (g *Gop) release() {
+	g.truncated = false
 	g.data = nil
 }
 

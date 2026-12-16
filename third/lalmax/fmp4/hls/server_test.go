@@ -6,6 +6,8 @@ import (
 	"testing"
 
 	"github.com/gin-gonic/gin"
+	"github.com/q191201771/lal/pkg/audiopipe"
+	"github.com/q191201771/lal/pkg/base"
 	lalmaxconfig "github.com/q191201771/lalmax/config"
 	"github.com/stretchr/testify/require"
 )
@@ -60,4 +62,38 @@ func TestHlsServer_SetEnabled_StopsSessions(t *testing.T) {
 	})
 	require.Equal(t, 0, count)
 	require.False(t, svr.conf.Enable)
+}
+
+func TestAudioTranscodeHLSReload(t *testing.T) {
+	defer audiopipe.SetEnabled(audiopipe.Enabled())
+	audiopipe.SetEnabled(false)
+	svr := &HlsServer{conf: lalmaxconfig.Fmp4HlsConfig{Enable: true}}
+	defer svr.cleanInvalidSessions()
+	audio := base.RtmpMsg{Header: base.RtmpHeader{MsgTypeId: base.RtmpTypeIdAudio}, Payload: make([]byte, 161)}
+	audio.Payload[0] = 0x82
+	svr.NewHlsSession("g711")
+	defer svr.OnStop("g711")
+	svr.OnMsg("g711", audio)
+	old, _ := svr.getSession("", "g711")
+	svr.NewHlsSession("aac")
+	defer svr.OnStop("aac")
+	header := audio
+	header.Payload = []byte{0xaf, 0, 0x11, 0x88}
+	svr.OnMsg("aac", header)
+	native, _ := svr.getSession("", "aac")
+	for _, on := range []bool{true, false, true} {
+		audiopipe.SetEnabled(on)
+		for i := 0; i < 32; i++ {
+			svr.OnMsg("g711", audio)
+			audio.Header.TimestampAbs += 20
+		}
+		next, _ := svr.getSession("", "g711")
+		require.NotSame(t, old, next)
+		require.Equal(t, on, next.audioTrack != nil)
+		require.Equal(t, on, next.convert)
+		old = next
+		svr.OnMsg("aac", header)
+		same, _ := svr.getSession("", "aac")
+		require.Same(t, native, same)
+	}
 }

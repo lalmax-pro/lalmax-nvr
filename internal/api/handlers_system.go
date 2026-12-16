@@ -23,6 +23,7 @@ import (
 	"github.com/lalmax-pro/lalmax-nvr/internal/dlna"
 	"github.com/lalmax-pro/lalmax-nvr/internal/media"
 	"github.com/lalmax-pro/lalmax-nvr/internal/model"
+	"github.com/q191201771/lal/pkg/audiopipe"
 	"github.com/shirou/gopsutil/v4/cpu"
 	"github.com/shirou/gopsutil/v4/mem"
 	gopsutilnet "github.com/shirou/gopsutil/v4/net"
@@ -574,6 +575,7 @@ func (h *Handler) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 	}
 
 	values := map[string]any{
+		"media": map[string]any{"audio_transcode": h.config.Media.AudioTranscode},
 		"cleanup": map[string]any{
 			"retention_days":         h.config.Cleanup.RetentionDays,
 			"check_interval":         h.config.Cleanup.CheckInterval,
@@ -620,6 +622,9 @@ func (h *Handler) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
+		Media *struct {
+			AudioTranscode *bool `json:"audio_transcode"`
+		} `json:"media"`
 		Cleanup *struct {
 			RetentionDays        *int    `json:"retention_days"`
 			DiskThresholdPercent *int    `json:"disk_threshold_percent"`
@@ -672,9 +677,18 @@ func (h *Handler) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "config not available")
 		return
 	}
+	previousAudio := h.config.Media.AudioTranscode
 	previousCleanup, previousDLNA, previousWebDAV, previousObservability := h.config.Cleanup, h.config.DLNA, h.config.WebDAV, h.config.Observability
 	configCommitted := false
-	defer func() { if !configCommitted { h.config.Cleanup, h.config.DLNA, h.config.WebDAV, h.config.Observability = previousCleanup, previousDLNA, previousWebDAV, previousObservability } }()
+	defer func() {
+		if !configCommitted {
+			h.config.Media.AudioTranscode = previousAudio
+			h.config.Cleanup, h.config.DLNA, h.config.WebDAV, h.config.Observability = previousCleanup, previousDLNA, previousWebDAV, previousObservability
+		}
+	}()
+	if body.Media != nil && body.Media.AudioTranscode != nil {
+		h.config.Media.AudioTranscode = *body.Media.AudioTranscode
+	}
 	// Update cleanup settings
 	if body.Cleanup != nil {
 		if body.Cleanup.RetentionDays != nil {
@@ -779,6 +793,7 @@ func (h *Handler) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 	// Persist config to disk (with conflict detection)
 	if !h.saveConfigLocked(w) { return }
 	configCommitted = true
+	audiopipe.SetEnabled(h.config.Media.AudioTranscode)
 	h.localVideos.authMu.Unlock()
 	configLocked = false
 	if body.Observability != nil && body.Observability.LocalTraceEnabled != nil && h.localTraceApply != nil {
@@ -1505,6 +1520,7 @@ func (h *Handler) saveConfigLocked(w http.ResponseWriter) bool {
 // authorizer before concurrent local-video provisioning can resume.
 func (h *Handler) installReloadedConfigLocked(cfg *config.Config) {
 	h.config = cfg
+	audiopipe.SetEnabled(cfg.Media.AudioTranscode)
 	if updater, ok := h.banMgr.(interface{ SetRTMPStreamKeys(map[string]string) }); ok {
 		updater.SetRTMPStreamKeys(cfg.RTMP.StreamKeys)
 	}

@@ -437,3 +437,18 @@ func TestRTPStopRecognizesOnlyExactMediaNotFoundCode(t *testing.T) {
 	require.False(t, IsRTPReceiveSessionNotFound(fmt.Errorf("lalmax error 1003: rtp pub session not found")))
 	require.False(t, IsRTPReceiveSessionNotFound(fmt.Errorf("backend unavailable: %w", context.DeadlineExceeded)))
 }
+
+func TestGroupToStreamInfoAudioTranscode(t *testing.T) {
+	var group groupPayload
+	require.NoError(t, json.Unmarshal([]byte(`{"stream_name":"one","audio_transcode":{"input_codec":"PCMU","output_codec":"AAC","readers":8,"encoders":1,"source_av_offset_ms":0,"errors":2}}`), &group))
+	stats := groupToStreamInfo(group).AudioTranscode
+	require.NotNil(t, stats)
+	require.Equal(t, "PCMU", stats.InputCodec)
+	require.Equal(t, "AAC", stats.OutputCodec)
+	require.Equal(t, 8, stats.Readers)
+	require.Equal(t, 1, stats.Encoders)
+	require.Equal(t, uint64(2), stats.Errors)
+	require.NotNil(t, stats.SourceAVOffsetMS)
+	require.Zero(t, *stats.SourceAVOffsetMS)
+	require.Nil(t, groupToStreamInfo(groupPayload{}).AudioTranscode)
+}

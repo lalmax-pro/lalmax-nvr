@@ -55,6 +55,7 @@ import (
 	"github.com/lalmax-pro/lalmax-nvr/internal/transcode"
 	"github.com/lalmax-pro/lalmax-nvr/internal/voip"
 	_ "github.com/lalmax-pro/lalmax-nvr/internal/xiaomi"
+	"github.com/q191201771/lal/pkg/audiopipe"
 	lalmaxserver "github.com/q191201771/lalmax/server"
 )
 
@@ -703,6 +704,7 @@ func NewApp(cfg *config.Config, configPath string) (_ *App, errResult error) {
 	}
 	internalMediaToken := hex.EncodeToString(internalTokenBytes)
 
+	audiopipe.SetEnabled(cfg.Media.AudioTranscode)
 	// Create media engine with ban manager's auth for proactive rejection
 	engine, err := newMediaEngine(cfg, internalMediaToken,
 		lalmaxserver.WithAuthentication(a.banMgr),

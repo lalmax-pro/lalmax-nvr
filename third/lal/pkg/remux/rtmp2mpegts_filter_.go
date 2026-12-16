@@ -63,6 +63,10 @@ func newRtmp2MpegtsFilter(maxMsgSize int, observer iRtmp2MpegtsFilterObserver) *
 // @param msg: 函数调用结束后，内部不持有该内存块
 func (q *rtmp2MpegtsFilter) Push(msg base.RtmpMsg) {
 	if q.done {
+		// A late audio header can arrive after the video-only probe window.
+		if len(msg.Payload) >= 2 && msg.IsAacSeqHeader() {
+			q.setAudioCodec(int(base.RtmpSoundFormatAac))
+		}
 		q.observer.onPop(msg)
 		return
 	}
@@ -88,6 +92,16 @@ func (q *rtmp2MpegtsFilter) Push(msg base.RtmpMsg) {
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
+
+func (q *rtmp2MpegtsFilter) setAudioCodec(codec int) {
+	if codec == q.audioCodecId {
+		return
+	}
+	q.audioCodecId = codec
+	if q.done {
+		q.observer.onPatPmt(append(mpegts.PackPat(), mpegts.PackPmt(q.videoCodecId, codec)...))
+	}
+}
 
 func (q *rtmp2MpegtsFilter) drain() {
 	patpmt := mpegts.PackPat()

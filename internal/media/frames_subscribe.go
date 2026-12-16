@@ -2,6 +2,7 @@ package media
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 	"sync/atomic"
@@ -54,8 +55,12 @@ func (s *embeddedFrameSub) OnMsg(msg base.RtmpMsg) {
 	}
 }
 
+// ErrStreamStopped signals publisher EOF. The converter still drains accepted
+// messages and closes Frames after delivering the final audio/video packets.
+var ErrStreamStopped = errors.New("media stream stopped")
+
 func (s *embeddedFrameSub) OnStop() {
-	s.finish(fmt.Errorf("media stream stopped"))
+	s.finish(ErrStreamStopped)
 }
 
 func (s *embeddedFrameSub) finish(err error) {

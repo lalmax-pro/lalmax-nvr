@@ -141,7 +141,7 @@ func (enc *H264RtpEncoder) Encode(msg base.RtmpMsg) ([]*rtp.Packet, error) {
 	}
 
 	avpacket := base.AvPacket{
-		Timestamp: int64(msg.Dts()),
+		Timestamp: int64(msg.Dts()) + int64(int32(msg.Cts()<<8)>>8),
 		Payload:   out,
 	}
 
@@ -318,7 +318,7 @@ func (enc *HevcRtpEncoder) Encode(msg base.RtmpMsg) ([]*rtp.Packet, error) {
 	}
 
 	avpacket := base.AvPacket{
-		Timestamp: int64(msg.Dts()),
+		Timestamp: int64(msg.Dts()) + int64(int32(msg.Cts()<<8)>>8),
 		Payload:   out,
 	}
 

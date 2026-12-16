@@ -76,3 +76,22 @@ it('unmounts the preview offline and ignores a stale response after reconnecting
   await waitFor(() => expect(screen.container.querySelector('.status-badge')?.textContent?.trim()).toBe('Online'));
   expect(screen.container.querySelector('.player-container')).toBeTruthy();
 });
+
+it('shows shared audio stats and clears them when the publisher changes', async () => {
+  const readStream = vi.mocked(getStream);
+  readStream.mockResolvedValueOnce({
+    ...streamResponse('online'),
+    audio_transcode: {
+      input_codec: 'PCMA', output_codec: 'AAC', encoders: 1, readers: 103,
+      starts: 1, errors: 0, padded_frames: 2, trimmed_frames: 0, dropped_frames: 3,
+      source_av_offset_ms: -37,
+    },
+  });
+  const screen = render(StreamDetail, { streamId: 'live/test-stream' });
+  expect(await screen.findByText('PCMA → AAC')).toBeTruthy();
+  expect(screen.getByText('103')).toBeTruthy();
+  expect(screen.getByText('-37 ms')).toBeTruthy();
+  readStream.mockResolvedValueOnce(streamResponse('online'));
+  await fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+  await waitFor(() => expect(screen.queryByText('PCMA → AAC')).toBeNull());
+});

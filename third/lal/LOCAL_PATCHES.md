@@ -7,6 +7,16 @@ This file records local changes made to `third/lal` for lalmax-nvr.
 
 ## Current patches
 
+### Audio conversion and clocks
+
+- `pkg/audiopipe` uses go-audiokit v0.2.0 for G.711 to AAC-LC and AAC to Opus. It owns resampling, priming, timestamp unwrapping, gap handling and sample clocks. The default policy is disabled.
+- Attach a shared audio frame before TS and hook dispatch. RtmpMsg.Clone preserves the frame reference so readers can replay immutable encoded packets. End the publisher before disposing remuxers to drain delayed AAC once.
+- `pkg/remux` adapts raw packets to FLV framing and keeps MPEG-TS audio and video on a shared epoch. Drain cached converted audio preceding an IDR before opening the next segment. Refresh the PMT when AAC appears or conversion is disabled.
+- RTSP publishers drain the interleaving queue before removal so the last audio or video packets reach recording and live outputs.
+- Cold readers encode pending input in source order from the earliest announced GOP. Weak references allow older snapshots to remain readable across ring wrap without retaining discarded GOPs. Export a per-source snapshot of encoder and reader counts through group statistics.
+- Run `LAL_AUDIO_SOAK=2h go test -count=1 -run TestAudioClockSoak -v ./pkg/audiopipe` for an accelerated two-hour media timeline, including timestamp wrap.
+- Run `go test ./pkg/audiopipe ./pkg/remux ./pkg/rtsp`. Recheck AAC encoder delay when upgrading AudioKit.
+
 ### customize-publisher-statistics
 
 - Reason: Audio-only VoIP/custom publishers were reported as inactive because their session statistics had no ID or protocol. Use the same session ID for statistics and publisher control.

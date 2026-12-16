@@ -93,10 +93,12 @@ func whepMediaReady(group *maxlogic.Group) bool {
 		return true
 	}
 	audio := group.GetAudioSeqHeaderMsg()
-	if audio == nil {
+	if audio == nil || len(audio.Payload) == 0 {
 		return false
 	}
 	switch audio.AudioCodecId() {
+	case base.RtmpSoundFormatAac:
+		return canConvertAAC(*audio)
 	case base.RtmpSoundFormatG711A, base.RtmpSoundFormatG711U, base.RtmpSoundFormatOpus:
 		return true
 	default:

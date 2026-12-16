@@ -15,20 +15,17 @@ import (
 	"github.com/q191201771/naza/pkg/assert"
 )
 
-var (
-	fh    []byte
-	poped []base.RtmpMsg
-)
-
 type qo struct {
+	fh     []byte
+	popped []base.RtmpMsg
 }
 
 func (q *qo) onPatPmt(b []byte) {
-	fh = b
+	q.fh = b
 }
 
 func (q *qo) onPop(msg base.RtmpMsg) {
-	poped = append(poped, msg)
+	q.popped = append(q.popped, msg)
 }
 
 func TestRtmp2MpegtsFilter(t *testing.T) {
@@ -54,7 +51,7 @@ func TestRtmp2MpegtsFilter(t *testing.T) {
 	}
 
 	// TODO(chef): [test] 修复这个单元测试 202303
-	//assert.Equal(t, mpegts.FixedFragmentHeader, fh)
+	//assert.Equal(t, mpegts.FixedFragmentHeader, q.fh)
 
-	assert.Equal(t, goldenRtmpMsg, poped)
+	assert.Equal(t, goldenRtmpMsg, q.popped)
 }

@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"github.com/abema/go-mp4"
+	"github.com/bluenviron/mediacommon/v2/pkg/codecs/mpeg4audio"
+	"github.com/q191201771/lal/pkg/audiopipe"
 )
 
 // defaultTimescale is the timescale used for MP4 timestamps (ticks per second).
@@ -27,6 +29,11 @@ type track struct {
 	vps         []byte
 	isH265      bool
 	isAudio     bool
+	convert     bool
+	shared      bool
+	reader      audiopipe.Reader
+	offset      time.Duration
+	converter   *audiopipe.G711ToAAC
 	audioCodec  string // "aac", "g711" or "opus"
 	opusPrimed  bool
 	audioConfig []byte // AAC AudioSpecificConfig bytes
@@ -65,6 +72,7 @@ type MP4Muxer struct {
 	totalDuration time.Duration
 	closed        bool
 	mdatHeaderPos int64
+	convertG711   bool
 }
 
 // NewMP4Muxer creates a new MP4 muxer that will write to filePath.
@@ -73,6 +81,14 @@ func NewMP4Muxer(filePath string) *MP4Muxer {
 		filePath:    filePath,
 		nextTrackID: 1,
 	}
+}
+
+// NewRecordingMuxer freezes audio policy for this segment. Low-level callers
+// of NewMP4Muxer (including exports) always retain their original codecs.
+func NewRecordingMuxer(filePath string) *MP4Muxer {
+	m := NewMP4Muxer(filePath)
+	m.convertG711 = audiopipe.Enabled()
+	return m
 }
 
 // AddH264Track adds an H.264 video track with the given SPS and PPS codec config.
@@ -172,6 +188,14 @@ func (m *MP4Muxer) AddAudioTrack(codec string, audioConfig []byte) (int, error) 
 		if t.g711Rate == 0 {
 			t.g711Rate = 8000 // default
 		}
+		if codec == "g711" && m.convertG711 {
+			if t.g711Rate < 8000 || t.g711Rate > audiopipe.Rate || audiopipe.Rate%t.g711Rate != 0 {
+				return 0, errors.New("unsupported G.711 sample rate")
+			}
+			t.convert = true
+			t.audioCodec = "aac"
+			t.audioConfig = audiopipe.AACConfig()
+		}
 	}
 
 	m.tracks = append(m.tracks, t)
@@ -218,6 +242,44 @@ func (m *MP4Muxer) ensureFileLocked() error {
 }
 
 func (m *MP4Muxer) appendSampleLocked(t *track, data []byte, nalus [][]byte, pts, duration, cts time.Duration, audio bool) error {
+	if audio && t.convert {
+		if t.shared {
+			return audiopipe.ErrDiscontinuity
+		}
+		if t.converter == nil {
+			enc, err := audiopipe.NewG711ToAAC(t.g711MULaw, t.g711Rate)
+			if err != nil {
+				return err
+			}
+			t.converter = enc
+		}
+		packets, err := t.converter.Push(pts, data)
+		if err != nil {
+			return err
+		}
+		return m.writeConverted(t, packets)
+	}
+	return m.appendEncodedLocked(t, data, nalus, pts, duration, cts, audio)
+}
+
+func (m *MP4Muxer) writeConverted(t *track, packets []audiopipe.Packet) error {
+	for _, p := range packets {
+		if err := m.appendEncodedLocked(t, p.Data, nil, p.PTS+t.offset, max(time.Millisecond, p.DurationMS()), 0, true); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// OutputAudioCodec reports the codec on disk, independently of input admission.
+func (m *MP4Muxer) OutputAudioCodec(input string) string {
+	if input == "g711" && m.convertG711 {
+		return "aac"
+	}
+	return input
+}
+
+func (m *MP4Muxer) appendEncodedLocked(t *track, data []byte, nalus [][]byte, pts, duration, cts time.Duration, audio bool) error {
 	if audio && t.audioCodec == "opus" && !t.opusPrimed {
 		// The edit list removes 80 ms of decoder priming. Supply it as silence
 		// rather than discarding the first 80 ms of the live source.
@@ -371,6 +433,11 @@ func (m *MP4Muxer) WriteTimedVideoAccessUnit(trackID int, nalus [][]byte, dts, p
 
 // WriteAudioSample writes a raw AAC/G.711 frame as a sample to the specified audio track.
 func (m *MP4Muxer) WriteAudioSample(trackID int, data []byte, pts time.Duration, duration time.Duration) error {
+	return m.WriteSourceAudio(trackID, data, pts, duration, nil)
+}
+
+// WriteSourceAudio maps a shared source clock onto this segment's video clock.
+func (m *MP4Muxer) WriteSourceAudio(trackID int, data []byte, pts, duration time.Duration, frame *audiopipe.Frame) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
@@ -383,6 +450,24 @@ func (m *MP4Muxer) WriteAudioSample(trackID int, data []byte, pts time.Duration,
 	}
 	if !t.isAudio {
 		return fmt.Errorf("track %d is not an audio track", trackID)
+	}
+	if t.convert && frame != nil {
+		if t.converter != nil {
+			return audiopipe.ErrDiscontinuity
+		}
+		if !t.shared {
+			t.shared = true
+			t.offset = pts - frame.PTS()
+		}
+		packets, err := t.reader.Read(frame)
+		if t.reader.Discontinuity() {
+			t.reader.Close() // do not drain the new epoch into this segment
+			return audiopipe.ErrDiscontinuity
+		}
+		if err != nil {
+			return err
+		}
+		return m.writeConverted(t, packets)
 	}
 	return m.appendSampleLocked(t, data, nil, pts, duration, 0, true)
 }
@@ -500,7 +585,11 @@ func (m *MP4Muxer) Close() error {
 		return nil
 	}
 	m.closed = true
-
+	for _, t := range m.tracks {
+		if t.shared {
+			defer t.reader.Close()
+		}
+	}
 	if len(m.tracks) == 0 {
 		return nil
 	}
@@ -508,6 +597,23 @@ func (m *MP4Muxer) Close() error {
 		return err
 	}
 	defer m.file.Close()
+	for _, t := range m.tracks {
+		if t.shared || t.converter != nil {
+			var packets []audiopipe.Packet
+			var err error
+			if t.shared {
+				packets, err = t.reader.Finish(true)
+			} else {
+				packets, err = t.converter.Finish()
+			}
+			if err != nil {
+				return err
+			}
+			if err := m.writeConverted(t, packets); err != nil {
+				return err
+			}
+		}
+	}
 
 	end, err := m.file.Seek(0, io.SeekCurrent)
 	if err != nil {
@@ -1171,19 +1277,11 @@ func writeAACSampleEntry(w *mp4.Writer, tr *track) error {
 	// For AAC-LC: 2 bytes. Format: audioObjectType(5) + samplingFreqIndex(4) + channelConfig(4) + ...
 	channelCount := uint16(2) // default stereo
 	sampleRate := uint32(44100)
-	if len(tr.audioConfig) >= 2 {
-		sampleRateIndex := (tr.audioConfig[0] >> 3) & 0x0F
-		if sampleRateIndex == 0xF && len(tr.audioConfig) >= 3 {
-			sampleRate = uint32(tr.audioConfig[1]&0x07)<<8 | uint32(tr.audioConfig[2])
-		} else if sampleRateIndex < 15 {
-			sampleRates := [...]uint32{96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000, 7350}
-			if int(sampleRateIndex) < len(sampleRates) {
-				sampleRate = sampleRates[sampleRateIndex]
-			}
-		}
-		channelConfig := ((tr.audioConfig[0] & 0x01) << 2) | ((tr.audioConfig[1] >> 6) & 0x03)
-		if channelConfig > 0 {
-			channelCount = uint16(channelConfig)
+	var asc mpeg4audio.AudioSpecificConfig
+	if err := asc.Unmarshal(tr.audioConfig); err == nil {
+		sampleRate = uint32(asc.SampleRate)
+		if asc.ChannelCount > 0 {
+			channelCount = uint16(asc.ChannelCount)
 		}
 	}
 

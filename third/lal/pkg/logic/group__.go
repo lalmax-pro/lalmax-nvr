@@ -97,6 +97,7 @@ type Group struct {
 	rtspPubSession      *rtsp.PubSession
 	customizePubSession *CustomizePubSessionContext
 	psPubSession        *gb28181.PubSession
+	audioSource remux.AudioSource
 	rtsp2RtmpRemuxer    *remux.AvPacket2RtmpRemuxer // TODO(chef): [refactor] 重命名为avPacket2RtmpRemuxer，因为除了rtsp，customize pub和gb28181 pub都是 202208
 	rtmp2RtspRemuxer    *remux.Rtmp2RtspRemuxer
 	rtmp2MpegtsRemuxer  *remux.Rtmp2MpegtsRemuxer
@@ -332,6 +333,7 @@ func (group *Group) GetStat(maxsub int) base.StatGroup {
 		group.stat.StatSubs = append(group.stat.StatSubs, base.Session2StatSub(s))
 	}
 
+	group.stat.AudioTranscode = group.audioSource.Stats()
 	group.stat.GetFpsFrom(&group.inVideoFpsRecords, time.Now().Unix())
 
 	return group.stat

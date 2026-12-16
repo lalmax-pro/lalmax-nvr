@@ -12,6 +12,7 @@ import (
 	"encoding/hex"
 	"fmt"
 
+	"github.com/q191201771/lal/pkg/audiopipe"
 	"github.com/q191201771/naza/pkg/bele"
 	"github.com/q191201771/naza/pkg/nazabytes"
 )
@@ -125,15 +126,16 @@ const (
 )
 
 type RtmpHeader struct {
-	Csid         int
-	MsgLen       uint32 // 不包含header的大小
-	MsgTypeId    uint8  // 8 audio 9 video 18 metadata
-	MsgStreamId  int
-	TimestampAbs uint32 // dts, 经过计算得到的流上的绝对时间戳，单位毫秒
-	VideoAccessUnitContinues bool // in-process H.26x framing hint; not serialized in RTMP
+	Csid                     int
+	MsgLen                   uint32 // 不包含header的大小
+	MsgTypeId                uint8  // 8 audio 9 video 18 metadata
+	MsgStreamId              int
+	TimestampAbs             uint32 // dts, 经过计算得到的流上的绝对时间戳，单位毫秒
+	VideoAccessUnitContinues bool   // in-process H.26x framing hint; not serialized in RTMP
 }
 
 type RtmpMsg struct {
+	Audio   *audiopipe.Frame `json:"-"`
 	Header  RtmpHeader
 	Payload []byte // Payload不包含Header内容。如果需要将RtmpMsg序列化成RTMP chunk，可调用 rtmp.ChunkDivider 相关的函数
 }
@@ -272,6 +274,7 @@ func (msg RtmpMsg) AudioCodecId() uint8 {
 }
 
 func (msg RtmpMsg) Clone() (ret RtmpMsg) {
+	ret.Audio = msg.Audio
 	ret.Header = msg.Header
 	ret.Payload = make([]byte, len(msg.Payload))
 	copy(ret.Payload, msg.Payload)

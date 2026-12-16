@@ -1064,6 +1064,34 @@
             </div>
           </div>
 
+          {#if stream.audio_transcode}
+            {@const audio = stream.audio_transcode}
+            <section class="publisher-section shared-audio">
+              <h3>
+                <AudioLines size={16} />
+                {t('streams.sharedAudio')}
+                <span>{audio.input_codec} → {audio.output_codec}</span>
+              </h3>
+              <dl>
+                <div><dt>{t('streams.audioEncoders')}</dt><dd>{audio.encoders}</dd></div>
+                <div><dt>{t('streams.audioConsumers')}</dt><dd>{audio.readers}</dd></div>
+                <div><dt>{t('streams.audioStarts')}</dt><dd>{audio.starts}</dd></div>
+                <div><dt>{t('streams.audioFailures')}</dt><dd>{audio.errors}</dd></div>
+                {#if audio.source_av_offset_ms != null}
+                  <div>
+                    <dt>{t('streams.sourceAvDelta')}</dt>
+                    <dd>{audio.source_av_offset_ms > 0 ? '+' : ''}{audio.source_av_offset_ms} ms</dd>
+                  </div>
+                {/if}
+                {#if audio.output_codec === 'AAC'}
+                  <div><dt>{t('streams.paddedAudio')}</dt><dd>{audio.padded_frames}</dd></div>
+                  <div><dt>{t('streams.trimmedAudio')}</dt><dd>{audio.trimmed_frames}</dd></div>
+                  <div><dt>{t('streams.droppedAudio')}</dt><dd>{audio.dropped_frames}</dd></div>
+                {/if}
+              </dl>
+            </section>
+          {/if}
+
           <!-- Publisher info -->
           {#if stream.publisher}
             <div class="publisher-section">
@@ -1910,6 +1938,39 @@
     color: var(--text-secondary);
     font-size: 0.72rem;
     text-overflow: ellipsis;
+  }
+
+  .shared-audio h3 span {
+    margin-left: auto;
+    color: var(--color-primary);
+    font-size: 0.8rem;
+  }
+
+  .shared-audio dl {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr));
+    gap: 0.75rem 1.5rem;
+    margin: 0;
+  }
+
+  .shared-audio dl div {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 0.5rem;
+  }
+
+  .shared-audio dt {
+    color: var(--text-secondary);
+    font-size: 0.75rem;
+  }
+
+  .shared-audio dd {
+    margin: 0;
+    white-space: nowrap;
+    font-size: 0.875rem;
+    font-variant-numeric: tabular-nums;
+    font-weight: 600;
   }
 
   .publisher-info {

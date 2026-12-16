@@ -65,27 +65,28 @@ const (
 )
 
 type streamSummary struct {
-	Engine         string                `json:"engine"`
-	StreamID       string                `json:"stream_id"`
-	Name           string                `json:"name,omitempty"`
-	AppName        string                `json:"app_name,omitempty"`
-	Managed        bool                  `json:"managed"`
-	ManagementType string                `json:"management_type,omitempty"`
-	CameraID       string                `json:"camera_id,omitempty"`
-	CameraName     string                `json:"camera_name,omitempty"`
-	SourceType     string                `json:"source_type"`
-	Active         bool                  `json:"active"`
-	Status         streamStatus          `json:"status"`
-	GB28181Playing bool                  `json:"gb28181_playing,omitempty"`
-	Publisher      *cameraSessionStatus  `json:"publisher,omitempty"`
-	Subscribers    []cameraSessionStatus `json:"subscribers,omitempty"`
-	VideoCodec     string                `json:"video_codec,omitempty"`
-	AudioCodec     string                `json:"audio_codec,omitempty"`
-	InFPS          float64               `json:"in_fps,omitempty"`
-	LastFrameTime  *time.Time            `json:"last_frame_time,omitempty"`
-	PlayURLs       []streamPlayURL       `json:"play_urls,omitempty"`
-	IngestURLs     []streamPlayURL       `json:"ingest_urls,omitempty"`
-	SourceURL      string                `json:"source_url,omitempty"`
+	Engine         string                     `json:"engine"`
+	StreamID       string                     `json:"stream_id"`
+	Name           string                     `json:"name,omitempty"`
+	AppName        string                     `json:"app_name,omitempty"`
+	Managed        bool                       `json:"managed"`
+	ManagementType string                     `json:"management_type,omitempty"`
+	CameraID       string                     `json:"camera_id,omitempty"`
+	CameraName     string                     `json:"camera_name,omitempty"`
+	SourceType     string                     `json:"source_type"`
+	Active         bool                       `json:"active"`
+	Status         streamStatus               `json:"status"`
+	GB28181Playing bool                       `json:"gb28181_playing,omitempty"`
+	Publisher      *cameraSessionStatus       `json:"publisher,omitempty"`
+	Subscribers    []cameraSessionStatus      `json:"subscribers,omitempty"`
+	VideoCodec     string                     `json:"video_codec,omitempty"`
+	AudioTranscode *media.AudioTranscodeStats `json:"audio_transcode,omitempty"`
+	AudioCodec     string                     `json:"audio_codec,omitempty"`
+	InFPS          float64                    `json:"in_fps,omitempty"`
+	LastFrameTime  *time.Time                 `json:"last_frame_time,omitempty"`
+	PlayURLs       []streamPlayURL            `json:"play_urls,omitempty"`
+	IngestURLs     []streamPlayURL            `json:"ingest_urls,omitempty"`
+	SourceURL      string                     `json:"source_url,omitempty"`
 }
 
 type streamPlayURL struct {
@@ -285,6 +286,7 @@ func (h *Handler) streamSummaryFromMediaInfo(
 		Publisher:      sessionStatusFromInfo(info.Publisher),
 		Subscribers:    sessionStatusesFromInfo(info.Subscribers),
 		VideoCodec:     info.VideoCodec,
+		AudioTranscode: info.AudioTranscode,
 		AudioCodec:     info.AudioCodec,
 		InFPS:          info.InFPS,
 		LastFrameTime:  timePointer(info.LastFrameTime),

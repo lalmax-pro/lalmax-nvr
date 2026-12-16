@@ -12,6 +12,7 @@ import (
 	"github.com/pion/rtp"
 	"github.com/pion/rtcp"
 	"github.com/pion/webrtc/v4"
+	"github.com/q191201771/lal/pkg/audiopipe"
 	"github.com/q191201771/lal/pkg/avc"
 	"github.com/q191201771/lal/pkg/base"
 	"github.com/q191201771/lal/pkg/logic"
@@ -31,12 +32,14 @@ type whepSession struct {
 	audioSender    *webrtc.RTPSender
 	videopacker    *Packer
 	audiopacker    *Packer
+	aacAudio       *whepAAC
+	audioSource    uint8
 	msgChan        chan base.RtmpMsg
 	streamID       string
 	onRunEnd       func()
 	closeOnce      sync.Once
 	closing        atomic.Bool
-	replayPending  atomic.Bool // true while the viewer plays a private GOP snapshot
+	replayPending  atomic.Bool // skip live traffic during oversized GOP replay
 	awaitKeyframe  atomic.Bool // drop intervening live deltas until a fresh keyframe
 	done           chan struct{} // allow close to interrupt snapshot playback
 	closeChan      chan bool
@@ -146,9 +149,17 @@ func (conn *whepSession) GetAnswerSDP(offer string) (sdp string) {
 	}
 
 	audioHeader := conn.group.GetAudioSeqHeaderMsg()
-	if audioHeader != nil {
+	if audioHeader == nil && wantsOpus(offer) && audiopipe.Enabled() {
+		// Video sequence headers can arrive before the first AAC config.
+		for i := 0; i < 10 && audioHeader == nil; i++ {
+			time.Sleep(20 * time.Millisecond)
+			audioHeader = conn.group.GetAudioSeqHeaderMsg()
+		}
+	}
+	if audioHeader != nil && len(audioHeader.Payload) > 0 {
 		var mimeType string
 		audioId := audioHeader.AudioCodecId()
+		conn.audioSource = audioId
 		switch audioId {
 		case base.RtmpSoundFormatG711A:
 			conn.audioTrack, err = webrtc.NewTrackLocalStaticRTP(webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypePCMA}, "audio", "lalmax")
@@ -166,8 +177,14 @@ func (conn *whepSession) GetAnswerSDP(offer string) (sdp string) {
 			}
 
 			mimeType = PacketPCMU
+		case base.RtmpSoundFormatAac:
+			if !canConvertAAC(*audioHeader) || !wantsOpus(offer) {
+				break
+			}
+			conn.aacAudio = &whepAAC{asc: bytes.Clone(audioHeader.Payload[2:])}
+			fallthrough
 		case base.RtmpSoundFormatOpus:
-			conn.audioTrack, err = webrtc.NewTrackLocalStaticRTP(webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeOpus}, "audio", "lalmax")
+			conn.audioTrack, err = webrtc.NewTrackLocalStaticRTP(webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeOpus, ClockRate: 48000, Channels: 2}, "audio", "lalmax")
 			if err != nil {
 				nazalog.Error(err)
 				return
@@ -189,12 +206,17 @@ func (conn *whepSession) GetAnswerSDP(offer string) (sdp string) {
 		}
 	}
 
+	if conn.audioTrack == nil && conn.videoTrack == nil {
+		return ""
+	}
 	gatherComplete := webrtc.GatheringCompletePromise(conn.pc.PeerConnection)
 
-	conn.pc.SetRemoteDescription(webrtc.SessionDescription{
+	if err := conn.pc.SetRemoteDescription(webrtc.SessionDescription{
 		Type: webrtc.SDPTypeOffer,
 		SDP:  string(offer),
-	})
+	}); err != nil {
+		return ""
+	}
 
 	answer, err := conn.pc.CreateAnswer(nil)
 	if err != nil {
@@ -216,6 +238,9 @@ func (conn *whepSession) GetAnswerSDP(offer string) (sdp string) {
 
 func (conn *whepSession) Run() {
 	defer conn.Close()
+	if conn.aacAudio != nil {
+		defer conn.aacAudio.close()
+	}
 	if conn.onRunEnd != nil { defer conn.onRunEnd() }
 	conn.pc.OnConnectionStateChange(func(state webrtc.PeerConnectionState) {
 		nazalog.Info("peer connection state: ", state.String())
@@ -241,17 +266,21 @@ func (conn *whepSession) Run() {
 		case <-conn.connectedChan:
 			// Register with an atomic GOP snapshot; never replay while
 			// holding Group's per-subscriber delivery lock.
-			conn.replayPending.Store(true)
 			snapshot, ok := conn.group.AddSubscriberWithSnapshot(maxlogic.SubscriberInfo{
 				SubscriberID: conn.subscriberId,
 				Protocol:     maxlogic.SubscriberProtocolWHEP,
 			}, conn)
 			if !ok { return }
-			// Live frames arriving during replay are skipped, not queued
-			// or blocked. Resume only on a fresh video keyframe.
+			// Queue live frames across normal snapshot replay. Only very long
+			// GOPs need to resync on a fresh IDR to bound the live backlog.
+			if len(snapshot) >= cap(conn.msgChan) {
+				conn.replayPending.Store(true)
+			}
 			conn.playCachedSnapshot(snapshot)
-			conn.awaitKeyframe.Store(conn.videoTrack != nil)
-			conn.replayPending.Store(false)
+			if conn.replayPending.Load() {
+				conn.awaitKeyframe.Store(conn.videoTrack != nil)
+				conn.replayPending.Store(false)
+			}
 			goto connected
 		case <-conn.closeChan:
 			nazalog.Info("RemoveConsumer, connid:", conn.subscriberId)
@@ -319,7 +348,14 @@ func (conn *whepSession) sendMediaMessage(msg base.RtmpMsg, cached bool) {
 	}
 	if cached { conn.paceReplayMsg(msg) }
 	if msg.Header.MsgTypeId == base.RtmpTypeIdAudio && conn.audioTrack != nil {
-		conn.sendAudio(msg)
+		if conn.aacAudio != nil {
+			if err := conn.aacAudio.push(msg, conn.sendAudio); err != nil {
+				nazalog.Warnf("WHEP audio conversion failed: %v", err)
+				conn.requestClose()
+			}
+		} else if len(msg.Payload) > 1 && msg.AudioCodecId() == conn.audioSource {
+			conn.sendAudio(msg)
+		}
 	} else if msg.Header.MsgTypeId == base.RtmpTypeIdVideo && conn.videoTrack != nil {
 		conn.sendVideo(msg)
 	}
@@ -340,7 +376,7 @@ func (conn *whepSession) paceReplayMsg(msg base.RtmpMsg) {
 		return
 	}
 
-	dtsDelta := int64(msg.Dts()) - int64(conn.paceBaseDts)
+	dtsDelta := int64(int32(msg.Dts() - conn.paceBaseDts))
 	if dtsDelta <= 0 {
 		return
 	}
@@ -370,11 +406,11 @@ func (conn *whepSession) OnMsg(msg base.RtmpMsg) {
 		return
 	case base.RtmpTypeIdAudio:
 		if conn.audioTrack != nil && !conn.awaitKeyframe.Load() {
-			conn.enqueue(msg)
+			conn.enqueue(msg.Clone())
 		}
 	case base.RtmpTypeIdVideo:
 		if msg.IsVideoKeySeqHeader() {
-			conn.enqueue(msg)
+			conn.enqueue(msg.Clone())
 			return
 		}
 		if conn.videoTrack == nil { return }
@@ -390,7 +426,7 @@ func (conn *whepSession) OnMsg(msg base.RtmpMsg) {
 			}
 			conn.awaitKeyframe.Store(false)
 		}
-		conn.enqueue(msg)
+		conn.enqueue(msg.Clone())
 	}
 }
 

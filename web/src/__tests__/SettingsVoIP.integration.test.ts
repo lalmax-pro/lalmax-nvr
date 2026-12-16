@@ -2,7 +2,7 @@ import { render, fireEvent, cleanup, waitFor } from '@testing-library/svelte';
 import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest';
 import Settings from '../routes/Settings.svelte';
 import VoIP from '../routes/VoIP.svelte';
-import { getVoIPSettings, updateVoIPSettings, defaultVoIPConfig } from '$lib/api';
+import { updateSettings, getVoIPSettings, updateVoIPSettings, defaultVoIPConfig } from '$lib/api';
 import { i18nState } from '$lib/i18n';
 
 vi.mock('$lib/api', async (importOriginal) => {
@@ -41,6 +41,20 @@ beforeEach(() => {
   vi.mocked(getVoIPSettings).mockResolvedValue(defaultVoIPConfig());
 });
 afterEach(cleanup);
+
+it('saves the opt-in audio conversion policy from General', async () => {
+  const view = render(Settings);
+  const toggle = await view.findByRole('switch', { name: 'Audio transcoding' });
+  expect(toggle.getAttribute('aria-checked')).toBe('false');
+  await fireEvent.click(toggle);
+  expect(toggle.getAttribute('aria-checked')).toBe('true');
+  const save = view.getAllByRole('button', { name: 'Save Settings' }).at(-1) as HTMLButtonElement;
+  await waitFor(() => expect(save.disabled).toBe(false));
+  await fireEvent.click(save);
+  await waitFor(() => expect(updateSettings).toHaveBeenCalledWith(
+    expect.objectContaining({ media: { audio_transcode: true } })
+  ));
+});
 
 describe('VoIP settings page separation', () => {
   it('keeps VoIP configuration out of the general settings page', async () => {

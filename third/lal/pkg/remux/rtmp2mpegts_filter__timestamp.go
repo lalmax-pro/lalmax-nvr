@@ -9,8 +9,8 @@
 package remux
 
 import (
+	"github.com/q191201771/lal/pkg/audiopipe"
 	"github.com/q191201771/lal/pkg/mpegts"
-	"math"
 )
 
 // Rtmp2MpegtsTimestampFilter
@@ -18,46 +18,27 @@ import (
 // (1). 通过dts和cts计算pts。
 // (2). 将数据包中的时间戳转换为从零开始的时间戳。
 //
-// TODO(chef): [opt] 音频和视频公用一个base，避免以下情况:
-// A:           6 7 ...
-// V: 1 2 3 4 5 6 7 ...
-// 另外，需要考虑音频比base还小的情况
+// Audio and video use one epoch. The cached audio PES can arrive after a
+// later video frame. Extend the 32-bit input millisecond clock across wrap.
 type Rtmp2MpegtsTimestampFilter struct {
-	uk string
-
-	basicAudioDts uint64
-	basicVideoDts uint64
+	timeline        audiopipe.Timeline
+	originRemainder int64
+	started         bool
 }
 
-func (f *Rtmp2MpegtsTimestampFilter) Init(uk string) {
-	f.uk = uk
-	f.basicAudioDts = math.MaxUint64
-	f.basicVideoDts = math.MaxUint64
+func (f *Rtmp2MpegtsTimestampFilter) Init(_ string) {
+	*f = Rtmp2MpegtsTimestampFilter{}
 }
 
-// Do
-//
-// @param frame: 直接修改frame中的dts和pts
 func (f *Rtmp2MpegtsTimestampFilter) Do(frame *mpegts.Frame) {
-	if frame.Sid == mpegts.StreamIdAudio {
-		if f.basicAudioDts == math.MaxUint64 {
-			f.basicAudioDts = frame.Dts
-		}
-		if frame.Dts < f.basicAudioDts {
-			Log.Warnf("[%s] audio dts invalid. dts=%d, base=%d, frame=%s", f.uk, frame.Dts, f.basicAudioDts, frame.DebugString())
-		} else {
-			frame.Dts -= f.basicAudioDts
-		}
-		frame.Pts = frame.Dts + 90*uint64(frame.Cts)
-	} else if frame.Sid == mpegts.StreamIdVideo {
-		if f.basicVideoDts == math.MaxUint64 {
-			f.basicVideoDts = frame.Dts
-		}
-		if frame.Dts < f.basicVideoDts {
-			Log.Warnf("[%s] video dts invalid. dts=%d, base=%d, frame=%s", f.uk, frame.Dts, f.basicVideoDts, frame.DebugString())
-		} else {
-			frame.Dts -= f.basicVideoDts
-		}
-		frame.Pts = frame.Dts + 90*uint64(frame.Cts)
+	// Preserve fractional milliseconds in the 90 kHz PES clock.
+	remainder := int64(frame.Dts % 90)
+	if !f.started {
+		f.originRemainder = remainder
+		f.started = true
 	}
+	elapsed := f.timeline.Relative(uint32(frame.Dts / 90))
+	dts := audiopipe.Ticks(elapsed, 90000) + remainder - f.originRemainder
+	frame.Dts = uint64(max(dts, 0))
+	frame.Pts = uint64(max(dts+90*int64(int32(frame.Cts<<8)>>8), 0))
 }

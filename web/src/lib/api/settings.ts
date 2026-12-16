@@ -73,6 +73,7 @@ export interface StreamingConfig {
 }
 
 export interface SettingsConfig {
+  media?: { audio_transcode: boolean };
   cleanup: CleanupConfig;
   webdav: WebDAVConfig;
   dlna?: DLNAConfig;

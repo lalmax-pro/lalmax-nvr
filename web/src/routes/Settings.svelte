@@ -50,6 +50,7 @@ let mergeBatchLimit = $state(100);
 let mergeRollingEnabled = $state(true);
 
 // Streaming settings state
+let audioTranscode = $state(false);
 let streamingDefaultProtocol = $state('webrtc');
 let streamingAutoStopNoViewSec = $state(300);
 let streamingWebrtcEnabled = $state(true);
@@ -194,7 +195,7 @@ let isDirty = $derived(() => {
       dlnaIncludeLive, dlnaIncludeRecordings, dlnaMaxViewers, dlnaGopCache, dlnaMaxBrowseCount, dlnaAllowedCIDRs,
       mergeEnabled, mergeCheckInterval, mergeWindowSize,
       mergeMinSegments, mergeMinSegmentAge, mergeBatchLimit, mergeRollingEnabled,
-      streamingDefaultProtocol, streamingWebrtcEnabled, streamingWebrtcMaxViewers,
+      audioTranscode, streamingDefaultProtocol, streamingWebrtcEnabled, streamingWebrtcMaxViewers,
       streamingWebrtcIdleTimeout, streamingFlvEnabled, streamingFlvMaxViewers,
       streamingRtmpEnabled,
       streamingRtmpPort, streamingSrtEnabled, streamingSrtPort,
@@ -300,7 +301,7 @@ function getAffectedCameraCount(protocol: string): number {
       dlnaIncludeLive, dlnaIncludeRecordings, dlnaMaxViewers, dlnaGopCache, dlnaMaxBrowseCount, dlnaAllowedCIDRs,
       mergeEnabled, mergeCheckInterval, mergeWindowSize,
       mergeMinSegments, mergeMinSegmentAge, mergeBatchLimit, mergeRollingEnabled,
-      streamingDefaultProtocol, streamingWebrtcEnabled, streamingWebrtcMaxViewers,
+      audioTranscode, streamingDefaultProtocol, streamingWebrtcEnabled, streamingWebrtcMaxViewers,
       streamingWebrtcIdleTimeout, streamingFlvEnabled, streamingFlvMaxViewers,
       streamingRtmpEnabled,
       streamingRtmpPort, streamingSrtEnabled, streamingSrtPort,
@@ -361,6 +362,7 @@ function getAffectedCameraCount(protocol: string): number {
         console.warn('Failed to load encryption key settings:', e);
       }
       settings = await getSettings();
+      audioTranscode = settings.media?.audio_transcode ?? false;
       retentionDays = settings.cleanup.retention_days;
       diskThresholdPercent = settings.cleanup.disk_threshold_percent;
       checkInterval = settings.cleanup.check_interval;
@@ -475,6 +477,7 @@ function getAffectedCameraCount(protocol: string): number {
     saving = true;
     try {
       const payload: SettingsConfig = {
+        media: { audio_transcode: audioTranscode },
         cleanup: {
           retention_days: retentionDays,
           disk_threshold_percent: diskThresholdPercent,
@@ -1259,6 +1262,21 @@ function getAffectedCameraCount(protocol: string): number {
                 <option value={1800}>{t('settings.streaming.autoStop30min')}</option>
               </select>
               <p class="text-xs th-text-tertiary mt-1">{t('settings.streaming.autoStopNoViewHint')}</p>
+            </div>
+            <div>
+              <div class="flex items-center justify-between gap-3">
+                <label for="audioTranscode" class="input-label">{t('settings.streaming.audioTranscode')}</label>
+                <button id="audioTranscode" type="button" role="switch"
+                  aria-label={t('settings.streaming.audioTranscode')}
+                  aria-checked={audioTranscode}
+                  aria-describedby="audioTranscodeHint"
+                  class="relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors focus-visible:ring-2 focus-visible:ring-blue-500 {audioTranscode ? 'bg-blue-600' : 'th-bg-tertiary'}"
+                  onclick={() => { audioTranscode = !audioTranscode; }}
+                >
+                  <span class="inline-block h-4 w-4 rounded-full bg-white transition-transform {audioTranscode ? 'translate-x-6' : 'translate-x-1'}"></span>
+                </button>
+              </div>
+              <p id="audioTranscodeHint" class="text-xs th-text-tertiary mt-1">{t('settings.streaming.audioTranscodeHint')}</p>
             </div>
           </div>
         </div>

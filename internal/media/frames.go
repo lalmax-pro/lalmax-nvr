@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"time"
+
+	"github.com/q191201771/lal/pkg/audiopipe"
 )
 
 // ErrFramesNotSupported is returned when the engine cannot deliver in-process frames
@@ -21,7 +23,8 @@ const (
 // media engine. Video Data includes a 4-byte start code. H.264/H.265 access-unit
 // subscribers receive NALUs instead of Data for coded video.
 type MediaFrame struct {
-	ReceivedAt  time.Time // Captured before either embedded queue.
+	Audio       *audiopipe.Frame // shared conversion for embedded G.711
+	ReceivedAt  time.Time        // Captured before either embedded queue.
 	GapBefore   bool
 	Kind        FrameKind
 	Codec       string // h264, h265, aac, g711

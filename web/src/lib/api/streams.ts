@@ -17,6 +17,19 @@ export interface StreamPlayURL {
 
 export type StreamStatus = 'online' | 'offline' | 'waiting';
 
+export interface AudioTranscodeStats {
+  input_codec: string;
+  output_codec: string;
+  encoders: number;
+  readers: number;
+  starts: number;
+  errors: number;
+  padded_frames: number;
+  trimmed_frames: number;
+  dropped_frames: number;
+  source_av_offset_ms?: number;
+}
+
 export interface StreamInfo {
   engine: string;
   stream_id: string;
@@ -34,6 +47,7 @@ export interface StreamInfo {
   subscribers?: StreamSessionStatus[];
   video_codec?: string;
   audio_codec?: string;
+  audio_transcode?: AudioTranscodeStats;
   in_fps?: number;
   last_frame_time?: string;
   play_urls?: StreamPlayURL[];

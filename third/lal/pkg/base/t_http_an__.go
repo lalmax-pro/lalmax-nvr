@@ -8,6 +8,8 @@
 
 package base
 
+import "github.com/q191201771/lal/pkg/audiopipe"
+
 // t_http_an__.go
 //
 // http-api和http-notify的共用部分
@@ -35,16 +37,23 @@ type LalInfo struct {
 	StartTime     string `json:"start_time"`
 }
 
+type AudioTranscodeStats struct {
+	audiopipe.Stats
+	InputCodec       string `json:"input_codec"`
+	SourceAVOffsetMS *int32 `json:"source_av_offset_ms,omitempty"`
+}
+
 type StatGroup struct {
-	StreamName  string    `json:"stream_name"`
-	AppName     string    `json:"app_name"`
-	AudioCodec  string    `json:"audio_codec"`
-	VideoCodec  string    `json:"video_codec"`
-	VideoWidth  int       `json:"video_width"`
-	VideoHeight int       `json:"video_height"`
-	StatPub     StatPub   `json:"pub"`
-	StatSubs    []StatSub `json:"subs"` // TODO(chef): [opt] 增加数量字段，因为这里不一定全部放入
-	StatPull    StatPull  `json:"pull"`
+	AudioTranscode *AudioTranscodeStats `json:"audio_transcode,omitempty"`
+	StreamName     string               `json:"stream_name"`
+	AppName        string               `json:"app_name"`
+	AudioCodec     string               `json:"audio_codec"`
+	VideoCodec     string               `json:"video_codec"`
+	VideoWidth     int                  `json:"video_width"`
+	VideoHeight    int                  `json:"video_height"`
+	StatPub        StatPub              `json:"pub"`
+	StatSubs       []StatSub            `json:"subs"` // TODO(chef): [opt] 增加数量字段，因为这里不一定全部放入
+	StatPull       StatPull             `json:"pull"`
 
 	Fps []RecordPerSec `json:"in_frame_per_sec"`
 	// Independent of draining FPS samples: safe for repeated stat reads.
@@ -86,8 +95,8 @@ type StatPull struct {
 }
 
 type PeriodRecord struct {
-	ringBuf []RecordPerSec
-	nRecord int
+	ringBuf               []RecordPerSec
+	nRecord               int
 	lastVideoFrameUnixSec int64
 }
 

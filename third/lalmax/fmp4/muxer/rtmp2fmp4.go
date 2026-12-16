@@ -5,9 +5,11 @@ import (
 	"time"
 
 	"github.com/q191201771/lal/pkg/aac"
+	"github.com/q191201771/lal/pkg/audiopipe"
 	"github.com/q191201771/lal/pkg/avc"
 	"github.com/q191201771/lal/pkg/base"
 	"github.com/q191201771/lal/pkg/hevc"
+	"github.com/q191201771/lal/pkg/remux"
 	"github.com/q191201771/naza/pkg/nazalog"
 )
 
@@ -19,6 +21,8 @@ type IRtmp2Fmp4muxerObserver interface {
 var waitHeaderQueueSize = 16
 
 type Rtmp2Fmp4Remuxer struct {
+	convert     bool
+	bridge      remux.AACBridge
 	data        []base.RtmpMsg
 	done        bool
 	maxMsgSize  int
@@ -34,6 +38,7 @@ type Rtmp2Fmp4Remuxer struct {
 func NewRtmp2Fmp4Remuxer(observer IRtmp2Fmp4muxerObserver) *Rtmp2Fmp4Remuxer {
 	m := &Rtmp2Fmp4Remuxer{
 		maxMsgSize: waitHeaderQueueSize,
+		convert:    audiopipe.Enabled(),
 		data:       make([]base.RtmpMsg, waitHeaderQueueSize)[0:0],
 		done:       false,
 		observer:   observer,
@@ -57,6 +62,17 @@ func (m *Rtmp2Fmp4Remuxer) FeedRtmpMessage(msg base.RtmpMsg) {
 }
 
 func (m *Rtmp2Fmp4Remuxer) Push(msg base.RtmpMsg) {
+	if m.convert {
+		m.bridge.Push(msg, m.push)
+		return
+	}
+	m.push(msg)
+}
+
+func (m *Rtmp2Fmp4Remuxer) push(msg base.RtmpMsg) {
+	if msg.Header.MsgTypeId == base.RtmpTypeIdAudio && (len(msg.Payload) < 3 || msg.AudioCodecId() != base.RtmpSoundFormatAac) {
+		return
+	}
 	if msg.Header.MsgTypeId == base.RtmpTypeIdMetadata {
 		return
 	}
@@ -120,7 +136,7 @@ func (m *Rtmp2Fmp4Remuxer) Push(msg base.RtmpMsg) {
 				} else {
 					m.aCodec = &CodecAAC{
 						Ctx:     ascCtx,
-						AscData: msg.Payload[2:],
+						AscData: bytes.Clone(msg.Payload[2:]),
 					}
 				}
 			}
@@ -166,15 +182,27 @@ func (m *Rtmp2Fmp4Remuxer) drain() {
 }
 
 func (m *Rtmp2Fmp4Remuxer) FlushLastSegment() {
-	if m.currentPart != nil {
-		if err := m.currentPart.Encode(0, true); err == nil && m.observer != nil {
-			m.observer.OnFmp4Packets(m.currentPart, 0, true, false)
-		}
+	m.bridge.Finish(m.push)
+	if !m.done && (m.aCodec != nil || m.vCodec != nil) {
+		m.drain()
 	}
+	m.flushPart()
 }
 
-func (m *Rtmp2Fmp4Remuxer) Dispose() {
+// A terminal part has no following DTS. Deliver it already encoded, as
+// expected by existing observers. Normal parts are encoded by the observer.
+func (m *Rtmp2Fmp4Remuxer) flushPart() {
+	if m.currentPart != nil && m.observer != nil {
+		if err := m.currentPart.Encode(0, true); err == nil {
+			m.observer.OnFmp4Packets(m.currentPart, 0, true, false)
+		} else {
+			m.log.Errorf("encode final fMP4 part: %v", err)
+		}
+	}
+	m.currentPart = nil
 }
+
+func (m *Rtmp2Fmp4Remuxer) Dispose() { m.bridge.Close() }
 
 func (m *Rtmp2Fmp4Remuxer) pack(msg base.RtmpMsg) {
 	paramsChanged := false
@@ -247,7 +275,7 @@ func (m *Rtmp2Fmp4Remuxer) pack(msg base.RtmpMsg) {
 
 						m.aCodec = &CodecAAC{
 							Ctx:     ascCtx,
-							AscData: msg.Payload[2:],
+							AscData: bytes.Clone(msg.Payload[2:]),
 						}
 
 						paramsChanged = true
@@ -261,13 +289,11 @@ func (m *Rtmp2Fmp4Remuxer) pack(msg base.RtmpMsg) {
 
 		if paramsChanged {
 			// 编码格式发生变化，需要更新init和强制生成当前这个文件
-			if m.currentPart != nil {
-				if err := m.currentPart.Encode(0, true); err == nil && m.observer != nil {
-					m.observer.OnFmp4Packets(m.currentPart, 0, true, false)
-				}
-			}
+			m.flushPart()
 
+			axis := m.mux.timeline
 			m.mux = NewMuxer()
+			m.mux.timeline = axis
 			m.mux.WithLog(m.log)
 
 			if m.vCodec != nil {
@@ -283,7 +309,6 @@ func (m *Rtmp2Fmp4Remuxer) pack(msg base.RtmpMsg) {
 				m.observer.OnInitFmp4(init)
 			}
 
-			m.currentPart = nil
 		}
 	}
 
@@ -322,7 +347,7 @@ func (m *Rtmp2Fmp4Remuxer) pack(msg base.RtmpMsg) {
 				m.currentPart = NewMuxerPart(m.partId(), m.mux.AudioTimeScale())
 			} else {
 				// 只有音频的话，2s分割
-				if m.currentPart.Duration() >= 2*time.Second {
+				if sample.Dts-m.currentPart.StartAudioDts() >= 2*time.Second {
 					if m.observer != nil {
 						m.observer.OnFmp4Packets(m.currentPart, sample.Dts, false, false)
 					}

@@ -65,6 +65,7 @@ type BaseInSession struct {
 	mu              sync.Mutex
 	sdpCtx          sdp.LogicContext // const after set
 	avPacketQueue   *AvPacketQueue
+	avDrained       bool
 	audioRrProducer *rtprtcp.RrProducer
 	videoRrProducer *rtprtcp.RrProducer
 
@@ -256,11 +257,28 @@ func (session *BaseInSession) UniqueKey() string {
 	return session.sessionStat.UniqueKey()
 }
 
+// drainPublisher releases the last unmatched packets while the publisher is
+// still attached to the group. Late UDP packets must not refill the queue.
+func (session *BaseInSession) drainPublisher() {
+	session.mu.Lock()
+	defer session.mu.Unlock()
+	if session.avDrained {
+		return
+	}
+	session.avDrained = true
+	if session.avPacketQueue != nil {
+		session.avPacketQueue.PopAllByForce()
+	}
+}
+
 // callback by RTPUnpacker
 func (session *BaseInSession) onAvPacketUnpacked(pkt base.AvPacket) {
 	session.mu.Lock()
 	defer session.mu.Unlock()
 
+	if session.avDrained {
+		return
+	}
 	if session.avPacketQueue != nil {
 		session.avPacketQueue.Feed(pkt)
 	} else {

@@ -7,6 +7,7 @@ import (
 	config "github.com/q191201771/lalmax/config"
 
 	"github.com/gin-gonic/gin"
+	"github.com/q191201771/lal/pkg/audiopipe"
 	"github.com/q191201771/lal/pkg/base"
 	"github.com/q191201771/naza/pkg/nazalog"
 )
@@ -99,6 +100,24 @@ func (s *HlsServer) OnMsgWithAppName(appName, streamName string, msg base.RtmpMs
 	value, ok := s.sessions.Load(hlsSessionKey(appName, streamName))
 	if ok {
 		session := value.(*HlsSession)
+		// Rebuild the init and playlist at the next random access point.
+		if msg.IsVideoKeyNalu() || msg.Header.MsgTypeId == base.RtmpTypeIdAudio && session.convert != audiopipe.Enabled() {
+			session.mu.Lock()
+			// A late G.711 source may also have missed the initial probe.
+			rebuild := session.g711 && (session.videoCodecId == -1 || msg.IsVideoKeyNalu()) &&
+				(session.convert != audiopipe.Enabled() || session.convert && session.done.Load() && session.audioTrack == nil)
+			var next *HlsSession
+			if rebuild {
+				next = NewHlsSessionWithAppName(appName, streamName, s.conf)
+				next.videoCodecId = session.videoCodecId
+				next.sps, next.pps, next.vps = session.sps, session.pps, session.vps
+			}
+			session.mu.Unlock()
+			if next != nil && s.sessions.CompareAndSwap(hlsSessionKey(appName, streamName), session, next) {
+				s.invalidSessions.Store(session.SessionId, session)
+				session = next
+			}
+		}
 		session.OnMsg(msg)
 	}
 }

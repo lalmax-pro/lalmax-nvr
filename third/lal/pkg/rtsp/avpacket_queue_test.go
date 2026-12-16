@@ -342,3 +342,20 @@ func calc(in []base.AvPacket, audioBase, videoBase int64) (out []base.AvPacket, 
 	}
 	return out, q
 }
+
+func TestPublisherDrainsLastAudio(t *testing.T) {
+	var audio []int64
+	s := &BaseInSession{avPacketQueue: NewAvPacketQueue(func(p base.AvPacket) {
+		if p.IsAudio() {
+			audio = append(audio, p.Timestamp)
+		}
+	})}
+	for _, pkt := range []base.AvPacket{v(0), a(0), a(20), v(40), a(40), a(60)} {
+		s.onAvPacketUnpacked(pkt)
+	}
+	s.drainPublisher()
+	s.onAvPacketUnpacked(a(80))
+	s.drainPublisher()
+	assert.Equal(t, []int64{0, 20, 40, 60}, audio)
+	assert.Equal(t, true, s.avPacketQueue.audioQueue.Empty())
+}

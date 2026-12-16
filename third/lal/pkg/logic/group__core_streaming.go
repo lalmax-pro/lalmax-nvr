@@ -245,6 +245,8 @@ func (group *Group) broadcastByRtmpMsg(msg base.RtmpMsg) {
 	//	}
 	//}
 
+	group.audioSource.Attach(&msg)
+
 	// # mpegts remuxer
 	if group.rtmp2MpegtsRemuxer != nil {
 		group.rtmp2MpegtsRemuxer.FeedRtmpMessage(msg)

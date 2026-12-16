@@ -7,6 +7,13 @@ This file records local changes made to `third/lalmax` for lalmax-nvr.
 
 ## Current patches
 
+### Optional audio conversion
+
+- HTTP-fMP4 and fMP4 HLS adapt G.711 through the local lal AAC bridge. Keep a common clock for both tracks and preserve AAC sample counts across fragments.
+- WHEP negotiates Opus for AAC when offered by the viewer. Readers reuse the same encoded Opus packets for the lifetime of a publisher. Native G.711 and Opus retain their own packetizers.
+- HTTP-fMP4 and WHEP subscribe atomically with a GOP snapshot. Announce the first audio frame under the group lock before the viewer starts replay. Keep replay and live delivery ordered, with bounded per-viewer queues. Forward shared audio statistics for both single-group and list queries. Truncated GOPs must wait for a fresh keyframe.
+- `go test ./fmp4/... ./rtc` with loopback UDP available. The root module also tests muxed files with FFmpeg in `internal/muxer`.
+
 ### gb28181-h26x-whep-frame-marker
 
 - GB28181 PS demux still delivers one NAL at a time. It now carries the

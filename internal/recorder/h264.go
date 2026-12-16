@@ -22,6 +22,7 @@ import (
 	"github.com/bluenviron/gortsplib/v5/pkg/format/rtpmpeg4audio"
 	"github.com/bluenviron/mediacommon/v2/pkg/codecs/h264"
 	"github.com/pion/rtp"
+	"github.com/q191201771/lal/pkg/audiopipe"
 
 	"github.com/lalmax-pro/lalmax-nvr/internal/event"
 	"github.com/lalmax-pro/lalmax-nvr/internal/media"
@@ -490,7 +491,9 @@ func (r *H264Recorder) consumeVideoFrames(ctx context.Context, sub media.FrameSu
 		case <-ctx.Done():
 			return ctx.Err()
 		case err, ok := <-sub.Err():
-			if ok && err != nil {
+			// Publisher EOF can precede the last buffered frames. Let Frames
+			// close after the embedded converter has drained its queue.
+			if ok && err != nil && !errors.Is(err, media.ErrStreamStopped) {
 				return err
 			}
 		case frame, ok := <-sub.Frames():
@@ -577,11 +580,11 @@ func (r *H264Recorder) handleMediaAudioFrame(frame media.MediaFrame) {
 	dur := r.frameAudioState.prepare(frame)
 	r.mu.Unlock()
 	if dur > 0 {
-		r.writeMediaAudioSample(frame.Data, dur, frame.PTS)
+		r.writeMediaAudioSample(frame.Data, dur, frame.PTS, frame.Audio)
 	}
 }
 
-func (r *H264Recorder) writeMediaAudioSample(data []byte, dur, sourcePTS time.Duration) {
+func (r *H264Recorder) writeMediaAudioSample(data []byte, dur, sourcePTS time.Duration, shared *audiopipe.Frame) {
 	r.mu.Lock()
 	m := r.muxer
 	if m != nil && r.audioTrackID == 0 && r.audioCodec != "" && r.obs.Owns() {
@@ -617,7 +620,14 @@ func (r *H264Recorder) writeMediaAudioSample(data []byte, dur, sourcePTS time.Du
 		}
 		return
 	}
-	if err := m.WriteAudioSample(aid, data, pts, dur); err != nil && err.Error() != "muxer is closed" {
+	if err := m.WriteSourceAudio(aid, data, pts, dur, shared); errors.Is(err, audiopipe.ErrDiscontinuity) {
+		r.mu.Lock()
+		if r.muxer == m {
+			r.pendingRotate = true
+			r.pendingFrameGap = "audio_discontinuity"
+		}
+		r.mu.Unlock()
+	} else if err != nil && err.Error() != "muxer is closed" {
 		h264Logger.Error("failed to write audio sample", "camera_id", r.cfg.CameraID, "error", err)
 	}
 }
@@ -860,7 +870,7 @@ func (r *H264Recorder) connectAndRecordRTSP(ctx context.Context) (error, bool) {
 				if timedRTSP {
 					if hasPTS {
 						samplePTS := packetPTS + int64(i)*int64(aacClock.samples)
-						r.writeMediaAudioSample(aacData, aacClock.next(), rtpTime(samplePTS, aacClock.rate))
+						r.writeMediaAudioSample(aacData, aacClock.next(), rtpTime(samplePTS, aacClock.rate), nil)
 					}
 					continue
 				}
@@ -896,27 +906,11 @@ func (r *H264Recorder) connectAndRecordRTSP(ctx context.Context) (error, bool) {
 			}
 			if timedRTSP {
 				if pts, ok := client.PacketPTS(audioMedi, pkt); ok {
-					r.writeMediaAudioSample(data, rtpTime(int64(len(data)), g711Forma.SampleRate), rtpTime(pts, g711Forma.SampleRate))
+					r.writeMediaAudioSample(data, rtpTime(int64(len(data)), g711Forma.SampleRate), rtpTime(pts, g711Forma.SampleRate), nil)
 				}
 				return
 			}
-			r.mu.Lock()
-			m := r.muxer
-			aid := r.audioTrackID
-			start := r.segStart
-			r.mu.Unlock()
-			if m != nil && aid > 0 && r.obs.Owns() {
-				pts := time.Since(start)
-				dur := time.Duration(len(data)) * time.Second / time.Duration(r.g711SampleRate)
-				if dur < time.Millisecond {
-					dur = time.Millisecond
-				}
-				if err := m.WriteAudioSample(aid, data, pts, dur); err != nil {
-					if err.Error() != "muxer is closed" {
-						h264Logger.Error("failed to write G.711 audio sample", "camera_id", r.cfg.CameraID, "error", err)
-					}
-				}
-			}
+			r.writeMediaAudioSample(data, rtpTime(int64(len(data)), g711Forma.SampleRate), 0, nil)
 		})
 	}
 
@@ -1144,7 +1138,7 @@ func (r *H264Recorder) writeFrames(done chan struct{}) {
 				h264Logger.Error("failed to create segment", "camera_id", r.cfg.CameraID, "error", err)
 				continue
 			}
-			m := muxer.NewMP4Muxer(tempPath)
+			m := muxer.NewRecordingMuxer(tempPath)
 			trackID, err := m.AddH264Track(r.sps, r.pps)
 			if err != nil {
 				h264Logger.Error("failed to add H264 track", "camera_id", r.cfg.CameraID, "error", err)
@@ -1292,7 +1286,7 @@ func (r *H264Recorder) closeCurrentSegmentLocked() {
 	if r.rawAudio != nil {
 		r.obs.Mark("audio", "g726")
 	} else if r.muxer.HasAudioSamples() {
-		r.obs.Mark("audio", r.audioCodec)
+		r.obs.Mark("audio", r.muxer.OutputAudioCodec(r.audioCodec))
 	} else if r.cfg.AudioEnabled {
 		r.obs.Mark("audio", "video_only")
 	}

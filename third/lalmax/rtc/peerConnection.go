@@ -87,6 +87,7 @@ func newPeerConnection(ips []string, iceUDPMux ice.UDPMux, iceTCPMux ice.TCPMux)
 			RTPCodecCapability: webrtc.RTPCodecCapability{
 				MimeType:  webrtc.MimeTypeOpus,
 				ClockRate: 48000,
+				Channels:  2,
 			},
 			PayloadType: 111,
 		},
