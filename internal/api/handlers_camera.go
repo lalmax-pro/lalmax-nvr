@@ -113,6 +113,8 @@ func (h *Handler) injectCameraConfigFields(row *storage.CameraRow) {
 			row.AudioEnabled = cam.AudioEnabled
 			row.SourceType = cam.SourceType
 			row.SubStreamURL = cam.SubStreamURL
+			row.SnapshotURLConfigured = cam.SnapshotURL != ""
+			row.SnapshotSource = cam.SnapshotSource
 			row.SubnetHints = cam.SubnetHints
 			row.Adaptive = cam.Adaptive
 			if cam.SubProfileToken != "" {
@@ -133,6 +135,8 @@ func (h *Handler) injectCameraConfigFields(row *storage.CameraRow) {
 				row.AudioEnabled = cam.AudioEnabled
 				row.SourceType = cam.SourceType
 				row.SubStreamURL = cam.SubStreamURL
+				row.SnapshotURLConfigured = cam.SnapshotURL != ""
+				row.SnapshotSource = cam.SnapshotSource
 				row.SubnetHints = cam.SubnetHints
 				row.Adaptive = cam.Adaptive
 				return
@@ -309,6 +313,8 @@ func (h *Handler) handleCreateCamera(w http.ResponseWriter, r *http.Request) {
 		StreamEncoding  string                       `json:"stream_encoding"`
 		Encoding        string                       `json:"encoding"`
 		AudioEnabled    *bool                        `json:"audio_enabled"`
+		SnapshotSource  string                       `json:"snapshot_source"`
+		SnapshotURL     string                       `json:"snapshot_url"`
 		SubStreamURL    string                       `json:"sub_stream_url"`
 		SubProfileToken string                       `json:"sub_profile_token"`
 		SubnetHints     []string                     `json:"subnet_hints"`
@@ -332,6 +338,10 @@ func (h *Handler) handleCreateCamera(w http.ResponseWriter, r *http.Request) {
 	}
 	if !config.IsValidRTSPTransport(body.RTSPTransport) {
 		writeError(w, http.StatusBadRequest, "rtsp_transport must be tcp or udp")
+		return
+	}
+	if !config.ValidSnapshotSource(body.SnapshotSource) || !validSnapshotURL(body.SnapshotURL, body.URL, body.ONVIFEndpoint) {
+		writeError(w, 400, "invalid snapshot_source or snapshot_url (expected HTTP(S) on the camera host without credentials)")
 		return
 	}
 	// ONVIF cameras: accept url OR onvif_endpoint
@@ -412,6 +422,8 @@ func (h *Handler) handleCreateCamera(w http.ResponseWriter, r *http.Request) {
 		ProfileToken:    body.ProfileToken,
 		StreamEncoding:  body.StreamEncoding,
 		SubStreamURL:    body.SubStreamURL,
+		SnapshotSource:  body.SnapshotSource,
+		SnapshotURL:     body.SnapshotURL,
 		SubProfileToken: body.SubProfileToken,
 		SubnetHints:     body.SubnetHints,
 		Adaptive:        body.Adaptive,
@@ -559,6 +571,8 @@ func (h *Handler) handleUpdateCamera(w http.ResponseWriter, r *http.Request) {
 		ProfileName     *string                      `json:"profile_name"`
 		StreamEncoding  *string                      `json:"stream_encoding"`
 		AudioEnabled    *bool                        `json:"audio_enabled"`
+		SnapshotSource  *string                      `json:"snapshot_source"`
+		SnapshotURL     *string                      `json:"snapshot_url"`
 		SubStreamURL    *string                      `json:"sub_stream_url"`
 		SubProfileToken *string                      `json:"sub_profile_token"`
 		SubnetHints     *[]string                    `json:"subnet_hints"`
@@ -601,6 +615,8 @@ func (h *Handler) handleUpdateCamera(w http.ResponseWriter, r *http.Request) {
 		StreamEncoding:  body.StreamEncoding,
 		AudioEnabled:    body.AudioEnabled,
 		SubStreamURL:    body.SubStreamURL,
+		SnapshotSource:  body.SnapshotSource,
+		SnapshotURL:     body.SnapshotURL,
 		SubProfileToken: body.SubProfileToken,
 		SubnetHints:     body.SubnetHints,
 		Adaptive:        body.Adaptive,
@@ -633,6 +649,27 @@ func (h *Handler) handleUpdateCamera(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	if body.SnapshotSource != nil && !config.ValidSnapshotSource(*body.SnapshotSource) {
+		writeError(w, 400, "invalid snapshot_source")
+		return
+	}
+	if body.SnapshotURL != nil && *body.SnapshotURL != "" {
+		current := h.camMgr.GetCameraConfig(id)
+		if current == nil {
+			writeError(w, 404, "camera not found")
+			return
+		}
+		if updates.URL != nil {
+			current.URL = *updates.URL
+		}
+		if updates.ONVIFEndpoint != nil {
+			current.ONVIFEndpoint = *updates.ONVIFEndpoint
+		}
+		if !validSnapshotURL(*body.SnapshotURL, current.URL, current.ONVIFEndpoint) {
+			writeError(w, 400, "snapshot_url must use HTTP(S) on the camera host without credentials")
+			return
+		}
+	}
 	_, err := h.camMgr.UpdateCamera(r.Context(), id, updates)
 	if err != nil {
 		var cnf *model.CameraNotFoundError
@@ -648,6 +685,9 @@ func (h *Handler) handleUpdateCamera(w http.ResponseWriter, r *http.Request) {
 			logger.Warn("failed to update profile name", "camera_id", id, "error", err)
 		}
 	}
+	h.snapshotMu.Lock()
+	delete(h.snapshots, id)
+	h.snapshotMu.Unlock()
 	h.logOperation(r, "camera.update", "camera", id, "success", "camera configuration updated", nil)
 	// Return updated CameraRow with status
 	row, err := h.db.GetCamera(r.Context(), id)

@@ -126,6 +126,14 @@ func (c SFUConfig) ValidateICE() error {
 	return nil
 }
 
+func ValidSnapshotSource(s string) bool {
+	switch s {
+	case "", "auto", "url", "onvif", "keyframe", "substream", "stream":
+		return true
+	}
+	return false
+}
+
 type SnapshotConfig struct {
 	Enabled  bool   `yaml:"enabled" json:"enabled"`   // Enable periodic snapshots
 	Interval string `yaml:"interval" json:"interval"` // Snapshot interval, default "5m", min "1m"
@@ -277,7 +285,8 @@ type CameraConfig struct {
 	StreamEncoding       string                 `yaml:"stream_encoding"` // H264 or H265, for ONVIF cameras. Empty = auto-detect.
 	Enabled              bool                   `yaml:"enabled"`
 	SubStreamURL         string                 `yaml:"sub_stream_url"`
-	SnapshotURL          string                 `yaml:"snapshot_url"`
+	SnapshotURL          string                 `yaml:"snapshot_url" json:"-"`
+	SnapshotSource       string                 `yaml:"snapshot_source,omitempty" json:"snapshot_source,omitempty"`
 	SampleInterval       int                    `yaml:"sample_interval"`
 	HLSMaxFPS            int                    `yaml:"hls_max_fps"`
 	Merge                *MergeConfig           `yaml:"merge"`
@@ -933,6 +942,9 @@ func Validate(cfg *Config) error {
 			return fmt.Errorf("camera[%d] and camera[%d] have duplicate id %q", j, i, c.ID)
 		}
 		seen[c.ID] = i
+		if !ValidSnapshotSource(c.SnapshotSource) {
+			return fmt.Errorf("camera[%d].snapshot_source is invalid", i)
+		}
 		if strings.TrimSpace(c.URL) == "" && c.Protocol != "onvif" && c.Protocol != "xiaomi" && c.Protocol != string(model.ProtoGB28181) {
 			return fmt.Errorf("camera[%d].url is required", i)
 		}

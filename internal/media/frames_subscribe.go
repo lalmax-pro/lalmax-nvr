@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -135,7 +136,24 @@ func (e *EmbeddedLalmax) SubscribeFrames(ctx context.Context, req SubscribeFrame
 		return nil, err
 	}
 
-	id := fmt.Sprintf("nvr-record-%s-%d", req.StreamID, time.Now().UnixNano())
+	return subscribeGroup(group, req, "NVR-RECORD")
+}
+
+// SubscribeHomeKit must never use the recorder's legacy cross-app fallback.
+func (e *EmbeddedLalmax) SubscribeHomeKit(ctx context.Context, app, streamID string) (FrameSubscription, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	key := maxlogic.NewStreamKey(app, streamID)
+	ok, group := maxlogic.GetGroupManagerInstance().GetGroup(key)
+	if !ok || group.Key() != key {
+		return nil, ErrStreamStopped
+	}
+	return subscribeGroup(group, SubscribeFramesRequest{AppName: app, StreamID: streamID, VideoAccessUnits: true}, "HOMEKIT")
+}
+
+func subscribeGroup(group *maxlogic.Group, req SubscribeFramesRequest, protocol string) (FrameSubscription, error) {
+	id := fmt.Sprintf("%s-%s-%d", strings.ToLower(protocol), req.StreamID, time.Now().UnixNano())
 	sub := &embeddedFrameSub{
 		id:     id,
 		group:  group,
@@ -146,7 +164,7 @@ func (e *EmbeddedLalmax) SubscribeFrames(ctx context.Context, req SubscribeFrame
 	go sub.convertLoop(req.VideoAccessUnits || req.H264AccessUnits)
 	group.AddSubscriber(maxlogic.SubscriberInfo{
 		SubscriberID: id,
-		Protocol:     "NVR-RECORD",
+		Protocol:     protocol,
 		RemoteAddr:   "in-process",
 	}, sub)
 	return sub, nil

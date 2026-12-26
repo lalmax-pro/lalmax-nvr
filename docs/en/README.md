@@ -44,6 +44,7 @@ For a first installation, [start the NVR](getting-started.md), [connect a source
 | [MQTT](mqtt-integration.md) | Event-triggered recording |
 | [WebDAV](webdav-integration.md) / [FTP](ftp-integration.md) | Browse stored files; FTP uses the global account and supports bcrypt hashes |
 | [AI detection](ai-setup-guide.md) | Deploy and configure detection services |
+| [HomeKit](homekit.md) | Pairing, snapshots and live camera previews in Apple Home |
 | [Home Assistant](home-assistant.md) | Publication, live video, snapshots and playback |
 | [Releases](releases.md) | Automatic builds and packages |
 

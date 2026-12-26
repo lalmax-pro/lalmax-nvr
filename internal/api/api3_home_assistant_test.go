@@ -358,12 +358,10 @@ func TestApi3HomeAssistantCatalog(t *testing.T) {
 	noFFmpeg.SetMediaEngine(engine)
 	api3Status(t, doRequest(t, noFFmpeg.Routes(), http.MethodGet, "/api/integrations/home-assistant/streams/push-1/snapshot", nil, "", ""), http.StatusServiceUnavailable)
 
-	// Cached snapshot bytes are served without invoking FFmpeg.
-	cacheID := "home-assistant:push-1:"
-	noFFmpeg.setCachedSnapshot(cacheID, []byte("jpeg-bytes"))
-	rr = doRequest(t, noFFmpeg.Routes(), http.MethodGet, "/api/integrations/home-assistant/streams/push-1/snapshot", nil, "", "")
-	api3Status(t, rr, http.StatusOK)
-	require.Equal(t, "jpeg-bytes", rr.Body.String())
+	// Device snapshots must never be used for a published stream.
+	noFFmpeg.setCachedSnapshot("push-1", sampleSnapshotJPEG(t))
+	rr = doRequest(t, noFFmpeg.Routes(), http.MethodGet, "/api/integrations/home-assistant/streams/push-1/snapshot?source=url", nil, "", "")
+	api3Status(t, rr, http.StatusBadRequest)
 }
 
 func TestApi3HomeAssistantPTZONVIF(t *testing.T) {

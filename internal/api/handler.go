@@ -25,6 +25,7 @@ import (
 	"github.com/lalmax-pro/lalmax-nvr/internal/emby"
 	"github.com/lalmax-pro/lalmax-nvr/internal/event"
 	"github.com/lalmax-pro/lalmax-nvr/internal/gb28181"
+	"github.com/lalmax-pro/lalmax-nvr/internal/homekit"
 	"github.com/lalmax-pro/lalmax-nvr/internal/iptv"
 	"github.com/lalmax-pro/lalmax-nvr/internal/jt808"
 	"github.com/lalmax-pro/lalmax-nvr/internal/linkage"
@@ -36,6 +37,7 @@ import (
 	"github.com/lalmax-pro/lalmax-nvr/internal/onvif"
 	"github.com/lalmax-pro/lalmax-nvr/internal/recorder"
 	"github.com/lalmax-pro/lalmax-nvr/internal/relay"
+	"github.com/lalmax-pro/lalmax-nvr/internal/snapshot"
 	"github.com/lalmax-pro/lalmax-nvr/internal/storage"
 	"github.com/lalmax-pro/lalmax-nvr/internal/transcode"
 	"github.com/lalmax-pro/lalmax-nvr/internal/voip"
@@ -150,6 +152,7 @@ type snapshotCache struct {
 // Handler holds dependencies for the REST API handlers.
 
 type Handler struct {
+	homeKit               *homekit.Manager
 	sfuBridges            SFUBridgeRegistry
 	sfuRooms              SFURoomManager
 	sfuSignaling          http.Handler
@@ -187,30 +190,31 @@ type Handler struct {
 	groupStreamSource     interface {
 		StreamInfo(string) (model.Format, []byte, []byte, []byte, *model.StreamHub, bool)
 	}
-	configPath        string
-	snapshotMu        sync.RWMutex
-	snapshots         map[string]*snapshotCache // cameraID -> cached snapshot
-	mergeMgr          *merge.MergeManager
-	healthMgr         HealthManager
-	stabilityProvider StabilityProvider
-	cloudProxy        CloudAuthProxy
-	streamRegistry    *StreamRegistry
-	localVideos       localVideoPlayers
+	configPath             string
+	captures               *snapshot.Manager
+	snapshotMu             sync.RWMutex
+	snapshots              map[string]*snapshotCache // cameraID -> cached snapshot
+	mergeMgr               *merge.MergeManager
+	healthMgr              HealthManager
+	stabilityProvider      StabilityProvider
+	cloudProxy             CloudAuthProxy
+	streamRegistry         *StreamRegistry
+	localVideos            localVideoPlayers
 	aiManager              *ai.Manager
-	aiDetectionPublisher    webhook.CallbackFunc
-	aiDetectionPublisherID  string
-	onvifDiscover     func(ctx context.Context, timeout time.Duration) *onvif.DiscoveryResult
-	onvifProbeDevice  func(ctx context.Context, host string, port int, timeout time.Duration) (*onvif.DiscoveredDevice, error)
-	onvifNewClient    func(endpoint, username, password string) onvifDeviceClient
-	banMgr            BanManager
-	gb28181Svr        GB28181StreamStatus
-	gb28181Restarter  GB28181Restarter
-	gb28181Server     *gb28181.Server
-	gbLivePlayback    GBLivePlayback
-	gbControls        gbplay.Controls
-	jt808Server       jt808Signaling
-	snapshotMgr       *camera.SnapshotManager
-	relayMgr          *relay.Manager
+	aiDetectionPublisher   webhook.CallbackFunc
+	aiDetectionPublisherID string
+	onvifDiscover          func(ctx context.Context, timeout time.Duration) *onvif.DiscoveryResult
+	onvifProbeDevice       func(ctx context.Context, host string, port int, timeout time.Duration) (*onvif.DiscoveredDevice, error)
+	onvifNewClient         func(endpoint, username, password string) onvifDeviceClient
+	banMgr                 BanManager
+	gb28181Svr             GB28181StreamStatus
+	gb28181Restarter       GB28181Restarter
+	gb28181Server          *gb28181.Server
+	gbLivePlayback         GBLivePlayback
+	gbControls             gbplay.Controls
+	jt808Server            jt808Signaling
+	snapshotMgr            *camera.SnapshotManager
+	relayMgr               *relay.Manager
 	// readyzDiskUsage overrides disk probing for /api/readyz (tests only).
 	readyzDiskUsage func() (total, used int64, err error)
 	// goroutineCount is a test seam for the process-wide health metric.
@@ -219,7 +223,7 @@ type Handler struct {
 	// sysMetrics holds the in-memory ring buffer of periodic system metric samples.
 	sysMetrics *sysMetricsHistory
 	// streamMetrics holds per-stream ring buffers of periodic live metric samples.
-	streamMetrics *streamMetricsHistory
+	streamMetrics  *streamMetricsHistory
 	trafficHistory *trafficHistory
 	// apiObserver records low-cardinality API telemetry for OTel and the local dashboard.
 	apiObserver       *observability.HTTPObserver
@@ -296,6 +300,7 @@ func NewHandler(db storage.APIRepository, store *storage.Manager, authMW func(ht
 		config:           cfg,
 		camMgr:           camMgr,
 		configPath:       configPath,
+		captures:         snapshot.New(2),
 		snapshots:        make(map[string]*snapshotCache),
 		mergeMgr:         mergeMgr,
 		cloudProxy:       cloudProxy,
@@ -614,6 +619,20 @@ func (h *Handler) Routes() http.Handler {
 		r.With(middleware.RequireReadPermission()).Post("/api/streams/{stream_id}/variants/{job_id}/leases", h.handleAcquireSourceTranscodeLease)
 		r.With(middleware.RequireReadPermission()).Post("/api/streams/{stream_id}/variants/leases/renew", h.handleRenewSourceTranscodeLease)
 		r.With(middleware.RequireReadPermission()).Post("/api/streams/{stream_id}/variants/leases/release", h.handleReleaseSourceTranscodeLease)
+		r.Route("/api/settings/homekit", func(r chi.Router) {
+			r.Use(middleware.RequireOperatePermission())
+			r.Get("/", h.handleHomeKitList)
+			r.Put("/", h.handleHomeKitSave)
+			r.Put("/bridge", h.handleHomeKitBridge)
+			r.Get("/setup", h.handleHomeKitSetup)
+			r.Post("/setup", h.handleHomeKitSetup)
+			r.Delete("/setup", h.handleHomeKitClosePairing)
+			r.Get("/audit", h.handleHomeKitAudit)
+			r.Delete("/controllers/{id}", h.handleHomeKitRevoke)
+			r.Get("/{id}/snapshot", h.handleHomeKitPreview)
+			r.Post("/reset", h.handleHomeKitReset)
+			r.Delete("/{id}", h.handleHomeKitDelete)
+		})
 		r.With(middleware.RequireOperatePermission()).Get("/api/settings/home-assistant", h.handleGetHomeAssistantSettings)
 		r.With(middleware.RequireOperatePermission()).Put("/api/settings/home-assistant", h.handleUpdateHomeAssistantSettings)
 		r.With(middleware.RequireReadPermission()).Get("/api/integrations/home-assistant", h.handleHomeAssistantCatalog)
@@ -916,6 +935,23 @@ func (h *Handler) Routes() http.Handler {
 }
 
 // --- Helpers ---
+
+func decodeSettingsObject(w http.ResponseWriter, r *http.Request, dst any) error {
+	// Reject null/arrays rather than silently treating null as a disabling update.
+	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
+	if err != nil || !strings.HasPrefix(strings.TrimSpace(string(raw)), "{") {
+		return fmt.Errorf("expected a JSON object")
+	}
+	d := json.NewDecoder(strings.NewReader(string(raw)))
+	d.DisallowUnknownFields()
+	if err := d.Decode(dst); err != nil {
+		return err
+	}
+	if err := d.Decode(new(any)); err != io.EOF {
+		return fmt.Errorf("expected one JSON object")
+	}
+	return nil
+}
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json")

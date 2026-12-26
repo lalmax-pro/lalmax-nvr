@@ -2,9 +2,7 @@ package api
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"slices"
@@ -38,23 +36,6 @@ type homeAssistantCatalog struct {
 	Streams           []homeAssistantStream `json:"streams"`
 }
 
-func decodeHomeAssistantBody(w http.ResponseWriter, r *http.Request, dst any) error {
-	// Reject null/arrays rather than silently treating null as a disabling update.
-	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
-	if err != nil || !strings.HasPrefix(strings.TrimSpace(string(raw)), "{") {
-		return fmt.Errorf("expected a JSON object")
-	}
-	d := json.NewDecoder(strings.NewReader(string(raw)))
-	d.DisallowUnknownFields()
-	if err := d.Decode(dst); err != nil {
-		return err
-	}
-	if err := d.Decode(new(any)); err != io.EOF {
-		return fmt.Errorf("expected one JSON object")
-	}
-	return nil
-}
-
 func validateHomeAssistantBase(raw string) error {
 	if raw == "" {
 		return nil
@@ -83,7 +64,7 @@ func (h *Handler) handleUpdateHomeAssistantSettings(w http.ResponseWriter, r *ht
 		RTSPBaseURL string                             `json:"rtsp_base_url"`
 		Streams     []storage.HomeAssistantPublication `json:"streams"`
 	}
-	if err := decodeHomeAssistantBody(w, r, &body); err != nil {
+	if err := decodeSettingsObject(w, r, &body); err != nil {
 		writeError(w, 400, "invalid Home Assistant settings")
 		return
 	}
@@ -181,7 +162,7 @@ func (h *Handler) handleHomeAssistantPublication(w http.ResponseWriter, r *http.
 	var body struct {
 		Enabled *bool `json:"enabled"`
 	}
-	if err := decodeHomeAssistantBody(w, r, &body); err != nil || body.Enabled == nil {
+	if err := decodeSettingsObject(w, r, &body); err != nil || body.Enabled == nil {
 		writeError(w, 400, "enabled is required")
 		return
 	}
@@ -385,42 +366,46 @@ func (h *Handler) handleHomeAssistantSnapshot(w http.ResponseWriter, r *http.Req
 		writeError(w, 404, "stream is not published to Home Assistant")
 		return
 	}
-	cacheID := "home-assistant:" + id + ":" + cfg.Streams[index].TranscodeJobID
-	if data, ok := h.getCachedSnapshot(cacheID, snapshotCacheTTL); ok {
-		serveSnapshotBytes(w, data, "no-store")
+	source, size, err := snapshotOptions(r, "auto")
+	if err != nil || (source != "auto" && source != "keyframe" && source != "stream") {
+		writeError(w, 400, "invalid stream snapshot options")
 		return
 	}
-	ffmpeg, err := h.resolveSnapshotFFmpegPath()
-	if err != nil {
-		writeError(w, 503, "FFmpeg is required for stream snapshots; install FFmpeg on the NVR or use HA stream stills")
-		return
-	}
-	// Use the engine's address rather than a potentially hairpinned public override.
-	localCfg := cfg
-	localCfg.RTSPBaseURL = ""
-	playURL, err := h.homeAssistantRTSPURL(r.Context(), localCfg, id, cfg.Streams[index].AppName)
-	if cfg.Streams[index].TranscodeJobID != "" {
-		playURL, _, err = h.homeAssistantVariant(r.Context(), localCfg, cfg.Streams[index])
+	// Keep publication and playback authorization ahead of all cache lookups.
+	cfg.RTSPBaseURL = ""
+	publication := cfg.Streams[index]
+	app, stream := publication.AppName, id
+	var playURL string
+	if publication.TranscodeJobID != "" {
+		var variant media.StreamInfo
+		playURL, variant, err = h.homeAssistantVariant(r.Context(), cfg, publication)
+		app, stream = variant.AppName, variant.StreamID
+	} else {
+		playURL, err = h.homeAssistantRTSPURL(r.Context(), cfg, id, app)
 	}
 	if err != nil {
 		writeError(w, 503, "RTSP playback unavailable")
 		return
 	}
-	u, _ := url.Parse(playURL)
-	if h.config != nil && h.config.Media.RTSPAuthEnable {
-		u.User = url.UserPassword(h.config.Media.RTSPUsername, h.config.Media.RTSPPassword)
+	if source != "stream" {
+		if data, err := h.keyframePreview(r.Context(), app, stream, size); err == nil {
+			w.Header().Set("X-Snapshot-Source", "keyframe")
+			serveSnapshotBytes(w, data, "no-store")
+			return
+		}
 	}
-	data, err := captureSnapshotWithFFmpeg(r.Context(), ffmpeg, u.String())
-	if err != nil {
-		writeError(w, 503, "stream snapshot unavailable")
-		return
+	if source != "keyframe" {
+		if ffmpeg, err := h.resolveSnapshotFFmpegPath(); err == nil {
+			if data, err := h.capturePlayback(r.Context(), ffmpeg, playURL, publication.TranscodeJobID, size); err == nil {
+				w.Header().Set("X-Snapshot-Source", "stream")
+				serveSnapshotBytes(w, data, "no-store")
+				return
+			}
+		}
 	}
-	h.setCachedSnapshot(cacheID, data)
-	serveSnapshotBytes(w, data, "no-store")
+	writeError(w, 503, "stream snapshot unavailable")
 }
 
-// homeAssistantCatalogWebRTCSupported reflects the derived-output restrictions
-// of the WHEP handler. Polling does not start any transcoder job.
 func homeAssistantCatalogWebRTCSupported(info media.StreamInfo, derivedJobID string, enabled bool) bool {
 	if !enabled || !info.Active || homeAssistantWebRTCCodec(info.VideoCodec) == "" {
 		return false

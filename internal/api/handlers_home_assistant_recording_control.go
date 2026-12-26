@@ -39,7 +39,7 @@ func (h *Handler) handleHomeAssistantRecordingControl(w http.ResponseWriter, r *
 	var body struct {
 		Command homeAssistantRecordingCommand `json:"command"`
 	}
-	if err := decodeHomeAssistantBody(w, r, &body); err != nil {
+	if err := decodeSettingsObject(w, r, &body); err != nil {
 		writeError(w, 400, "invalid recording command")
 		return
 	}

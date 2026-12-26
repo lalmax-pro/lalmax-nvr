@@ -15,6 +15,25 @@ The camera creation API also accepts `rtmp-pull`, `http-flv-pull`, and `udp-ts-p
 
 A brand or model name does not guarantee a particular URL or codec. Use the media URL supplied by the camera, ONVIF responses, and actual probe results.
 
+## Choose a live snapshot source
+
+In **Devices**, add or edit a camera and set **Snapshot source**. Automatic selection is the default. Selecting a specific source returns an error if that source fails.
+
+| Option | `snapshot_source` | Behavior |
+|---|---|---|
+| Automatic | `auto` | Tries the cached keyframe, HTTP image, ONVIF, then the NVR stream. Does not start a substream |
+| Cached keyframe | `keyframe` | Uses FFmpeg to decode an H.264 or H.265 keyframe received by the embedded engine within the last 10 seconds. No temporary file or additional stream connection |
+| HTTP JPEG | `url` | Fetches JPEG or PNG from `snapshot_url`. HTTP JPEG cameras can use their native image URL if the field is empty |
+| ONVIF | `onvif` | Queries the camera for a snapshot URI and downloads the image |
+| Substream | `substream` | Uses the configured substream's cached keyframe or starts the substream and captures it through the NVR |
+| NVR stream | `stream` | Uses FFmpeg over NVR RTSP, then HTTP-FLV if RTSP fails |
+
+On camera creation or update, `snapshot_url` must use HTTP or HTTPS on the camera host without embedded credentials. Omit the field to preserve it or send an empty string to clear it. Responses expose only `snapshot_url_configured` for this address.
+
+Use `GET /api/cameras/{id}/snapshot?source=auto&width=640&height=360` to override the source for one request. The same options work on `/api/snapshots/{camera_id}`. Each optional dimension accepts 1 to 4096 pixels. Images retain their aspect ratio and never upscale. The response identifies the source in `X-Snapshot-Source`.
+
+Matching requests share captures. Two captures can run at once. On-demand JPEGs are cached for up to 3 seconds. Without a configured source or request options, periodic files retain priority and device images keep the legacy 10-second cache. An older fallback image carries `X-Cache: stale`. Specify `source=auto` to skip those legacy responses.
+
 ## Add an RTSP camera
 
 Select RTSP in the Web UI and enter a name and media URL. To use the API:

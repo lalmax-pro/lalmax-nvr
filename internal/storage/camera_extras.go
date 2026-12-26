@@ -12,6 +12,7 @@ type cameraExtras struct {
 	HealthOverrides      config.HealthOverrides        `json:"health_overrides,omitempty"`
 	AudioEnabled         *bool                         `json:"audio_enabled,omitempty"`
 	SubStreamURL         string                        `json:"sub_stream_url,omitempty"`
+	SnapshotSource       string                        `json:"snapshot_source,omitempty"`
 	SnapshotURL          string                        `json:"snapshot_url,omitempty"`
 	SampleInterval       int                           `json:"sample_interval,omitempty"`
 	HLSMaxFPS            int                           `json:"hls_max_fps,omitempty"`
@@ -34,6 +35,7 @@ func extrasFromCameraConfig(cam config.CameraConfig) cameraExtras {
 		HealthOverrides:      cam.HealthOverrides,
 		SubStreamURL:         cam.SubStreamURL,
 		SnapshotURL:          cam.SnapshotURL,
+		SnapshotSource:       cam.SnapshotSource,
 		SampleInterval:       cam.SampleInterval,
 		HLSMaxFPS:            cam.HLSMaxFPS,
 		FrameWatchdogTimeout: cam.FrameWatchdogTimeout,
@@ -63,6 +65,7 @@ func applyExtrasToCamera(cam *config.CameraConfig, extras cameraExtras) {
 	}
 	cam.SubStreamURL = extras.SubStreamURL
 	cam.SnapshotURL = extras.SnapshotURL
+	cam.SnapshotSource = extras.SnapshotSource
 	cam.SampleInterval = extras.SampleInterval
 	cam.HLSMaxFPS = extras.HLSMaxFPS
 	cam.FrameWatchdogTimeout = extras.FrameWatchdogTimeout

@@ -134,7 +134,7 @@ func (h *Handler) handleHomeAssistantPTZ(w http.ResponseWriter, r *http.Request)
 		Duration    float64 `json:"duration"`
 		PresetToken string  `json:"preset_token"`
 	}
-	if err := decodeHomeAssistantBody(w, r, &req); err != nil {
+	if err := decodeSettingsObject(w, r, &req); err != nil {
 		writeError(w, 400, "invalid PTZ command")
 		return
 	}

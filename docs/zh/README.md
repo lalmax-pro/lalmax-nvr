@@ -57,6 +57,7 @@
 
 ### 4.2 集成与文件访问
 
+- [HomeKit 摄像头](homekit.md)
 - [Home Assistant / HACS](home-assistant.md)
 - [MQTT 事件触发](mqtt-integration.md)与[事件中心](events.md)
 - [WebDAV](webdav-integration.md)、[FTP](ftp-integration.md)、[DLNA](dlna.md)
