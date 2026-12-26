@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 
 	"github.com/gorilla/websocket"
 )
@@ -33,5 +34,37 @@ func (h *Handler) handleHomeAssistantTalk(w http.ResponseWriter, r *http.Request
 		h.handleXiaomiTalkWS(w, upstream)
 	default:
 		writeError(w, 400, "camera does not support talk")
+	}
+}
+
+// Streams can be unpublished or rebound while a microphone is open.
+func (h *Handler) talkGuard(r *http.Request, cameraID string) func() bool {
+	sid := streamIDFromRequest(r)
+	if sid == "" {
+		return func() bool { return true }
+	}
+	var next time.Time
+	return func() bool {
+		now := time.Now()
+		if now.Before(next) {
+			return true
+		}
+		ok, err := h.homeAssistantPublished(r.Context(), sid)
+		if err != nil || !ok {
+			return false
+		}
+		binding, err := h.db.GetStreamBinding(r.Context(), sid)
+		if err != nil {
+			return false
+		}
+		owner := sid
+		if binding != nil {
+			owner = binding.CameraID
+		}
+		if owner != cameraID {
+			return false
+		}
+		next = now.Add(time.Second)
+		return true
 	}
 }

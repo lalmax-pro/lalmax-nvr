@@ -13,6 +13,8 @@ def test_package_brand_allowlist_and_reproducibility(tmp_path, monkeypatch):
         json.dumps({"domain": "lalmax_nvr", "version": "0.6.2"})
     )
     (source / "__init__.py").write_text('"""Integration."""\n')
+    (source / "talk-card.js").write_text("export {}")
+    (source / "private.js").write_text("private")
     icon = b"\x89PNG\r\n\x1a\npublic-brand"
     (source / "brand/icon.png").write_bytes(icon)
     (source / "brand/private-preview.png").write_bytes(b"private")
@@ -27,5 +29,6 @@ def test_package_brand_allowlist_and_reproducibility(tmp_path, monkeypatch):
             "__init__.py",
             "manifest.json",
             "brand/icon.png",
+            "talk-card.js",
         }
         assert archive.read("brand/icon.png") == icon

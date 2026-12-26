@@ -943,6 +943,10 @@ func (h *Handler) handleGB28181TalkWS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	session, exists := tm.GetSession(deviceID, channelID)
+	if exists && streamIDFromRequest(r) != "" {
+		writeError(w, 409, "talk channel is busy")
+		return
+	}
 	if !exists {
 		var err error
 		session, err = tm.StartTalk(deviceID, channelID, transportMode, gbServer.GetDeviceStore())
@@ -958,7 +962,10 @@ func (h *Handler) handleGB28181TalkWS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer conn.Close()
-	conn.SetReadLimit(65536)
+	canSend := h.talkGuard(r, deviceID+":"+channelID)
+	if streamIDFromRequest(r) != "" {
+		conn.SetReadLimit(4096)
+	}
 	defer func() { _ = tm.StopTalk(deviceID, channelID) }()
 	if err := conn.WriteJSON(map[string]any{
 		"status":     "connected",
@@ -984,6 +991,9 @@ func (h *Handler) handleGB28181TalkWS(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 		if messageType == websocket.BinaryMessage {
+			if !canSend() {
+				return
+			}
 			if err := session.SendAudioData(message); err != nil {
 				slog.Error("failed to send GB28181 talk audio data", "error", err)
 			}
