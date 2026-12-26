@@ -1,3 +1,4 @@
+// Modified for lalmax-nvr. See README.md for local changes.
 package hap
 
 import (
@@ -9,6 +10,8 @@ import (
 )
 
 type pairSetupSession struct {
+	generation    uint64
+	next          byte
 	Identifier    []byte
 	Salt          []byte   // s
 	PublicKey     []byte   // A

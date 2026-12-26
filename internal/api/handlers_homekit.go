@@ -86,7 +86,7 @@ func (h *Handler) writeHomeKitSettings(w http.ResponseWriter, err error) {
 		writeHomeKitError(w, err)
 		return
 	}
-	state := homekit.State{Accessories: []homekit.Status{}}
+	state := homekit.State{Accessories: []homekit.Status{}, Controllers: []homekit.Controller{}}
 	if h.homeKit != nil {
 		state = h.homeKit.Status()
 	}
@@ -165,12 +165,45 @@ func (h *Handler) handleHomeKitSetup(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 503, "HomeKit unavailable")
 		return
 	}
-	setup, err := h.homeKit.Setup()
+	var setup homekit.Setup
+	var err error
+	if r.Method == http.MethodPost {
+		setup, err = h.homeKit.OpenPairing()
+	} else {
+		setup, err = h.homeKit.Setup()
+	}
 	if err != nil {
 		writeHomeKitError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, setup)
+}
+
+func (h *Handler) handleHomeKitClosePairing(w http.ResponseWriter, r *http.Request) {
+	if h.homeKit == nil {
+		writeError(w, 503, "HomeKit unavailable")
+		return
+	}
+	h.homeKit.ClosePairing()
+	h.writeHomeKitSettings(w, nil)
+}
+
+func (h *Handler) handleHomeKitRevoke(w http.ResponseWriter, r *http.Request) {
+	if h.homeKit == nil {
+		writeError(w, 503, "HomeKit unavailable")
+		return
+	}
+	err := h.homeKit.Revoke(r.Context(), chi.URLParam(r, "id"), r.URL.Query().Get("reset") == "true")
+	h.writeHomeKitSettings(w, err)
+}
+
+func (h *Handler) handleHomeKitAudit(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	if h.homeKit == nil {
+		writeError(w, 503, "HomeKit unavailable")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"events": h.homeKit.Events()})
 }
 
 func (h *Handler) handleHomeKitPreview(w http.ResponseWriter, r *http.Request) {
@@ -208,6 +241,8 @@ func (h *Handler) handleHomeKitDelete(w http.ResponseWriter, r *http.Request) {
 
 func writeHomeKitError(w http.ResponseWriter, err error) {
 	switch {
+	case errors.Is(err, homekit.ErrLocked):
+		writeError(w, http.StatusTooManyRequests, err.Error())
 	case errors.Is(err, homekit.ErrConflict):
 		writeError(w, 409, err.Error())
 	case errors.Is(err, homekit.ErrInvalid):

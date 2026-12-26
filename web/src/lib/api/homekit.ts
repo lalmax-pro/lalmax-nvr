@@ -14,6 +14,24 @@ export interface HomeKitAccessory extends HomeKitCamera {
   sessions: number;
 }
 
+export interface HomeKitController {
+  id: string;
+  admin: boolean;
+}
+
+export interface HomeKitEvent {
+  time: string;
+  event: string;
+  controller?: string;
+  stream_id?: string;
+}
+
+export interface HomeKitSetup {
+  qr: string;
+  pin: string;
+  expires_at: string;
+}
+
 export interface HomeKitSettings {
   supported: boolean;
   bridge: {
@@ -21,9 +39,12 @@ export interface HomeKitSettings {
     paired: boolean;
     running: boolean;
     port: number;
+    pairing_until?: string;
+    locked_until?: string;
     error?: string;
   };
   accessories: HomeKitAccessory[];
+  controllers: HomeKitController[];
 }
 
 const path = '/settings/homekit';
@@ -45,8 +66,22 @@ export function saveHomeKitCamera(camera: HomeKitCamera, signal: AbortSignal) {
   });
 }
 
-export function getHomeKitSetup(signal: AbortSignal) {
-  return apiRequest<{ pin: string; qr: string }>(`${path}/setup`, { signal, cache: 'no-store' });
+export function getHomeKitSetup(method: 'POST' | 'GET', signal: AbortSignal) {
+  return apiRequest<HomeKitSetup>(`${path}/setup`, { method, signal, cache: 'no-store' });
+}
+
+export function closeHomeKitPairing(signal: AbortSignal) {
+  return apiRequest<HomeKitSettings>(`${path}/setup`, { method: 'DELETE', signal });
+}
+
+export function revokeHomeKitController(id: string, reset: boolean, signal: AbortSignal) {
+  return apiRequest<HomeKitSettings>(`${path}/controllers/${encodeURIComponent(id)}${reset ? '?reset=true' : ''}`, {
+    method: 'DELETE', signal,
+  });
+}
+
+export function getHomeKitAudit(signal: AbortSignal) {
+  return apiRequest<{ events: HomeKitEvent[] }>(`${path}/audit`, { signal, cache: 'no-store' });
 }
 
 export function getHomeKitSnapshot(id: string, signal: AbortSignal) {

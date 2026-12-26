@@ -8,7 +8,6 @@ import (
 	"github.com/brutella/dnssd"
 	"github.com/brutella/hap/accessory"
 	"github.com/brutella/hap/characteristic"
-	"github.com/brutella/hap/log"
 	"github.com/go-chi/chi"
 	"github.com/go-chi/chi/middleware"
 	"github.com/xiam/to"
@@ -29,6 +28,13 @@ import (
 // A server handles incoming HTTP request for an accessory.
 // The server uses dnssd to announce the accessory on the local network.
 type Server struct {
+	// Install these before Serve. The audit callback receives an event name and
+	// an optional controller identifier for redaction by the host application.
+	Window       *PairingWindow
+	Audit        func(event, controller string)
+	OnDisconnect func(addr string)
+	pairMu       sync.Mutex
+
 	// Pin specifies the pincode used to pair
 	// with the accessory.
 	Pin string
@@ -80,7 +86,6 @@ func NewServer(store Store, a *accessory.A, as ...*accessory.A) (*Server, error)
 			next.ServeHTTP(w, req)
 		})
 	})
-	r.Use(middleware.RequestLogger(&middleware.DefaultLogFormatter{Logger: log.Debug, NoColor: true}))
 
 	st := &storer{store}
 	if err := migrate(st); err != nil {
@@ -166,7 +171,23 @@ func (s *Server) ServeMux() ServeMux {
 // request is authorized to access accessory data.
 func (s *Server) IsAuthorized(request *http.Request) bool {
 	ss, _ := s.getSession(request.RemoteAddr)
+	if ss == nil {
+		s.audit("access_denied", "")
+	}
 	return ss != nil
+}
+
+func (s *Server) Controller(addr string) string {
+	if ss, err := s.getSession(addr); err == nil {
+		return ss.Pairing.Name
+	}
+	return ""
+}
+
+func (s *Server) audit(event, controller string) {
+	if s.Audit != nil {
+		s.Audit(event, controller)
+	}
 }
 
 func (s *Server) TimedWrite(request *http.Request) *TimedWrite {
@@ -378,9 +399,16 @@ func (s *Server) connStateEvent(c net.Conn, event http.ConnState) {
 	if event == http.StateClosed {
 		addr := c.RemoteAddr().String()
 		s.mux.Lock()
+		if s.cons[addr] != c {
+			s.mux.Unlock()
+			return
+		}
 		delete(s.sess, addr)
 		delete(s.cons, addr)
 		s.mux.Unlock()
+		if s.OnDisconnect != nil {
+			s.OnDisconnect(addr)
+		}
 	}
 }
 
@@ -461,23 +489,6 @@ func (s *Server) deletePairing(p Pairing) error {
 
 	s.updateTxtRecords()
 	return nil
-}
-
-func (s *Server) deleteAllPairings() {
-	for _, p := range s.st.Pairings() {
-		s.st.DeletePairing(p.Name)
-	}
-	s.updateTxtRecords()
-}
-
-func (s *Server) pairedWithAdmin() bool {
-	for _, p := range s.st.Pairings() {
-		if p.Permission == PermissionAdmin {
-			return true
-		}
-	}
-
-	return false
 }
 
 func (s *Server) txtRecords() map[string]string {

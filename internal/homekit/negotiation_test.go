@@ -51,12 +51,12 @@ func selectedStream(offer rtp.SetupEndpoints) rtp.StreamConfiguration {
 func TestStreamEndpoints(t *testing.T) {
 	cam := accessory.NewCamera(accessory.Info{Name: "Gate"})
 	started := make(chan rtp.StreamConfiguration, 2)
-	stop, active := configureStreams(t.Context(), cam, func(ctx context.Context, conn *net.UDPConn, offer rtp.SetupEndpoints, answer rtp.SetupEndpointsResponse, selected rtp.StreamConfiguration) error {
+	streams := configureStreams(t.Context(), cam, func(ctx context.Context, _ string, conn *net.UDPConn, offer rtp.SetupEndpoints, answer rtp.SetupEndpointsResponse, selected rtp.StreamConfiguration) error {
 		started <- selected
 		<-ctx.Done()
 		return ctx.Err()
 	})
-	defer stop()
+	defer streams.stop()
 	_, err := hap.NewServer(hap.NewMemStore(), cam.A)
 	require.NoError(t, err)
 	s := cam.StreamManagement1
@@ -104,7 +104,7 @@ func TestStreamEndpoints(t *testing.T) {
 	require.NotContains(t, string(b), response)
 	_, status = s.SetupEndpoints.SetValueRequest(raw, other)
 	require.NotZero(t, status)
-	require.Zero(t, active())
+	require.Zero(t, streams.active())
 	selected := selectedStream(offer)
 	start := streamValue(t, selected)
 	_, status = s.SelectedRTPStreamConfiguration.SetValueRequest(start, other)
@@ -118,7 +118,7 @@ func TestStreamEndpoints(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("no sender")
 	}
-	require.Equal(t, 1, active())
+	require.Equal(t, 1, streams.active())
 	require.Equal(t, []byte{1, 1, 1}, s.StreamingStatus.Value())
 	val, _ = s.SelectedRTPStreamConfiguration.ValueRequest(req)
 	require.Equal(t, start, val)
@@ -127,22 +127,22 @@ func TestStreamEndpoints(t *testing.T) {
 	end := streamCommand(t, offer, rtp.SessionControlCommandTypeEnd)
 	_, status = s.SelectedRTPStreamConfiguration.SetValueRequest(end, req)
 	require.Zero(t, status)
-	require.Zero(t, active())
+	require.Zero(t, streams.active())
 	require.Equal(t, []byte{1, 1, 0}, s.StreamingStatus.Value())
 	val, _ = s.SetupEndpoints.ValueRequest(req)
 	require.Empty(t, val)
 	conn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.ParseIP("127.0.0.1"), Port: int(result.AccessoryAddr.VideoRtpPort)})
 	require.NoError(t, err)
 	conn.Close()
-	stop()
+	streams.stop()
 	_, status = s.SetupEndpoints.SetValueRequest(raw, req)
 	require.NotZero(t, status)
 }
 
 func TestInvalidStreamRequests(t *testing.T) {
 	cam := accessory.NewCamera(accessory.Info{Name: "Gate"})
-	closeStreams, _ := configureStreams(t.Context(), cam, nil)
-	defer closeStreams()
+	streams := configureStreams(t.Context(), cam, nil)
+	defer streams.stop()
 	req := streamRequest(t, "127.0.0.1:52000")
 	s := cam.StreamManagement1
 	for _, bad := range []string{"not base64", "AQMCAQI=", "AQEAAQEA"} {
@@ -168,8 +168,8 @@ func TestInvalidStreamRequests(t *testing.T) {
 func TestPendingStreamExpires(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		cam := accessory.NewCamera(accessory.Info{Name: "Gate"})
-		closeStreams, _ := configureStreams(t.Context(), cam, nil)
-		defer closeStreams()
+		streams := configureStreams(t.Context(), cam, nil)
+		defer streams.stop()
 		req := streamRequest(t, "127.0.0.1:51000")
 		s := cam.StreamManagement1
 		raw := streamValue(t, streamOffer())
@@ -193,7 +193,7 @@ func TestConcurrentStreams(t *testing.T) {
 	defer cancel()
 	firstDone := make(chan struct{})
 	conns := make(chan *net.UDPConn, 2)
-	stop, active := configureStreams(ctx, cam, func(ctx context.Context, conn *net.UDPConn, offer rtp.SetupEndpoints, _ rtp.SetupEndpointsResponse, _ rtp.StreamConfiguration) error {
+	streams := configureStreams(ctx, cam, func(ctx context.Context, _ string, conn *net.UDPConn, offer rtp.SetupEndpoints, _ rtp.SetupEndpointsResponse, _ rtp.StreamConfiguration) error {
 		conns <- conn
 		if offer.SessionId[0] == 0 {
 			select {
@@ -206,7 +206,7 @@ func TestConcurrentStreams(t *testing.T) {
 		<-ctx.Done()
 		return ctx.Err()
 	})
-	defer stop()
+	defer streams.stop()
 	req := streamRequest(t, "127.0.0.1:51000")
 	for i, s := range []*service.CameraRTPStreamManagement{cam.StreamManagement1, cam.StreamManagement2} {
 		o := streamOffer()
@@ -216,16 +216,16 @@ func TestConcurrentStreams(t *testing.T) {
 		_, status = s.SelectedRTPStreamConfiguration.SetValueRequest(streamValue(t, selectedStream(o)), req)
 		require.Zero(t, status)
 	}
-	require.Equal(t, 2, active())
+	require.Equal(t, 2, streams.active())
 	require.Eventually(t, func() bool { return len(conns) == 2 }, time.Second, time.Millisecond)
 	a, b := <-conns, <-conns
 	require.NotEqual(t, a.LocalAddr(), b.LocalAddr())
 	close(firstDone)
-	require.Eventually(t, func() bool { return active() == 1 }, time.Second, time.Millisecond)
+	require.Eventually(t, func() bool { return streams.active() == 1 }, time.Second, time.Millisecond)
 	require.Equal(t, []byte{1, 1, 0}, cam.StreamManagement1.StreamingStatus.Value())
 	cancel()
-	require.Eventually(t, func() bool { return active() == 0 }, time.Second, time.Millisecond)
-	stop()
+	require.Eventually(t, func() bool { return streams.active() == 0 }, time.Second, time.Millisecond)
+	streams.stop()
 	for _, c := range []*net.UDPConn{a, b} {
 		require.ErrorIs(t, c.SetDeadline(time.Now()), net.ErrClosed)
 	}
@@ -270,11 +270,11 @@ func streamCommand(t *testing.T, offer rtp.SetupEndpoints, command byte) string 
 func TestSuspendedStreamExpires(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		cam := accessory.NewCamera(accessory.Info{Name: "Gate"})
-		stop, active := configureStreams(t.Context(), cam, func(ctx context.Context, _ *net.UDPConn, _ rtp.SetupEndpoints, _ rtp.SetupEndpointsResponse, _ rtp.StreamConfiguration) error {
+		streams := configureStreams(t.Context(), cam, func(ctx context.Context, _ string, _ *net.UDPConn, _ rtp.SetupEndpoints, _ rtp.SetupEndpointsResponse, _ rtp.StreamConfiguration) error {
 			<-ctx.Done()
 			return ctx.Err()
 		})
-		defer stop()
+		defer streams.stop()
 		req := streamRequest(t, "127.0.0.1:52000")
 		s := cam.StreamManagement1
 		offer := streamOffer()
@@ -292,19 +292,46 @@ func TestSuspendedStreamExpires(t *testing.T) {
 		other := streamRequest(t, "127.0.0.1:52001")
 		_, code = s.SelectedRTPStreamConfiguration.SetValueRequest(streamCommand(t, offer, rtp.SessionControlCommandTypeSuspend), other)
 		require.NotZero(t, code)
-		require.Equal(t, 1, active())
+		require.Equal(t, 1, streams.active())
 		require.Zero(t, command(rtp.SessionControlCommandTypeSuspend))
-		require.Zero(t, active())
+		require.Zero(t, streams.active())
 		require.Equal(t, []byte{1, 1, rtp.StreamingStatusBusy}, s.StreamingStatus.Value())
 		time.Sleep(receiverIdle / 2)
 		require.Zero(t, command(rtp.SessionControlCommandTypeResume))
 		time.Sleep(receiverIdle)
 		synctest.Wait()
-		require.Equal(t, 1, active())
+		require.Equal(t, 1, streams.active())
 		require.Zero(t, command(rtp.SessionControlCommandTypeSuspend))
 		time.Sleep(receiverIdle + time.Second)
 		synctest.Wait()
 		require.Equal(t, []byte{1, 1, rtp.StreamingStatusAvailable}, s.StreamingStatus.Value())
 		require.NotZero(t, command(rtp.SessionControlCommandTypeResume))
 	})
+}
+
+func TestDisconnectReleasesOnlyOwnedStreams(t *testing.T) {
+	cam := accessory.NewCamera(accessory.Info{Name: "Gate"})
+	streams := configureStreams(t.Context(), cam, func(ctx context.Context, _ string, _ *net.UDPConn, _ rtp.SetupEndpoints, _ rtp.SetupEndpointsResponse, _ rtp.StreamConfiguration) error {
+		<-ctx.Done()
+		return ctx.Err()
+	})
+	defer streams.stop()
+	a := streamRequest(t, "127.0.0.1:51000")
+	b := streamRequest(t, "127.0.0.1:51001")
+	o := streamOffer()
+	first, second := cam.StreamManagement1, cam.StreamManagement2
+	_, status := first.SetupEndpoints.SetValueRequest(streamValue(t, o), a)
+	require.Zero(t, status)
+	_, status = first.SelectedRTPStreamConfiguration.SetValueRequest(streamValue(t, selectedStream(o)), a)
+	require.Zero(t, status)
+	o.SessionId[0]++
+	_, status = second.SetupEndpoints.SetValueRequest(streamValue(t, o), b)
+	require.Zero(t, status)
+
+	streams.disconnect(b.RemoteAddr)
+	val, _ := second.SetupEndpoints.ValueRequest(b)
+	require.Empty(t, val)
+	require.Equal(t, 1, streams.active())
+	streams.disconnect(a.RemoteAddr)
+	require.Eventually(t, func() bool { return streams.active() == 0 }, time.Second, time.Millisecond)
 }

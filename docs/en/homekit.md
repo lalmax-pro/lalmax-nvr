@@ -7,10 +7,23 @@ Pair the NVR bridge once with Apple Home. Each shared stream appears as a separa
 1. Use the embedded media engine and verify playback in the NVR. Live video requires H.264. Start with 720p or 1080p at up to 30 fps. Audio is off by default.
 2. Connect the NVR and the Apple device to the same LAN. Allow multicast DNS (UDP 5353), the bridge TCP port and bidirectional traffic on the UDP ports negotiated for each preview. Use host networking with Docker where available. Forwarding the web port alone is insufficient.
 3. Sign in as a super administrator, open **Settings → HomeKit** and enable the bridge. Turn on sharing for the streams you want the paired household to see.
-4. Click **Show pairing code**. In Apple Home, select **Add Accessory** and scan the bridge QR code or enter the eight digits manually. The page hides the code after pairing, when it goes into the background or after two minutes. Hiding the code does not rotate it.
+4. Click **Open pairing**. Within five minutes, select **Add Accessory** in Apple Home and scan the bridge QR code or enter the eight digits manually. Pairing closes as soon as the bridge joins your home.
 5. Check the thumbnails in Home and open a camera to verify live video. You can now change which cameras you share without pairing again. Changing shared camera settings restarts the bridge and interrupts active previews. Reopen the preview if needed.
 
 Under **More** on a camera, change the name, enable Opus audio or click **Test snapshot**. The test uses the same source as Apple Home and fits within 640×360. **Advanced** shows the TCP port and pairing reset control.
+
+## Pairing and access management
+
+The bridge starts with pairing closed. Only a super administrator can open pairing in the NVR. The page hides the code after two minutes or when it goes into the background. Hiding the code leaves the window open and the code unchanged. Show it again before the countdown ends or click **Close pairing** to end the window early. Restarting the NVR closes pairing and keeps existing controllers authorized.
+
+Five failed pairing authentication attempts across the bridge within five minutes close the window and lock pairing for five minutes. Open pairing again after the lock expires. Closing and reopening the window or changing shared cameras preserves the failure count. Restarting the NVR process clears the in-memory count and lock.
+
+Manage access under **Advanced**.
+
+- **Paired controllers** lists each controller by masked ID and role. Match its ID with **Recent activity** before selecting **Revoke access**. The bridge restarts, briefly interrupting all live views. Other controllers can reconnect. Removing the last administrator requires confirmation to reset the bridge pairing and revoke all controllers.
+- **Recent activity** shows the last 100 events since startup, including pairing, verification, snapshots, live views and authorization changes. The server logs the same events without pairing codes, QR images, keys or raw controller IDs.
+
+For the management API, send `POST` to `/api/settings/homekit/setup` to open pairing, `GET` to read the active code and `DELETE` to close pairing. A read while closed returns 409. Reads and opens during lockout return 429. Reopening an active window does not extend it.
 
 ## Snapshots and live video
 

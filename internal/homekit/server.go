@@ -32,13 +32,13 @@ func (m *Manager) start(r record, ln *net.TCPListener) {
 	}
 	ctx, cancel := context.WithCancel(m.ctx)
 	b.ctx = ctx
-	b.active = make(map[string]func() int)
+	b.streams = make(map[string]*cameraStreams)
 	hub := accessory.NewBridge(accessory.Info{
 		Name: "Lalmax NVR " + r.Serial[:6], SerialNumber: r.Serial, Manufacturer: "lalmax-nvr", Model: "NVR Bridge", Firmware: "1.0.0",
 	})
 	hub.Id = 1
 	var accessories []*accessory.A
-	var stops []func()
+	var srv *hap.Server
 	sources := make(map[uint64]Config)
 	for _, c := range r.Cameras {
 		if !c.Enabled {
@@ -50,26 +50,37 @@ func (m *Manager) start(r record, ln *net.TCPListener) {
 		cam.Id = c.AID
 		// The default camera also exposes the obsolete Camera Control service.
 		cam.Ss = slices.DeleteFunc(cam.Ss, func(s *service.S) bool { return s == cam.Control.S })
-		closeStreams, active := configureStreams(ctx, cam, func(ctx context.Context, conn *net.UDPConn, offer rtp.SetupEndpoints, answer rtp.SetupEndpointsResponse, selected rtp.StreamConfiguration) error {
+		b.streams[c.ID] = configureStreams(ctx, cam, func(ctx context.Context, owner string, conn *net.UDPConn, offer rtp.SetupEndpoints, answer rtp.SetupEndpointsResponse, selected rtp.StreamConfiguration) (err error) {
+			controller := srv.Controller(owner)
+			if controller == "" || ctx.Err() != nil {
+				return context.Canceled
+			}
+			defer func() {
+				if err != nil && ctx.Err() == nil {
+					m.audit.add("live_failed", controller, c.StreamID)
+				} else {
+					m.audit.add("live_stop", controller, c.StreamID)
+				}
+			}()
 			sub, err := m.subscribe(ctx, c.Config)
 			if err != nil {
 				return err
 			}
 			defer sub.Close()
+			m.audit.add("live_start", controller, c.StreamID)
 			return sendMedia(ctx, sub, conn, offer, answer, selected, c.Audio)
 		})
-		b.active[c.ID] = active
-		stops = append(stops, closeStreams)
 		sources[c.AID] = c.Config
 		accessories = append(accessories, cam.A)
 	}
 	closeAll := func() {
 		cancel()
-		for _, stop := range stops {
-			stop()
+		for _, streams := range b.streams {
+			streams.stop()
 		}
 	}
-	srv, err := hap.NewServer(b.store, hub.A, accessories...)
+	var err error
+	srv, err = hap.NewServer(b.store, hub.A, accessories...)
 	if err != nil {
 		closeAll()
 		ln.Close()
@@ -82,10 +93,17 @@ func (m *Manager) start(r record, ln *net.TCPListener) {
 			srv.Ifaces = append(srv.Ifaces, iface.Name)
 		}
 	}
+	srv.Window = &m.window
+	srv.Audit = func(event, controller string) { m.audit.add(event, controller, "") }
+	srv.OnDisconnect = func(addr string) {
+		for _, streams := range b.streams {
+			streams.disconnect(addr)
+		}
+	}
 	srv.Pin = r.Pin
 	srv.SetupId = r.SetupID
 
-	srv.ServeMux().HandleFunc("/resource", resource(ctx, srv.IsAuthorized, sources, m.capture))
+	srv.ServeMux().HandleFunc("/resource", resource(ctx, srv.Controller, sources, m.capture, &m.audit))
 	done := make(chan struct{})
 	b.stop = func() { cancel(); <-done }
 	go func() {
@@ -96,14 +114,16 @@ func (m *Manager) start(r record, ln *net.TCPListener) {
 	}()
 }
 
-func resource(parent context.Context, authorized func(*http.Request) bool, sources map[uint64]Config, capture SnapshotFunc) http.HandlerFunc {
+func resource(parent context.Context, controller func(string) string, sources map[uint64]Config, capture SnapshotFunc, audit *activityLog) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		if r.Method != http.MethodPost {
 			w.WriteHeader(http.StatusMethodNotAllowed)
 			return
 		}
-		if !authorized(r) {
+		name := controller(r.RemoteAddr)
+		if name == "" {
+			audit.add("access_denied", "", "")
 			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}
@@ -121,16 +141,22 @@ func resource(parent context.Context, authorized func(*http.Request) bool, sourc
 		}
 		cfg, ok := sources[req.AID]
 		if !ok {
+			audit.add("access_denied", name, "")
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
 		data, err := captureImage(r.Context(), parent, cfg, snapshot.Size{Width: req.Width, Height: req.Height}, capture)
 		if err != nil {
+			audit.add("snapshot_failed", name, cfg.StreamID)
 			w.WriteHeader(http.StatusServiceUnavailable)
 			return
 		}
 		w.Header().Set("Content-Type", "image/jpeg")
-		w.Write(data)
+		if _, err = w.Write(data); err != nil {
+			audit.add("snapshot_failed", name, cfg.StreamID)
+			return
+		}
+		audit.add("snapshot", name, cfg.StreamID)
 	}
 }
 

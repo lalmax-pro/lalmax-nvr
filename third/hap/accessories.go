@@ -1,15 +1,14 @@
+// Modified for lalmax-nvr. See README.md for local changes.
 package hap
 
 import (
 	"github.com/brutella/hap/accessory"
-	"github.com/brutella/hap/log"
 
 	"net/http"
 )
 
 func (srv *Server) getAccessories(res http.ResponseWriter, req *http.Request) {
 	if !srv.IsAuthorized(req) {
-		log.Info.Printf("request from %s not authorized\n", req.RemoteAddr)
 		JsonError(res, JsonStatusInsufficientPrivileges)
 		return
 	}
@@ -22,6 +21,5 @@ func (srv *Server) getAccessories(res http.ResponseWriter, req *http.Request) {
 		Accessories []*accessory.A `json:"accessories"`
 	}{as}
 
-	log.Debug.Println(toJSON(p))
 	JsonOK(res, p)
 }

@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 	"unicode"
 
 	"github.com/brutella/hap/accessory"
@@ -41,33 +42,40 @@ type Status struct {
 }
 
 type BridgeStatus struct {
-	Enabled bool   `json:"enabled"`
-	Port    int    `json:"port"`
-	Paired  bool   `json:"paired"`
-	Running bool   `json:"running"`
-	Error   string `json:"error,omitempty"`
+	PairingUntil time.Time `json:"pairing_until,omitzero"`
+	LockedUntil  time.Time `json:"locked_until,omitzero"`
+	Enabled      bool      `json:"enabled"`
+	Port         int       `json:"port"`
+	Paired       bool      `json:"paired"`
+	Running      bool      `json:"running"`
+	Error        string    `json:"error,omitempty"`
 }
 
 type State struct {
+	Controllers []Controller `json:"controllers"`
 	Bridge      BridgeStatus `json:"bridge"`
 	Accessories []Status     `json:"accessories"`
 }
 
 type Setup struct {
-	Pin string `json:"pin"`
-	QR  string `json:"qr"`
+	ExpiresAt time.Time `json:"expires_at"`
+	Pin       string    `json:"pin"`
+	QR        string    `json:"qr"`
 }
 
 type SnapshotFunc func(context.Context, Config, snapshot.Size) ([]byte, error)
 type SubscribeFunc func(context.Context, Config) (media.FrameSubscription, error)
 
 var (
+	ErrLocked   = errors.New("HomeKit pairing temporarily locked")
 	ErrInvalid  = errors.New("invalid HomeKit accessory")
 	ErrConflict = errors.New("HomeKit accessory conflict")
 	ErrMissing  = errors.New("HomeKit accessory not found")
 )
 
 type Manager struct {
+	window    hap.PairingWindow
+	audit     activityLog
 	mu        sync.Mutex
 	ctx       context.Context
 	cancel    context.CancelFunc
@@ -78,10 +86,10 @@ type Manager struct {
 }
 
 type bridge struct {
-	ctx    context.Context
-	store  *store
-	stop   func()
-	active map[string]func() int
+	ctx     context.Context
+	store   *store
+	stop    func()
+	streams map[string]*cameraStreams
 }
 
 func New(ctx context.Context, repo Repository, capture SnapshotFunc, subscribe SubscribeFunc) (*Manager, error) {
@@ -104,6 +112,7 @@ func New(ctx context.Context, repo Repository, capture SnapshotFunc, subscribe S
 func (m *Manager) Close() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.window.Close()
 	m.cancel()
 	b := m.bridge
 	b.store.mu.Lock()
@@ -154,14 +163,23 @@ func (m *Manager) Status() State {
 	r := b.store.record
 	status := BridgeStatus{Enabled: r.Enabled, Port: r.Port, Paired: r.paired(), Running: b.running()}
 	b.store.mu.Unlock()
+	controllers, err := r.controllers()
+	if err != nil {
+		status.Error = "HomeKit controller data unavailable"
+		controllers = []Controller{}
+	}
+	status.PairingUntil, status.LockedUntil = m.window.Status()
+	if !status.Running || status.Paired {
+		status.PairingUntil = time.Time{}
+	}
 	if status.Enabled && !status.Running {
 		status.Error = "HomeKit listener unavailable"
 	}
-	out := State{Bridge: status, Accessories: make([]Status, len(r.Cameras))}
+	out := State{Bridge: status, Controllers: controllers, Accessories: make([]Status, len(r.Cameras))}
 	for i, c := range r.Cameras {
 		out.Accessories[i].Config = c.Config
-		if active := b.active[c.ID]; status.Running && active != nil {
-			out.Accessories[i].Sessions = active()
+		if streams := b.streams[c.ID]; status.Running && streams != nil {
+			out.Accessories[i].Sessions = streams.active()
 		}
 	}
 	return out
@@ -173,10 +191,15 @@ func (c Config) valid() bool {
 }
 
 func (m *Manager) SetEnabled(ctx context.Context, enabled bool) error {
-	return m.update(ctx, func(r *record) error {
+	err := m.update(ctx, func(r *record) error {
 		r.Enabled = enabled
 		return nil
 	})
+	event := "bridge_disabled"
+	if enabled {
+		event = "bridge_enabled"
+	}
+	return m.audit.operation(event, "", err)
 }
 
 func (m *Manager) Save(ctx context.Context, c Config) error {
@@ -184,7 +207,7 @@ func (m *Manager) Save(ctx context.Context, c Config) error {
 	if !c.valid() {
 		return ErrInvalid
 	}
-	return m.update(ctx, func(r *record) error {
+	err := m.update(ctx, func(r *record) error {
 		for i, prev := range r.Cameras {
 			same := prev.AppName == c.AppName && prev.StreamID == c.StreamID
 			if prev.ID == c.ID {
@@ -209,6 +232,7 @@ func (m *Manager) Save(ctx context.Context, c Config) error {
 		r.NextAID++
 		return nil
 	})
+	return m.audit.operation("camera_saved", c.StreamID, err)
 }
 
 func (r *record) reset() {
@@ -221,24 +245,28 @@ func (r *record) reset() {
 }
 
 func (m *Manager) Reset(ctx context.Context) error {
-	return m.update(ctx, func(r *record) error {
+	err := m.update(ctx, func(r *record) error {
 		if r.Serial == "" {
 			return ErrConflict
 		}
 		r.reset()
 		return nil
 	})
+	return m.audit.operation("reset", "", err)
 }
 
 func (m *Manager) Delete(ctx context.Context, id string) error {
-	return m.update(ctx, func(r *record) error {
+	var stream string
+	err := m.update(ctx, func(r *record) error {
 		i := slices.IndexFunc(r.Cameras, func(c camera) bool { return c.ID == id })
 		if i < 0 {
 			return ErrMissing
 		}
+		stream = r.Cameras[i].StreamID
 		r.Cameras = slices.Delete(r.Cameras, i, i+1)
 		return nil
 	})
+	return m.audit.operation("camera_deleted", stream, err)
 }
 
 // Serialize edits with controller pairing writes. Retire the old store only
@@ -258,7 +286,7 @@ func (m *Manager) update(ctx context.Context, change func(*record) error) error 
 		st.mu.Unlock()
 		return err
 	}
-	if r.Enabled == st.record.Enabled && r.Serial == st.record.Serial && slices.Equal(r.Cameras, st.record.Cameras) && (!r.Enabled || b.running()) {
+	if r.Enabled == st.record.Enabled && r.Serial == st.record.Serial && len(r.Keys) == len(st.record.Keys) && slices.Equal(r.Cameras, st.record.Cameras) && (!r.Enabled || b.running()) {
 		st.mu.Unlock()
 		return nil
 	}
@@ -275,6 +303,7 @@ func (m *Manager) update(ctx context.Context, change func(*record) error) error 
 		}
 		r.Port = ln.Addr().(*net.TCPAddr).Port
 	}
+	closeWindow := !r.Enabled || r.Serial != st.record.Serial
 	err := r.save(ctx, m.repo)
 	st.retired = err == nil
 	st.mu.Unlock()
@@ -283,6 +312,9 @@ func (m *Manager) update(ctx context.Context, change func(*record) error) error 
 			ln.Close()
 		}
 		return err
+	}
+	if closeWindow {
+		m.window.Close()
 	}
 	if b.stop != nil {
 		b.stop()
@@ -306,19 +338,47 @@ func setupURI(pin, setupID string) string {
 	return "X-HM://" + fmt.Sprintf("%09s", strings.ToUpper(strconv.FormatUint(payload, 36))) + setupID
 }
 
-func (m *Manager) Setup() (Setup, error) {
+func (m *Manager) OpenPairing() (Setup, error) { return m.setup(true) }
+func (m *Manager) Setup() (Setup, error)       { return m.setup(false) }
+
+func (m *Manager) ClosePairing() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.window.Close()
+	m.audit.add("pairing_closed", "", "")
+}
+
+func (m *Manager) setup(open bool) (Setup, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	b := m.bridge
+	if !b.running() {
+		return Setup{}, ErrConflict
+	}
+	until, locked := m.window.Status()
+	if !locked.IsZero() {
+		return Setup{}, ErrLocked
+	}
 	b.store.mu.Lock()
-	defer b.store.mu.Unlock()
 	r := b.store.record
-	if !b.running() || r.paired() {
+	b.store.mu.Unlock()
+	if r.paired() {
+		return Setup{}, ErrConflict
+	}
+	if until.IsZero() && !open {
 		return Setup{}, ErrConflict
 	}
 	png, err := qrcode.Encode(setupURI(r.Pin, r.SetupID), qrcode.Medium, 256)
 	if err != nil {
 		return Setup{}, err
 	}
-	return Setup{Pin: r.Pin[:3] + "-" + r.Pin[3:5] + "-" + r.Pin[5:], QR: "data:image/png;base64," + base64.StdEncoding.EncodeToString(png)}, nil
+	if until.IsZero() {
+		var ok bool
+		until, ok = m.window.Open()
+		if !ok {
+			return Setup{}, ErrLocked
+		}
+		m.audit.add("pairing_opened", "", "")
+	}
+	return Setup{ExpiresAt: until, Pin: r.Pin[:3] + "-" + r.Pin[3:5] + "-" + r.Pin[5:], QR: "data:image/png;base64," + base64.StdEncoding.EncodeToString(png)}, nil
 }

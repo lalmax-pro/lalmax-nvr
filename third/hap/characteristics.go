@@ -48,7 +48,6 @@ type putCharacteristicData struct {
 
 func (srv *Server) getCharacteristics(res http.ResponseWriter, req *http.Request) {
 	if !srv.IsAuthorized(req) {
-		log.Info.Printf("request from %s not authorized\n", req.RemoteAddr)
 		JsonError(res, JsonStatusInsufficientPrivileges)
 		return
 	}
@@ -156,7 +155,6 @@ func (srv *Server) getCharacteristics(res http.ResponseWriter, req *http.Request
 
 func (srv *Server) putCharacteristics(res http.ResponseWriter, req *http.Request) {
 	if !srv.IsAuthorized(req) {
-		log.Info.Printf("request from %s not authorized\n", req.RemoteAddr)
 		JsonError(res, JsonStatusInsufficientPrivileges)
 		return
 	}
@@ -276,7 +274,6 @@ func (srv *Server) findC(aid, iid uint64) *characteristic.C {
 
 func (srv *Server) prepareCharacteristics(res http.ResponseWriter, req *http.Request) {
 	if !srv.IsAuthorized(req) {
-		log.Info.Printf("request from %s not authorized\n", req.RemoteAddr)
 		JsonError(res, JsonStatusInsufficientPrivileges)
 		return
 	}

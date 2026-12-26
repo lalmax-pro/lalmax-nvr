@@ -22,7 +22,7 @@ import (
 
 // StreamFunc sends media on the negotiated socket until cancellation or failure.
 // The slot owns the socket and closes it to interrupt pending I/O on stop.
-type StreamFunc func(ctx context.Context, conn *net.UDPConn, offer rtp.SetupEndpoints, answer rtp.SetupEndpointsResponse, selected rtp.StreamConfiguration) error
+type StreamFunc func(ctx context.Context, owner string, conn *net.UDPConn, offer rtp.SetupEndpoints, answer rtp.SetupEndpointsResponse, selected rtp.StreamConfiguration) error
 
 const setupTimeout = 15 * time.Second
 
@@ -58,7 +58,12 @@ type streamSession struct {
 	cancel   context.CancelFunc // nil between SetupEndpoints and Start
 }
 
-func configureStreams(ctx context.Context, cam *accessory.Camera, run StreamFunc) (closeStreams func(), active func() int) {
+type cameraStreams struct {
+	slots []*streamSlot
+	stop  func()
+}
+
+func configureStreams(ctx context.Context, cam *accessory.Camera, run StreamFunc) *cameraStreams {
 	ctx, cancel := context.WithCancel(ctx)
 	cam.AddS(cam.StreamManagement2.S)
 	var slots []*streamSlot
@@ -67,7 +72,7 @@ func configureStreams(ctx context.Context, cam *accessory.Camera, run StreamFunc
 		s.configure(svc)
 		slots = append(slots, s)
 	}
-	closeStreams = sync.OnceFunc(func() {
+	closeStreams := sync.OnceFunc(func() {
 		cancel()
 		for _, s := range slots {
 			s.mu.Lock()
@@ -79,17 +84,29 @@ func configureStreams(ctx context.Context, cam *accessory.Camera, run StreamFunc
 		}
 	})
 	context.AfterFunc(ctx, closeStreams)
-	return closeStreams, func() int {
-		n := 0
-		for _, s := range slots {
-			s.mu.Lock()
-			if s.current != nil && s.current.phase == streamRunning {
-				n++
-			}
-			s.mu.Unlock()
+	return &cameraStreams{slots: slots, stop: closeStreams}
+}
+
+func (streams *cameraStreams) disconnect(addr string) {
+	for _, s := range streams.slots {
+		s.mu.Lock()
+		if s.current != nil && s.current.owner == addr {
+			s.release()
 		}
-		return n
+		s.mu.Unlock()
 	}
+}
+
+func (streams *cameraStreams) active() int {
+	n := 0
+	for _, s := range streams.slots {
+		s.mu.Lock()
+		if s.current != nil && s.current.phase == streamRunning {
+			n++
+		}
+		s.mu.Unlock()
+	}
+	return n
 }
 
 func (s *streamSlot) configure(svc *service.CameraRTPStreamManagement) {
@@ -269,7 +286,7 @@ func (s *streamSlot) selectStream(v any, req *http.Request) (any, int) {
 		p.cancel = cancel
 		p.selected = v.(string)
 		s.senders.Go(func() {
-			_ = s.run(ctx, p.conn, p.offer, p.answer, selected)
+			_ = s.run(ctx, p.owner, p.conn, p.offer, p.answer, selected)
 			s.mu.Lock()
 			defer s.mu.Unlock()
 			if s.current == p {

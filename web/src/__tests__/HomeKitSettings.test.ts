@@ -12,15 +12,18 @@ const camera = {
   enabled: true, sessions: 0,
 };
 const bridge = { enabled: true, running: true, paired: false, port: 51826 };
+const admin = { id: 'aabb', admin: true };
+const guest = { id: 'ccdd', admin: false };
+const until = (seconds: number) => new Date(Date.now() + seconds * 1000).toISOString();
 const catalog = [
   { stream_id: 'side', video_codec: 'H265' },
   { app_name: 'security', stream_id: 'front', name: 'Front door', video_codec: 'H264', audio_codec: 'Opus' },
 ];
 
-async function mount({ accessories = [camera], supported = true, status = bridge, streams = catalog } = {}) {
+async function mount({ accessories = [camera], supported = true, status = bridge, streams = catalog, controllers = [] as typeof admin[], pairing_until = '', locked_until = '' } = {}) {
   i18nState.currentLang = 'en';
   vi.stubGlobal('sessionStorage', { getItem: () => null });
-  const config = { supported, accessories, bridge: { ...status } };
+  const config = { supported, accessories, controllers, bridge: { ...status, pairing_until, locked_until } };
   const json = (data: unknown) => ({ ok: true, json: async () => data });
   const fetch = vi.fn(async (url: string, options: RequestInit) => {
     if (url.endsWith('/snapshot')) return { ok: true, blob: async () => new Blob(['frame'], { type: 'image/jpeg' }) };
@@ -29,7 +32,22 @@ async function mount({ accessories = [camera], supported = true, status = bridge
       const offset = Number(new URL(url, 'http://localhost').searchParams.get('offset'));
       return json({ streams: streams.slice(offset, offset + 1), total: streams.length });
     }
-    if (url.endsWith('/setup')) return json({ pin: '111-22-333', qr: 'data:image/png;base64,AA==' });
+    if (url.endsWith('/setup')) {
+      if (options.method === 'DELETE') {
+        config.bridge.pairing_until = '';
+        return json(structuredClone(config));
+      }
+      if (options.method === 'POST') config.bridge.pairing_until ||= until(300);
+      return json({ pin: '111-22-333', qr: 'data:image/png;base64,AA==', expires_at: config.bridge.pairing_until });
+    }
+    if (url.endsWith('/audit')) return json({ events: [
+      { event: 'snapshot_failed', time: until(-60), controller: admin.id, stream_id: 'yard' },
+    ] });
+    if (url.includes('/controllers/')) {
+      config.controllers = url.endsWith('?reset=true') ? [] : config.controllers.filter(c => !url.endsWith('/' + c.id));
+      config.bridge.paired = config.controllers.length > 0;
+      return json(structuredClone(config));
+    }
     if (url.endsWith('/bridge')) {
       const { enabled } = JSON.parse(String(options.body));
       config.bridge = { ...config.bridge, enabled, running: enabled };
@@ -41,7 +59,7 @@ async function mount({ accessories = [camera], supported = true, status = bridge
     } else if (url.endsWith('/reset')) {
       config.bridge = { ...config.bridge, paired: false };
     }
-    return json({ ...config });
+    return json(structuredClone(config));
   });
   vi.stubGlobal('fetch', fetch);
   const view = render(HomeKitSettings);
@@ -61,7 +79,7 @@ describe('HomeKit bridge settings', () => {
     expect(view.getAllByRole('switch')).toHaveLength(1);
     expect(view.queryByText(t('homekit.show'))).toBeNull();
     await fireEvent.click(view.toggle('HomeKit'));
-    await view.findByText(t('homekit.show'));
+    await view.findByText(t('homekit.open'));
     expect(view.fetch).toHaveBeenCalledWith('/api/settings/homekit/bridge', expect.objectContaining({ method: 'PUT', body: '{"enabled":true}' }));
     await waitFor(() => expect(view.toggle(camera.name).getAttribute('aria-checked')).toBe('false'));
     expect(view.fetch.mock.calls.filter(([, o]) => o.method === 'PUT')).toHaveLength(1);
@@ -104,11 +122,11 @@ describe('HomeKit bridge settings', () => {
 
   it('offers one code for multiple cameras, only on demand, and hides it when the bridge pairs', async () => {
     const view = await mount({ accessories: [camera, { ...camera, id: 'second', stream_id: 'second', name: 'Second' }] });
-    expect(view.getAllByText(t('homekit.show'))).toHaveLength(1);
+    expect(view.getAllByText(t('homekit.open'))).toHaveLength(1);
     expect(view.fetch.mock.calls.some(([url]) => url.endsWith('/setup'))).toBe(false);
-    await view.click('homekit.show');
+    await view.click('homekit.open');
     await view.findByText('111-22-333');
-    expect(view.fetch).toHaveBeenCalledWith('/api/settings/homekit/setup', expect.objectContaining({ cache: 'no-store' }));
+    expect(view.fetch).toHaveBeenCalledWith('/api/settings/homekit/setup', expect.objectContaining({ method: 'POST', cache: 'no-store' }));
     expect(view.getByAltText(t('homekit.qr')).getAttribute('src')).toMatch(/^data:image\/png/);
     await view.click('homekit.hide');
     expect(view.queryByText('111-22-333')).toBeNull();
@@ -116,7 +134,8 @@ describe('HomeKit bridge settings', () => {
     await view.click('homekit.show');
     await vi.advanceTimersByTimeAsync(0);
     expect(view.getByText('111-22-333')).toBeTruthy();
-    view.config.bridge = { ...bridge, paired: true };
+    expect(view.fetch.mock.calls.at(-1)?.[1].method).toBe('GET');
+    view.config.bridge = { ...view.config.bridge, paired: true, pairing_until: '' };
     await vi.advanceTimersByTimeAsync(4000);
     expect(view.queryByText('111-22-333')).toBeNull();
     expect(view.queryByText(t('homekit.show'))).toBeNull();
@@ -125,7 +144,7 @@ describe('HomeKit bridge settings', () => {
 
   it('clears pairing details on page exit and after two minutes without pairing', async () => {
     const view = await mount();
-    await view.click('homekit.show');
+    await view.click('homekit.open');
     await view.findByText('111-22-333');
     await fireEvent(window, new Event('pagehide'));
     expect(view.queryByText('111-22-333')).toBeNull();
@@ -144,13 +163,68 @@ describe('HomeKit bridge settings', () => {
     const view = await mount();
     const pending = Promise.withResolvers<{ pin: string; qr: string }>();
     view.fetch.mockResolvedValueOnce({ ok: true, json: () => pending.promise });
-    await view.click('homekit.show');
+    await view.click('homekit.open');
     const request = view.fetch.mock.calls.at(-1)?.[1];
     await fireEvent(window, new Event('pagehide'));
     expect(request?.signal?.aborted).toBe(true);
     pending.resolve({ pin: '111-22-333', qr: 'data:image/png;base64,AA==' });
     await waitFor(() => expect(view.toggle('HomeKit').disabled).toBe(false));
     expect(view.queryByText('111-22-333')).toBeNull();
+  });
+
+  it('ends a pairing window explicitly even after hiding the code', async () => {
+    const view = await mount();
+    await view.click('homekit.open');
+    await view.findByText('111-22-333');
+    await view.click('homekit.hide');
+    await view.click('homekit.close');
+    expect(view.fetch).toHaveBeenCalledWith('/api/settings/homekit/setup', expect.objectContaining({ method: 'DELETE' }));
+    await view.findByText(t('homekit.open'));
+    expect(view.queryByText(t('homekit.show'))).toBeNull();
+  });
+
+  it('counts down the existing window without extending it and clears the code at expiry', async () => {
+    const view = await mount({ pairing_until: until(3) });
+    await fireEvent(window, new Event('pagehide'));
+    vi.useFakeTimers();
+    await fireEvent(window, new Event('pageshow'));
+    await view.click('homekit.show');
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(view.getByText('111-22-333')).toBeTruthy();
+    expect(view.container.textContent).toContain('0:02');
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(view.queryByText('111-22-333')).toBeNull();
+    expect(view.getByText(t('homekit.open'))).toBeTruthy();
+    expect(view.fetch.mock.calls.some(([, o]) => o.method === 'POST')).toBe(false);
+  });
+
+  it('reads the current lockout without opening another window after a rejected attempt', async () => {
+    const view = await mount();
+    view.config.bridge.locked_until = until(80);
+    view.fetch.mockResolvedValueOnce({ ok: false, status: 429, json: async () => ({ error: 'locked' }) });
+    await view.click('homekit.open');
+    await waitFor(() => expect(view.container.textContent).toContain('1:20'));
+    expect(view.queryByText('111-22-333')).toBeNull();
+    expect(view.fetch.mock.calls.filter(([url]) => url.endsWith('/setup'))).toHaveLength(1);
+  });
+
+  it('suppresses the code on a failed poll and refuses pairing during lockout', async () => {
+    const view = await mount();
+    vi.useFakeTimers();
+    await view.click('homekit.open');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(view.getByText('111-22-333')).toBeTruthy();
+    view.fetch.mockRejectedValueOnce(new Error('network'));
+    await vi.advanceTimersByTimeAsync(4000);
+    expect(view.queryByText('111-22-333')).toBeNull();
+    view.config.bridge.locked_until = until(9);
+    view.config.bridge.pairing_until = '';
+    await vi.advanceTimersByTimeAsync(4000);
+    expect(view.container.textContent).toContain('0:05');
+    expect(view.queryByText(t('homekit.open'))).toBeNull();
+    expect(view.queryByText(t('homekit.show'))).toBeNull();
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(view.getByText(t('homekit.open'))).toBeTruthy();
   });
 
   it('refreshes the viewer count, stops on page exit and preserves edits', async () => {
@@ -186,7 +260,7 @@ describe('HomeKit bridge settings', () => {
     expect(view.fetch.mock.calls).toHaveLength(requests);
     await fireEvent.click(view.toggle('HomeKit'));
     expect(poll?.aborted).toBe(true);
-    pending.resolve({ supported: true, accessories: [camera], bridge });
+    pending.resolve({ ...view.config, bridge: { ...view.config.bridge, enabled: true } });
     await vi.advanceTimersByTimeAsync(8000);
     expect(view.toggle('HomeKit').getAttribute('aria-checked')).toBe('false');
     expect(view.fetch.mock.calls).toHaveLength(requests + 1);
@@ -284,6 +358,73 @@ describe('HomeKit bridge settings', () => {
     await view.click('common.confirm');
     await waitFor(() => expect(view.toggle(camera.name).getAttribute('aria-checked')).toBe('false'));
     expect(view.fetch).toHaveBeenCalledWith('/api/settings/homekit/camera-1', expect.objectContaining({ method: 'DELETE' }));
+  });
+
+  it('requires explicit confirmation to revoke only the selected controller while disabled', async () => {
+    const view = await mount({ status: { ...bridge, paired: true, enabled: false, running: false }, controllers: [admin, guest] });
+    await view.click('homekit.advanced');
+    expect(view.getByText(t('homekit.admin'))).toBeTruthy();
+    expect(view.getByText(t('homekit.member'))).toBeTruthy();
+    await fireEvent.click(view.getAllByText(t('homekit.revoke'))[1]);
+    expect(view.getByRole('dialog').textContent).toContain(guest.id);
+    await view.click('common.cancel');
+    expect(view.fetch.mock.calls.some(([, o]) => o.method === 'DELETE')).toBe(false);
+    await fireEvent.click(view.getAllByText(t('homekit.revoke'))[1]);
+    await view.click('common.confirm');
+    expect(view.fetch).toHaveBeenCalledWith('/api/settings/homekit/controllers/ccdd', expect.objectContaining({ method: 'DELETE' }));
+    await waitFor(() => expect(view.queryByText(guest.id)).toBeNull());
+    expect(view.getByText(admin.id)).toBeTruthy();
+  });
+
+  it('keeps the second administrator when revoking one of two admins', async () => {
+    const other = { ...guest, admin: true };
+    const view = await mount({ status: { ...bridge, paired: true }, controllers: [admin, other] });
+    await view.click('homekit.advanced');
+    await fireEvent.click(view.getAllByText(t('homekit.revoke'))[0]);
+    expect(view.getByRole('dialog').textContent).toContain(t('homekit.revokeConfirm', { id: admin.id }));
+    await view.click('common.confirm');
+    expect(view.fetch).toHaveBeenCalledWith('/api/settings/homekit/controllers/aabb', expect.objectContaining({ method: 'DELETE' }));
+    await waitFor(() => expect(view.queryByText(admin.id)).toBeNull());
+    expect(view.getByText(other.id)).toBeTruthy();
+  });
+
+  it('explicitly warns about clearing all pairings when revoking the final admin', async () => {
+    const view = await mount({ status: { ...bridge, paired: true }, controllers: [admin, guest] });
+    await view.click('homekit.advanced');
+    await fireEvent.click(view.getAllByText(t('homekit.revoke'))[0]);
+    expect(view.getByRole('dialog').textContent).toContain(t('homekit.lastAdminConfirm', { id: admin.id }));
+    await view.click('common.confirm');
+    expect(view.fetch).toHaveBeenCalledWith('/api/settings/homekit/controllers/aabb?reset=true', expect.objectContaining({ method: 'DELETE' }));
+    await view.findByText(t('homekit.unpaired'));
+    expect(view.queryByText(guest.id)).toBeNull();
+  });
+
+  it('loads activity only under advanced settings, refreshes on demand and clears on page exit', async () => {
+    const view = await mount({ status: { ...bridge, paired: true } });
+    const calls = () => view.fetch.mock.calls.filter(([url]) => url.endsWith('/audit'));
+    expect(calls()).toHaveLength(0);
+    await view.click('homekit.advanced');
+    await view.findByText(t('homekit.event.snapshot_failed'));
+    expect(view.container.textContent).toContain('yard');
+    expect(calls()).toHaveLength(1);
+    await view.click('homekit.refreshAudit');
+    expect(calls()).toHaveLength(2);
+    await fireEvent(window, new Event('pagehide'));
+    expect(view.container.textContent).not.toContain('yard');
+  });
+
+  it('ignores an audit response after the panel closes', async () => {
+    const view = await mount();
+    const pending = Promise.withResolvers<{ events: { event: string; time: string }[] }>();
+    view.fetch.mockResolvedValueOnce({ ok: true, json: () => pending.promise });
+    await view.click('homekit.advanced');
+    const request = view.fetch.mock.calls.at(-1)?.[1];
+    await view.click('homekit.advanced');
+    expect(request?.signal?.aborted).toBe(true);
+    pending.resolve({ events: [{ event: 'pairing_failed', time: until(-10) }] });
+    await view.click('homekit.advanced');
+    await view.findByText(t('homekit.event.snapshot_failed'));
+    expect(view.queryByText(t('homekit.event.pairing_failed'))).toBeNull();
   });
 
   it('does not offer to publish on unsupported engines', async () => {

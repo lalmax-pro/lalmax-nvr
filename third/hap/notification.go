@@ -4,7 +4,6 @@ package hap
 import (
 	"github.com/brutella/hap/accessory"
 	"github.com/brutella/hap/characteristic"
-	"github.com/brutella/hap/log"
 
 	"bytes"
 	"encoding/json"
@@ -58,13 +57,11 @@ func (srv *Server) sendNotification(a *accessory.A, c *characteristic.C, req *ht
 		if req != nil && req.RemoteAddr == conn.RemoteAddr().String() {
 			// Don't send notification to the client
 			// who updated the value.
-			log.Debug.Printf("skip notification for %s\n", conn.RemoteAddr())
 			continue
 		}
 
 		// Check which connection has events enabled.
 		if c.HasEventsEnabled(conn.RemoteAddr().String()) {
-			log.Debug.Printf("send event to %s:\n%s\n", conn.RemoteAddr(), string(b))
 			conn.Write(b)
 		}
 	}

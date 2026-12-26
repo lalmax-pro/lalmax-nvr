@@ -192,10 +192,10 @@ func TestSendMediaCancelAndCodec(t *testing.T) {
 func TestSuspendResumeMedia(t *testing.T) {
 	cam := accessory.NewCamera(accessory.Info{Name: "Gate"})
 	frames := make(senderFrames)
-	stop, _ := configureStreams(t.Context(), cam, func(ctx context.Context, c *net.UDPConn, o rtp.SetupEndpoints, a rtp.SetupEndpointsResponse, sel rtp.StreamConfiguration) error {
+	streams := configureStreams(t.Context(), cam, func(ctx context.Context, _ string, c *net.UDPConn, o rtp.SetupEndpoints, a rtp.SetupEndpointsResponse, sel rtp.StreamConfiguration) error {
 		return sendMedia(ctx, frames, c, o, a, sel, true)
 	})
-	defer stop()
+	defer streams.stop()
 	vc, ac := testMediaSocket(t), testMediaSocket(t)
 	req := streamRequest(t, "127.0.0.1:52000")
 	offer := streamOffer()

@@ -2,13 +2,19 @@
   import { onDestroy, onMount } from 'svelte';
   import { QrCode } from 'lucide-svelte';
   import {
-    deleteHomeKitCamera, getHomeKitSettings, getHomeKitSetup, getHomeKitSnapshot,
-    resetHomeKitPairing, saveHomeKitCamera, setHomeKitEnabled,
-    type HomeKitAccessory, type HomeKitCamera, type HomeKitSettings,
+    closeHomeKitPairing, deleteHomeKitCamera, getHomeKitAudit, getHomeKitSettings, getHomeKitSetup, getHomeKitSnapshot,
+    resetHomeKitPairing, revokeHomeKitController, saveHomeKitCamera, setHomeKitEnabled,
+    type HomeKitAccessory, type HomeKitCamera, type HomeKitEvent, type HomeKitSettings, type HomeKitSetup,
   } from '$lib/api/homekit';
   import { listStreams, type StreamInfo } from '$lib/api/streams';
-  import { t } from '$lib/i18n';
+  import { ApiRequestError } from '$lib/api/client';
+  import { i18nState, t } from '$lib/i18n';
   import ConfirmDialog from './ConfirmDialog.svelte';
+
+  type Confirmation =
+    | { kind: 'reset' }
+    | { kind: 'delete'; camera: HomeKitAccessory }
+    | { kind: 'revoke'; id: string; reset: boolean };
 
   const controller = new AbortController();
   const encoder = new TextEncoder();
@@ -18,8 +24,12 @@
   let advanced = $state(false);
   let busy = $state(false);
   let error = $state('');
-  let confirm = $state<'reset' | HomeKitAccessory>();
-  let setup = $state<{ qr: string; pin: string }>();
+  let confirm = $state<Confirmation>();
+  let setup = $state<HomeKitSetup>();
+  let now = $state(Date.now());
+  let audit = $state<HomeKitEvent[]>();
+  let auditFailed = $state(false);
+  let auditRequest: AbortController | undefined;
   let setupRequest: AbortController | undefined;
   let visible = $state(!document.hidden);
   let pollFailed = $state(false);
@@ -31,6 +41,14 @@
 
   const bridge = $derived(settings?.bridge);
   const enabled = $derived(settings?.supported && bridge?.enabled);
+  const controllers = $derived(settings?.controllers ?? []);
+  const adminCount = $derived(controllers.filter(c => c.admin).length);
+  const lockedUntil = $derived(Date.parse(bridge?.locked_until ?? '') || 0);
+  const pairingUntil = $derived(Date.parse(bridge?.pairing_until ?? '') || 0);
+  const locked = $derived(lockedUntil > now);
+  const pairing = $derived(!locked && pairingUntil > now);
+  const seconds = $derived(Math.ceil(((locked ? lockedUntil : pairingUntil) - now) / 1000));
+  const countdown = $derived(Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0'));
   const shared = $derived(settings?.accessories.filter(c => c.enabled).length ?? 0);
   const tooLong = $derived(draft && encoder.encode(draft.name.trim()).length > 48);
 
@@ -102,7 +120,12 @@
 
   function setVisible(value: boolean) {
     visible = value;
-    if (!value) closeDetails();
+    now = Date.now();
+    if (!value) {
+      closeDetails();
+      advanced = false;
+      confirm = undefined;
+    }
   }
 
   async function run(action: () => Promise<void>) {
@@ -122,11 +145,13 @@
   function update(action: () => Promise<HomeKitSettings>, reloadStreams = false) {
     return run(async () => {
       settings = await action();
+      now = Date.now();
+      if (advanced && settings.supported && (enabled || controllers.length)) void refreshAudit();
       draft = undefined;
       pollFailed = false;
       if (!settings.supported || !settings.bridge.enabled) {
         streams = [];
-        advanced = false;
+        if (!settings.supported || !controllers.length) advanced = false;
         return;
       }
       if (!reloadStreams) return;
@@ -151,8 +176,12 @@
   function applyConfirmation() {
     const action = confirm;
     confirm = undefined;
-    if (action === 'reset') return update(() => resetHomeKitPairing(controller.signal));
-    if (action) return update(() => deleteHomeKitCamera(action.id, controller.signal));
+    if (!action) return;
+    switch (action.kind) {
+      case 'reset': return update(() => resetHomeKitPairing(controller.signal));
+      case 'delete': return update(() => deleteHomeKitCamera(action.camera.id, controller.signal));
+      case 'revoke': return update(() => revokeHomeKitController(action.id, action.reset, controller.signal));
+    }
   }
 
   function showSetup() {
@@ -160,18 +189,62 @@
       const request = new AbortController();
       setupRequest = request;
       try {
-        const code = await getHomeKitSetup(request.signal);
-        if (!request.signal.aborted) setup = code;
+        const code = await getHomeKitSetup(pairing ? 'GET' : 'POST', request.signal);
+        if (request.signal.aborted || !settings) return;
+        now = Date.now();
+        if (Date.parse(code.expires_at) > now) {
+          settings.bridge.pairing_until = code.expires_at;
+          setup = code;
+        }
       } catch (e) {
-        if (!request.signal.aborted) throw e;
+        if (request.signal.aborted) return;
+        if (e instanceof ApiRequestError && (e.status === 429 || e.status === 409)) {
+          settings = await getHomeKitSettings(request.signal);
+          now = Date.now();
+          return;
+        }
+        throw e;
       }
     });
   }
 
   $effect(() => {
+    if (!visible || !enabled || (!pairing && !locked)) return;
+    const tick = setInterval(() => now = Date.now(), 1000);
+    return () => clearInterval(tick);
+  });
+
+  $effect(() => {
     if (!setup) return;
-    const timeout = setTimeout(hideSetup, 120000);
+    if (!pairing || Date.parse(setup.expires_at) !== pairingUntil) {
+      hideSetup();
+      return;
+    }
+    const timeout = setTimeout(hideSetup, Math.min(120000, pairingUntil - Date.now()));
     return () => clearTimeout(timeout);
+  });
+
+  async function refreshAudit() {
+    auditRequest?.abort();
+    const request = new AbortController();
+    auditRequest = request;
+    audit = undefined;
+    auditFailed = false;
+    try {
+      const data = await getHomeKitAudit(request.signal);
+      if (!request.signal.aborted) audit = data.events;
+    } catch {
+      if (!request.signal.aborted) auditFailed = true;
+    }
+  }
+
+  $effect(() => {
+    if (!advanced || !visible) return;
+    void refreshAudit();
+    return () => {
+      auditRequest?.abort();
+      audit = undefined;
+    };
   });
 
   $effect(() => {
@@ -185,6 +258,7 @@
         const status = await getHomeKitSettings(poll.signal);
         if (poll.signal.aborted) return;
         settings = status;
+        now = Date.now();
         pollFailed = false;
         if (!status.supported || !status.bridge.enabled || !status.bridge.running || status.bridge.paired) hideSetup();
       } catch {
@@ -248,11 +322,25 @@
     {#if !bridge.running}
       <p class="text-sm th-color-danger" role="alert">{bridge.error || t('homekit.stopped')}</p>
     {:else if !bridge.paired}
-      <button type="button" class="btn gap-2 {setup ? 'btn-secondary' : 'btn-primary'}" disabled={busy || !!draft}
-        aria-expanded={!!setup} onclick={setup ? hideSetup : showSetup}>
-        <QrCode size={17} aria-hidden="true" />
-        {t(setup ? 'homekit.hide' : 'homekit.show')}
-      </button>
+      <div class="space-y-2">
+        {#if locked}
+          <p class="text-sm th-color-danger">{t('homekit.locked', { time: countdown })}</p>
+        {:else}
+          <div class="flex flex-wrap gap-2 items-center">
+            <button type="button" class="btn gap-2 {setup ? 'btn-secondary' : 'btn-primary'}" disabled={busy || !!draft}
+              aria-expanded={!!setup} onclick={setup ? hideSetup : showSetup}>
+              <QrCode size={17} aria-hidden="true" />
+              {t(setup ? 'homekit.hide' : pairing ? 'homekit.show' : 'homekit.open')}
+            </button>
+            {#if pairing}
+              <button type="button" class="btn btn-ghost" disabled={busy || !!draft}
+                onclick={() => update(() => closeHomeKitPairing(controller.signal))}>{t('homekit.close')}</button>
+              <span class="text-sm tabular-nums th-text-secondary">{t('homekit.window', { time: countdown })}</span>
+            {/if}
+          </div>
+          {#if !pairing}<p class="text-xs th-text-secondary">{t('homekit.limit')}</p>{/if}
+        {/if}
+      </div>
       {#if setup}
         <div class="flex flex-col sm:flex-row items-center gap-4 rounded-xl th-bg-secondary p-4">
           <img class="bg-white rounded-lg p-2 shrink-0" width="192" height="192" src={setup.qr} alt={t('homekit.qr')} />
@@ -311,7 +399,7 @@
                   {/if}
                 {/if}
                 <button type="button" class="btn btn-sm btn-ghost th-color-danger mr-auto"
-                  onclick={() => { closeDetails(); confirm = accessory; }}>{t('common.delete')}</button>
+                  onclick={() => { closeDetails(); confirm = { kind: 'delete', camera: accessory }; }}>{t('common.delete')}</button>
                 <button type="button" class="btn btn-sm btn-secondary" onclick={() => edit()}>{t('common.cancel')}</button>
                 <button type="button" class="btn btn-sm btn-primary" disabled={!draft.name.trim() || tooLong}
                   onclick={() => draft && save(draft)}>{t('common.save')}</button>
@@ -330,7 +418,9 @@
         <p class="text-sm th-text-secondary py-3">{t(busy ? 'common.loading' : 'homekit.noStreams')}</p>
       {/each}
     </div>
+  {/if}
 
+  {#if settings?.supported && bridge && (enabled || controllers.length)}
     <div class="border-t th-border pt-3 space-y-3">
       <button type="button" class="flex items-center gap-2 cursor-pointer text-sm th-text-secondary" aria-expanded={advanced}
         onclick={() => advanced = !advanced}>
@@ -338,9 +428,53 @@
         {t('homekit.advanced')}
       </button>
       {#if advanced}
-        <p class="text-sm th-text-secondary">{t('homekit.port')} {bridge.port} · {t('homekit.network')}</p>
+        {#if enabled}
+          <p class="text-sm th-text-secondary">{t('homekit.port')} {bridge.port} · {t('homekit.network')}</p>
+        {/if}
+        {#if controllers.length}
+          <div>
+            <h5 class="text-sm font-medium th-text-primary">{t('homekit.controllers')}</h5>
+            {#each controllers as device (device.id)}
+              <div class="flex gap-2 items-center py-2">
+                <code class="min-w-0 text-sm break-all th-text-primary">{device.id}</code>
+                <span class="badge badge-neutral">{t(device.admin ? 'homekit.admin' : 'homekit.member')}</span>
+                <button type="button" class="btn btn-sm btn-ghost th-color-danger ml-auto shrink-0" disabled={busy || !!draft}
+                  onclick={() => {
+                    closeDetails();
+                    confirm = { kind: 'revoke', id: device.id, reset: device.admin && adminCount === 1 };
+                  }}>{t('homekit.revoke')}</button>
+              </div>
+            {/each}
+          </div>
+        {/if}
+        <div class="space-y-2">
+          <div class="flex items-center justify-between gap-2">
+            <h5 class="text-sm font-medium th-text-primary">{t('homekit.audit')}</h5>
+            <button type="button" class="btn btn-sm btn-ghost" onclick={refreshAudit}>{t('homekit.refreshAudit')}</button>
+          </div>
+          {#if auditFailed}
+            <p class="text-sm th-color-danger" role="alert">{t('homekit.auditFailed')}</p>
+          {:else if audit}
+            <ul class="max-h-64 overflow-auto space-y-2">
+              {#each audit as item}
+                <li class="text-sm">
+                  <span class="th-text-primary">{t('homekit.event.' + item.event)}</span>
+                  <div class="text-xs th-text-secondary break-words">
+                    <time datetime={item.time}>{new Date(item.time).toLocaleString(i18nState.currentLang)}</time>
+                    {#if item.controller} · {item.controller}{/if}
+                    {#if item.stream_id} · {item.stream_id}{/if}
+                  </div>
+                </li>
+              {:else}
+                <li class="text-sm th-text-secondary">{t('homekit.auditEmpty')}</li>
+              {/each}
+            </ul>
+          {:else}
+            <p class="text-sm th-text-secondary">{t('common.loading')}</p>
+          {/if}
+        </div>
         <button type="button" class="btn btn-sm btn-secondary th-color-danger" disabled={busy || !!draft}
-          onclick={() => { closeDetails(); confirm = 'reset'; }}>{t('homekit.reset')}</button>
+          onclick={() => { closeDetails(); confirm = { kind: 'reset' }; }}>{t('homekit.reset')}</button>
       {/if}
     </div>
   {/if}
@@ -348,8 +482,10 @@
 
 {#if confirm}
   <ConfirmDialog
-    title={t(confirm === 'reset' ? 'homekit.reset' : 'common.delete')}
-    message={confirm === 'reset' ? t('homekit.resetConfirm') : t('homekit.deleteConfirm', { name: confirm.name })}
+    title={t(confirm.kind === 'delete' ? 'common.delete' : confirm.kind === 'reset' ? 'homekit.reset' : 'homekit.revoke')}
+    message={confirm.kind === 'delete' ? t('homekit.deleteConfirm', { name: confirm.camera.name }) :
+      confirm.kind === 'reset' ? t('homekit.resetConfirm') :
+      t(confirm.reset ? 'homekit.lastAdminConfirm' : 'homekit.revokeConfirm', { id: confirm.id })}
     onconfirm={applyConfirmation}
     oncancel={() => confirm = undefined}
   />

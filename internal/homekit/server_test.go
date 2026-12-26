@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/base64"
 	"image/png"
-	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -14,16 +13,17 @@ import (
 )
 
 func TestSnapshotResource(t *testing.T) {
-	allowed := false
+	controller := ""
+	var audit activityLog
 	called := 0
-	handler := resource(t.Context(), func(*http.Request) bool { return allowed }, map[uint64]Config{2: {StreamID: "front"}, 3: {StreamID: "back"}}, func(ctx context.Context, c Config, s snapshot.Size) ([]byte, error) {
+	handler := resource(t.Context(), func(string) string { return controller }, map[uint64]Config{2: {StreamID: "front"}, 3: {StreamID: "back"}}, func(ctx context.Context, c Config, s snapshot.Size) ([]byte, error) {
 		called++
 
 		require.Equal(t, snapshot.Size{Width: 320, Height: 180}, s)
 		_, ok := ctx.Deadline()
 		require.True(t, ok)
 		return []byte(c.StreamID), nil
-	})
+	}, &audit)
 	check := func(body string, status int) *httptest.ResponseRecorder {
 		t.Helper()
 		w := httptest.NewRecorder()
@@ -34,7 +34,7 @@ func TestSnapshotResource(t *testing.T) {
 	}
 	good := `{"resource-type":"image","image-width":320,"image-height":180,"aid":2,"reason":0}`
 	check(good, 401)
-	allowed = true
+	controller = "private-controller"
 	for _, bad := range []string{good + good, strings.Replace(good, "320", "-1", 1), strings.Replace(good, "180", "4097", 1), strings.Replace(good, "image", "video", 1), strings.Replace(good, `"aid":2`, `"aid":1`, 1), strings.Replace(good, `"aid":2,`, "", 1), strings.Replace(good, `"aid":2`, `"aid":4`, 1), strings.Repeat(" ", 4096) + good} {
 		check(bad, 400)
 	}
@@ -51,7 +51,7 @@ func TestSetupCode(t *testing.T) {
 	require.Equal(t, "X-HM://0023OA633ABCD", setupURI("12345679", "ABCD"))
 	e := &bridge{ctx: t.Context(), store: &store{record: record{Enabled: true, Pin: "12345679", SetupID: "ABCD", Keys: map[string][]byte{}}}}
 	m := Manager{bridge: e}
-	code, err := m.Setup()
+	code, err := m.OpenPairing()
 	require.NoError(t, err)
 	require.Equal(t, "123-45-679", code.Pin)
 	_, err = png.Decode(base64.NewDecoder(base64.StdEncoding, strings.NewReader(strings.TrimPrefix(code.QR, "data:image/png;base64,"))))

@@ -34,7 +34,7 @@ func TestHomeKitSettings(t *testing.T) {
 	call := func(method, path, body string, code int) string {
 		t.Helper()
 		rr := doRequest(t, router, method, "/api/settings/homekit"+path, strings.NewReader(body), "", "")
-		require.Equal(t, code, rr.Code, rr.Body.String())
+		require.Equal(t, code, rr.Code, "%s %s", method, path)
 		return rr.Body.String()
 	}
 	for _, body := range []string{
@@ -68,7 +68,13 @@ func TestHomeKitSettings(t *testing.T) {
 	require.True(t, state.Bridge.Running)
 	port := state.Bridge.Port
 	require.Positive(t, port)
-	setupJSON := call("GET", "/setup", "", 200)
+	call("GET", "/setup", "", 409)
+	setupJSON := call("POST", "/setup", "", 200)
+	require.JSONEq(t, setupJSON, call("POST", "/setup", "", 200))
+	require.JSONEq(t, setupJSON, call("GET", "/setup", "", 200))
+	change("DELETE", "/setup", "")
+	call("GET", "/setup", "", 409)
+	setupJSON = call("POST", "/setup", "", 200)
 	var setup homekit.Setup
 	require.NoError(t, json.Unmarshal([]byte(setupJSON), &setup))
 	require.NotEmpty(t, setup.Pin)
@@ -92,15 +98,25 @@ func TestHomeKitSettings(t *testing.T) {
 	call("GET", "/setup", "", 409)
 	call("GET", path+"/snapshot", "", 409)
 	change("PUT", "/bridge", `{"enabled":true}`)
-	require.JSONEq(t, call("GET", "/setup", "", 200), setupJSON)
+	call("GET", "/setup", "", 409)
+	call("POST", "/setup", "", 200)
 	change("POST", "/reset", "")
 	require.Len(t, state.Accessories, 2)
+	call("GET", "/setup", "", 409)
 	var reset homekit.Setup
-	require.NoError(t, json.Unmarshal([]byte(call("GET", "/setup", "", 200)), &reset))
+	require.NoError(t, json.Unmarshal([]byte(call("POST", "/setup", "", 200)), &reset))
 	require.NotEqual(t, setup.Pin, reset.Pin)
+	call("DELETE", "/controllers/not-found", "", 404)
+	audit := call("GET", "/audit", "", 200)
+	require.Contains(t, audit, "pairing_opened")
+	require.Contains(t, audit, "pairing_closed")
+	require.Contains(t, audit, "reset")
+	require.NotContains(t, audit, setup.Pin)
+	require.NotContains(t, audit, reset.Pin)
+	require.NotContains(t, audit, "base64")
 	h.SetMultiUserAuthMW(middleware.InjectUser(&model.User{Role: model.RoleUser}))
 	user := h.Routes()
-	for _, req := range [][2]string{{"GET", ""}, {"GET", "/setup"}, {"GET", path + "/snapshot"}, {"PUT", "/bridge"}, {"PUT", ""}, {"POST", "/reset"}, {"DELETE", path}} {
+	for _, req := range [][2]string{{"GET", ""}, {"GET", "/setup"}, {"POST", "/setup"}, {"DELETE", "/setup"}, {"GET", "/audit"}, {"DELETE", "/controllers/test"}, {"GET", path + "/snapshot"}, {"PUT", "/bridge"}, {"PUT", ""}, {"POST", "/reset"}, {"DELETE", path}} {
 		rr := doRequest(t, user, req[0], "/api/settings/homekit"+req[1], nil, "", "")
 		require.Equal(t, 403, rr.Code)
 	}
