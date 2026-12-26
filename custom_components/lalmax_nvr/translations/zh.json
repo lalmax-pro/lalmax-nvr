@@ -77,6 +77,15 @@
       },
       "vehicle": {
         "name": "车辆检测"
+      },
+      "recording_active": {
+        "name": "正在录像"
+      },
+      "recording_problem": {
+        "name": "录像异常"
+      },
+      "recording_plan_enabled": {
+        "name": "录像计划已启用"
       }
     },
     "button": {
@@ -100,6 +109,11 @@
       },
       "ptz_stop": {
         "name": "停止云台"
+      }
+    },
+    "sensor": {
+      "storage_free": {
+        "name": "剩余存储空间"
       }
     }
   },

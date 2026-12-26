@@ -11,7 +11,13 @@ from .coordinator import NVRCoordinator
 from .webrtc import NVRWebRTCProvider
 
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
-PLATFORMS = [Platform.CAMERA, Platform.EVENT, Platform.BINARY_SENSOR, Platform.BUTTON]
+PLATFORMS = [
+    Platform.CAMERA,
+    Platform.EVENT,
+    Platform.BINARY_SENSOR,
+    Platform.BUTTON,
+    Platform.SENSOR,
+]
 
 
 async def async_setup(hass, config):
@@ -54,4 +60,5 @@ async def async_remove_config_entry_device(hass, entry, device) -> bool:
     """Allow HA to clean up devices only after their publication is withdrawn."""
     current = entry.runtime_data.data["streams"]
     identifiers = {(DOMAIN, f"{entry.unique_id}:{sid}") for sid in current}
+    identifiers.add((DOMAIN, entry.unique_id))
     return not bool(device.identifiers & identifiers)

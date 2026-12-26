@@ -77,6 +77,15 @@
       },
       "vehicle": {
         "name": "Vehicle"
+      },
+      "recording_active": {
+        "name": "Recording"
+      },
+      "recording_problem": {
+        "name": "Recording problem"
+      },
+      "recording_plan_enabled": {
+        "name": "Recording plan enabled"
       }
     },
     "button": {
@@ -100,6 +109,11 @@
       },
       "ptz_stop": {
         "name": "Stop PTZ"
+      }
+    },
+    "sensor": {
+      "storage_free": {
+        "name": "Free storage"
       }
     }
   },

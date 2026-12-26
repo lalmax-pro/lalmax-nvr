@@ -17,6 +17,7 @@ type RecordingPlanner struct {
 	refreshMu sync.Mutex
 	mu        sync.RWMutex
 	events    map[string]bool
+	enabled   map[string]bool
 	desired   map[string]bool
 	manual    map[string]bool
 	modes     map[string]string
@@ -43,8 +44,10 @@ func (p *RecordingPlanner) Refresh(ctx context.Context) error {
 	}
 	desired := storage.EvaluateRecordingPlans(plans, time.Now())
 	events := make(map[string]bool)
+	enabled := make(map[string]bool, len(plans))
 	modes := make(map[string]string, len(plans))
 	for _, plan := range plans {
+		enabled[plan.StreamID] = plan.Enabled
 		modes[plan.StreamID] = plan.Mode
 		if !plan.Enabled {
 			modes[plan.StreamID] = storage.RecordingModeOff
@@ -55,6 +58,7 @@ func (p *RecordingPlanner) Refresh(ctx context.Context) error {
 
 	p.mu.Lock()
 	p.events = events
+	p.enabled = enabled
 	p.desired = desired
 	p.modes = modes
 	p.loaded = true
@@ -135,4 +139,14 @@ func (p *RecordingPlanner) Desired() map[string]bool {
 		out[id] = true
 	}
 	return out
+}
+
+// PlanEnabled reports the saved switch independently of the active schedule.
+func (p *RecordingPlanner) PlanEnabled(streamID string) (enabled, loaded bool) {
+	if p == nil {
+		return false, false
+	}
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return p.enabled[streamID], p.loaded
 }
