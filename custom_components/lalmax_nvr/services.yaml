@@ -33,3 +33,15 @@ ptz_presets:
     entity:
       integration: lalmax_nvr
       domain: camera
+recording:
+  target:
+    entity:
+      integration: lalmax_nvr
+      domain: camera
+  fields:
+    command:
+      required: true
+      selector:
+        select:
+          translation_key: recording_command
+          options: [start, stop, enable_plan, disable_plan]

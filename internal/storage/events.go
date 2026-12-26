@@ -26,6 +26,11 @@ const eventSelectCols = `id, camera_id, source, type, severity, status, message,
 	COALESCE(alarm_metadata, metadata), recording_id, snapshot_path, started_at, ended_at, acknowledged_at, created_at,
 	alarm_snapshot_jpeg IS NOT NULL`
 
+// SetInterval selects events beginning in [start, end).
+func (f *EventsFilter) SetInterval(start, end time.Time) {
+	f.Since, f.Until = formatTime(start), formatTime(end.Add(-time.Nanosecond))
+}
+
 // InsertEvent inserts a product-level event and returns its ID.
 func (d *DB) InsertEvent(ctx context.Context, event model.Event) (int64, error) {
 	if event.StartedAt.IsZero() {
@@ -102,9 +107,28 @@ func (d *DB) ListEvents(ctx context.Context, filter EventsFilter) ([]model.Event
 	}
 	dataSQL += ";"
 
-	rows, err := d.queryContext(ctx, dataSQL, args...)
-	if err != nil {
+	events, err := d.queryEvents(ctx, dataSQL, args...)
+	return events, total, err
+}
+
+// EventWindow returns the latest insertion ID and, on reconnect, a bounded
+// suffix of the events up to that ID. Device timestamps can arrive out of order.
+func (d *DB) EventWindow(ctx context.Context, after int64, limit int) ([]model.Event, int64, error) {
+	var end int64
+	if err := d.queryRowContext(ctx, "SELECT COALESCE(MAX(id),0) FROM events").Scan(&end); err != nil {
 		return nil, 0, err
+	}
+	if limit <= 0 || after >= end {
+		return nil, end, nil
+	}
+	events, err := d.queryEvents(ctx, "SELECT "+eventSelectCols+" FROM events WHERE id>? AND id<=? ORDER BY id DESC LIMIT ?", after, end, limit)
+	return events, end, err
+}
+
+func (d *DB) queryEvents(ctx context.Context, query string, args ...any) ([]model.Event, error) {
+	rows, err := d.queryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
 	}
 	defer rows.Close()
 
@@ -112,11 +136,11 @@ func (d *DB) ListEvents(ctx context.Context, filter EventsFilter) ([]model.Event
 	for rows.Next() {
 		event, err := scanEvent(rows)
 		if err != nil {
-			return nil, 0, err
+			return nil, err
 		}
 		events = append(events, event)
 	}
-	return events, total, rows.Err()
+	return events, rows.Err()
 }
 
 // GetEvent returns a single event by ID.

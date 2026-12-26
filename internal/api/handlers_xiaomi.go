@@ -583,6 +583,10 @@ func (h *Handler) handleXiaomiTalkWS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer conn.Close()
+	canSend := h.talkGuard(r, cameraID)
+	if streamIDFromRequest(r) != "" {
+		conn.SetReadLimit(4096)
+	}
 
 	h.logSuccess(r, "talk.start", "camera", cameraID, "Xiaomi talk session started", nil)
 	logger.Info("Xiaomi talk WebSocket connected", "camera_id", cameraID)
@@ -608,6 +612,9 @@ func (h *Handler) handleXiaomiTalkWS(w http.ResponseWriter, r *http.Request) {
 		}
 
 		if messageType == websocket.BinaryMessage {
+			if !canSend() {
+				return
+			}
 			if err := client.WriteAudio(client.SpeakerCodec(), message); err != nil {
 				logger.Error("Failed to write audio to camera", "camera_id", cameraID, "error", err)
 				break

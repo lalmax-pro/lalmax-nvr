@@ -5,13 +5,37 @@ from homeassistant.config_entries import ConfigFlow
 from homeassistant.const import CONF_PASSWORD, CONF_URL, CONF_USERNAME
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.selector import (
+    NumberSelector,
+    NumberSelectorConfig,
+    NumberSelectorMode,
     TextSelector,
     TextSelectorConfig,
     TextSelectorType,
 )
 
 from .api import CannotConnect, InvalidAuth, NVRClient, normalize_url
-from .const import CONF_LOW_LATENCY, CONF_RTSP_PASSWORD, CONF_RTSP_USERNAME, DOMAIN
+from .const import (
+    CONF_DETECTION_HOLD_SECONDS,
+    CONF_DETECTION_LABELS,
+    CONF_LOW_LATENCY,
+    CONF_RTSP_PASSWORD,
+    CONF_RTSP_USERNAME,
+    DEFAULT_DETECTION_HOLD_SECONDS,
+    DETECTION_LABELS,
+    DOMAIN,
+)
+
+MAX_HOLD_SECONDS = 3600
+
+
+def _detection_labels(labels: list[str]) -> list[str]:
+    normalized = dict.fromkeys(label.strip().lower() for label in labels)
+    if len(normalized) > 32 or any(
+        not label or not label.isprintable() or len(label.encode()) > 64
+        for label in normalized
+    ):
+        raise ValueError
+    return [label for label in normalized if label not in DETECTION_LABELS]
 
 
 class NVRConfigFlow(ConfigFlow, domain=DOMAIN):
@@ -42,6 +66,20 @@ class NVRConfigFlow(ConfigFlow, domain=DOMAIN):
         if user_input is not None:
             values = {**defaults, **user_input}
             defaults.update(user_input)
+            try:
+                values[CONF_DETECTION_LABELS] = _detection_labels(
+                    values.get(CONF_DETECTION_LABELS, [])
+                )
+            except ValueError:
+                errors[CONF_DETECTION_LABELS] = "invalid_detection_labels"
+            seconds = values.get(
+                CONF_DETECTION_HOLD_SECONDS, DEFAULT_DETECTION_HOLD_SECONDS
+            )
+            if not 1 <= seconds <= MAX_HOLD_SECONDS or not seconds.is_integer():
+                errors[CONF_DETECTION_HOLD_SECONDS] = "invalid_detection_hold_seconds"
+            else:
+                values[CONF_DETECTION_HOLD_SECONDS] = int(seconds)
+        if user_input is not None and not errors:
             try:
                 values[CONF_URL] = normalize_url(values[CONF_URL])
                 client = NVRClient(
@@ -79,6 +117,23 @@ class NVRConfigFlow(ConfigFlow, domain=DOMAIN):
             vol.Optional(
                 CONF_RTSP_PASSWORD, default=defaults.get(CONF_RTSP_PASSWORD, "")
             ): TextSelector(TextSelectorConfig(type=TextSelectorType.PASSWORD)),
+            vol.Optional(
+                CONF_DETECTION_LABELS, default=defaults.get(CONF_DETECTION_LABELS, [])
+            ): TextSelector(TextSelectorConfig(multiple=True)),
+            vol.Optional(
+                CONF_DETECTION_HOLD_SECONDS,
+                default=defaults.get(
+                    CONF_DETECTION_HOLD_SECONDS, DEFAULT_DETECTION_HOLD_SECONDS
+                ),
+            ): NumberSelector(
+                NumberSelectorConfig(
+                    min=1,
+                    max=MAX_HOLD_SECONDS,
+                    step=1,
+                    mode=NumberSelectorMode.BOX,
+                    unit_of_measurement="s",
+                )
+            ),
         }
         return self.async_show_form(
             step_id=step, data_schema=vol.Schema(schema), errors=errors

@@ -12,7 +12,7 @@ async def async_ptz(coordinator, sid, command=None):
         return await coordinator.client.ptz(sid, command)
     except PermissionDenied as err:
         raise HomeAssistantError(
-            "PTZ control requires an NVR super administrator account"
+            "Ask an NVR super administrator to grant this account PTZ access for this stream"
         ) from err
     except InvalidAuth as err:
         raise HomeAssistantError(

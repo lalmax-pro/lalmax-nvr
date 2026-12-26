@@ -65,7 +65,9 @@ HACS 安装包与分发说明见下文。实现与联调进度见 [Issue #46](ht
 
 每路发布流会增加一个原生“事件”实体，以及移动、人员、车辆检测二进制传感器。事件通过鉴权 SSE 实时推送；NVR 对每条事件重新检查发布清单和摄像头绑定，仅输出规范化类型与检测标签，不输出任意元数据、消息或文件路径。
 
-AI webhook / 浏览器检测产生 `ai_detection`；`motion` 标签或 MQTT 的 `motion` 触发动作驱动移动传感器，人员及车辆标签驱动对应传感器。集成消费 NVR 已有检测结果，不负责推理，请先配置检测器或 MQTT 输入。传感器在最后一次匹配检测后 60 秒复位；断开事件连接或取消发布时清空。它表示最近检测到目标，不代表持续占用。
+AI webhook 和浏览器检测产生 `ai_detection`。入侵告警使用 `ai_intrusion`。移动标签和 MQTT 的 `motion` 动作都能触发移动传感器。检测依赖 NVR 已接入的检测器或 MQTT。
+
+在 HA 的 **重新配置** 中添加独立标签，例如 `cat`、`dog`、`car`。每个 NVR 最多 32 项，每项最多 64 个 UTF-8 字节。集成会去掉首尾空格、转为小写并去重。`car` 可以同时触发车辆和汽车两个传感器。保持时间可设为 1 到 3600 整秒，默认 60 秒。每次匹配都重新计时。断线或撤销发布会清空状态。
 
 可用 HA 原生事件实体触发器，也可监听 `lalmax_nvr_event`：
 
@@ -85,25 +87,60 @@ actions:
       entity_id: light.entrance
 ```
 
-字段包括 `instance_id`、`config_entry_id`、`stream_id`、`id`、`type`、`source`、`started_at`、`labels`。多台 NVR 存在同名流时应同时按实例或配置项筛选。支持类型：`ai_detection`、`motion`、`mqtt_trigger`、`recorder_reconnected`、`health`。连接中断时事件实体不可用，并自动退避重连；这是去重的实时通知，中断期间的历史事件不补发，可在 NVR 事件时间线查看历史。反向代理需对 `/api/integrations/home-assistant/events` 关闭缓冲并允许长连接。
+使用 `instance_id` 或 `config_entry_id` 区分不同 NVR 的同名流。其他字段包括 `stream_id`、`id`、`type`、`source`、`started_at` 和 `labels`。支持 `ai_detection`、`ai_intrusion`、`motion`、`mqtt_trigger`、`recorder_reconnected` 和 `health`。
+
+[手机告警自动化示例](ha-notification.md)展示如何使用 `snapshot_url` 和 `playback_url`。签名链接有效期为一小时，持有者可在有效期内访问，避免公开分享。只有 NVR 已保存告警 JPEG 时才有截图。回放在点击时查找覆盖事件的已完成 MP4，最多提前 10 秒，从当前分段开头起算。分段尚未完成时可稍后重试。
+
+反向代理需对 `/api/integrations/home-assistant/events` 关闭缓冲并允许长连接。首次连接只接收新事件。重连时 NVR 在最近 512 条持久化事件中查找遗漏项，按当前发布范围筛选。HA 通过独立的 `lalmax_nvr_event_replayed` 事件补发，附带 `replayed: true`。补发不会触发实时自动化或改变检测状态。长时间中断后请在 NVR 时间线核对更早的记录。
 
 
 ## 媒体浏览器中的录像
 
-HA 中进入 **媒体 → lalmax-nvr recordings → NVR 实例 → 发布流**。录像按时间从新到旧排列，每页 100 条。仅提供已完成的 MP4；需要先在 NVR 配置启用的录像计划。单纯发布流不会开始录像，离线流仍可查看已有录像。
+HA 中进入 **媒体 → lalmax-nvr recordings → NVR 实例 → 发布流**。录像按时间从新到旧排列，每页 100 条。选择 **Timeline**，按 HA 本地日期和小时浏览，也可从当天或当小时的 **Events** 进入事件回放。日历每页列出 30 天，也会列出没有录像的时段。播放器需支持 `#t=` 才能自动定位。离线后仍可查看已有的 MP4。
 
 HA 使用临时签名地址代理播放，地址不包含 NVR 账号密码和文件路径。代理分块传输，支持 Range 和 HEAD，便于拖动进度。每次读取都在 NVR 重新检查发布状态和实际录制流归属；取消发布后，旧签名地址的新读取立即被拒绝，已经传输中的请求可能继续完成。删除或归档录像后不可播放。旧数据缺少流 ID 时，仅在摄像头 ID 等于发布流 ID 时兼容匹配。
 
 已验证 H.264/AAC MP4。H.265 MP4 依赖播放终端支持；MJPEG 目录和裸流录像不作为视频片段提供。此功能只浏览已有录像，不自动转码。自动化可以使用媒体浏览器选择出的 media-source 片段标识播放录像。
 
 
+## 录像控制和健康监控
+
+使用配套的 NVR 和 HA 集成 0.7.0。发布流本身不会启动录像。用有操作权限的 NVR 账号，在 HA 中对在线摄像头执行以下动作。
+
+```yaml
+action: lalmax_nvr.recording
+target:
+  entity_id: camera.front_door
+data:
+  command: start
+```
+
+- `start` 请求手动连续录像，仍尊重 NVR 本地暂停设置。
+- `stop` 取消手动请求。若原计划要求录像，录像仍会继续。撤销发布、关闭 HA 发布或重启 NVR 也会清除手动请求。
+- `enable_plan` 和 `disable_plan` 只切换已有计划，保留模式和时间窗。摄像头离线时可在 NVR 中管理计划，或向 `POST /api/integrations/home-assistant/streams/{stream_id}/recording` 提交 `{"command":"stop"}` 取消手动请求。
+
+NVR 设备显示可用存储空间。每个摄像头分别显示正在录像、录像异常、计划已启用。录像异常涵盖报错、重连和应录未录，主动暂停除外。数据缺失时显示未知或不可用。状态来自调度器和录像任务，无法证明文件可解码。
+
+## 语音对讲
+
+1. 使用 HA 管理员和有操作权限的 NVR 账号。通过 HTTPS 或本机回环地址访问 HA。确保反向代理允许 WebSocket 升级。
+2. 在 HA 仪表盘资源中添加 JavaScript 模块 `/lalmax_nvr/talk-card.js`。
+3. 将下列卡片添加到仪表盘。用已发布的 GB28181 或小米摄像头替换示例实体。
+
+```yaml
+type: custom:lalmax-talk-card
+entity: camera.front_door
+```
+
+打开直播声音收听，点击 **开始对讲** 并授权麦克风。点击 **结束对讲**、切换到后台或移除卡片即可停止。每次连接最长 5 分钟。GB28181 使用 UDP 和 PCMA，小米根据设备使用 PCM、PCMA 或 Opus。Opus 需要浏览器支持 WebCodecs。仅获得云台权限的账号不能对讲。
+
 ## 云台控制
 
-发布流绑定到 ONVIF 或 GB28181 摄像头后，会生成左、右、上、下、放大、缩小和停止七个 HA 原生按钮。移动要求 NVR HTTP 账号具备超级管理员权限；普通账号仍可读取视频、事件和录像。需要控制时在 HA 中重新配置账号。控制权限不足会返回动作错误，不会误触发重新认证。
+在 NVR **设置 → Home Assistant** 中，展开已选流的云台授权，勾选启用的普通账号并保存。授权仅允许该账号通过 HA 控制此流的云台和查询预置位。默认只有超级管理员能操作。撤销后下一条命令即生效。ONVIF、GB28181 和小米摄像头会显示方向、变焦及停止按钮，实际支持的动作取决于设备。
 
 动作 `lalmax_nvr.ptz` 以摄像头实体为目标，支持 `mode`（`continuous`、`relative`、`absolute`、`stop`、`goto_preset`）、归一化的 `pan` / `tilt` / `zoom`、可选 `preset_token`，以及 0.1–5 秒的 `duration`（默认 0.5 秒）。绝对位置的 zoom 范围为 0–1。`lalmax_nvr.ptz_presets` 通过动作响应返回 ONVIF 预置位。GB28181 只接受单轴连续移动及停止，不接受相对、绝对或预置位动作。
 
-连续移动的自动停止由 NVR 执行；请求断开或移动中取消发布时，仍会对已确定的设备尝试停止。移动或停止失败会返回错误，网络或设备故障可能阻止物理停止。新命令都会重新检查发布状态和当前绑定。协议支持不代表每台 ONVIF 摄像头都有云台能力。已验证真实 HA 对接 ONVIF SOAP / GB28181 SIP 模拟设备，以及真实 ONVIF 摄像机的部分动作响应。真机绝对位置被设备拒绝，物理位移未确认；不能保证任意机型支持全部动作。详见[测试记录](home-assistant-testing.md)。
+NVR 会自动停止连续移动。若连接中断或撤销发布，NVR 仍会尝试停止已选设备。请留意网络或设备故障导致的停止失败。参见 [TP-Link 真机验证](https://github.com/lalmax-pro/lalmax-nvr/issues/46#issuecomment-7270666903)。
 
 
 ## 可选 WebRTC 低延迟播放

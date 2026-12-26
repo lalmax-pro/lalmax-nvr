@@ -50,6 +50,10 @@ func (h *Handler) handleHomeAssistantRecordings(w http.ResponseWriter, r *http.R
 	if !h.requireHomeAssistantPublication(w, r) {
 		return
 	}
+	h.homeAssistantMediaPage(w, r, homeAssistantInterval{})
+}
+
+func (h *Handler) homeAssistantMediaPage(w http.ResponseWriter, r *http.Request, interval homeAssistantInterval) {
 	limit, offset := 100, 0
 	var err error
 	if raw := r.URL.Query().Get("limit"); raw != "" {
@@ -66,7 +70,14 @@ func (h *Handler) handleHomeAssistantRecordings(w http.ResponseWriter, r *http.R
 			return
 		}
 	}
-	filter := model.RecordingFilter{StreamID: streamIDFromRequest(r), Limit: limit, Offset: offset, SortBy: "started_at", SortOrder: "desc"}
+	if interval.kind == "events" {
+		h.homeAssistantTimelineEvents(w, r, interval, limit, offset)
+		return
+	}
+	filter := model.RecordingFilter{
+		StreamID: streamIDFromRequest(r), Limit: limit, Offset: offset, SortBy: "started_at", SortOrder: "desc",
+		Overlap: interval.kind == "recordings", StartTime: interval.start, EndTime: interval.end,
+	}
 	recordings, err := h.db.ListRecordings(r.Context(), filter)
 	if err != nil {
 		writeError(w, 500, "failed to list recordings")
@@ -83,7 +94,12 @@ func (h *Handler) handleHomeAssistantRecordings(w http.ResponseWriter, r *http.R
 			result = append(result, haRecording(rec))
 		}
 	}
-	writeJSON(w, 200, map[string]any{"recordings": result, "total": total, "offset": offset, "limit": limit})
+	writeJSON(w, 200, map[string]any{"timeline_available": true, "recordings": result, "total": total, "offset": offset, "limit": limit})
+}
+
+func homeAssistantRecordingMatches(rec *model.Recording, sid string) bool {
+	return rec != nil && !rec.Archived && (rec.StreamID == sid || rec.StreamID == "" && rec.CameraID == sid) &&
+		strings.EqualFold(filepath.Ext(rec.FilePath), ".mp4")
 }
 
 func (h *Handler) getHomeAssistantRecording(w http.ResponseWriter, r *http.Request) *model.Recording {
@@ -96,7 +112,7 @@ func (h *Handler) getHomeAssistantRecording(w http.ResponseWriter, r *http.Reque
 		return nil
 	}
 	sid := streamIDFromRequest(r)
-	if rec == nil || rec.Archived || (rec.StreamID != sid && (rec.StreamID != "" || rec.CameraID != sid)) || !strings.EqualFold(filepath.Ext(rec.FilePath), ".mp4") {
+	if !homeAssistantRecordingMatches(rec, sid) {
 		writeError(w, 404, "recording not found for this publication")
 		return nil
 	}

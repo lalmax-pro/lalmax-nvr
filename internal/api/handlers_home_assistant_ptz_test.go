@@ -2,9 +2,11 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/lalmax-pro/lalmax-nvr/internal/middleware"
 	"github.com/lalmax-pro/lalmax-nvr/internal/model"
@@ -56,4 +58,63 @@ func TestHomeAssistantXiaomiPTZ(t *testing.T) {
 	rr = doRequest(t, h.Routes(), http.MethodGet, path+"/presets", nil, "", "")
 	require.Equal(t, http.StatusOK, rr.Code)
 	require.Contains(t, rr.Body.String(), `"presets":[]`)
+}
+
+func TestHomeAssistantPTZPublicationGrants(t *testing.T) {
+	db, store := setupTestDB(t)
+	ctx := t.Context()
+	require.NoError(t, db.UpsertCamera(ctx, "mi", "Camera", "xiaomi", "h264", "xiaomi://1", "", "", true, "", "", ""))
+	require.NoError(t, db.BindStreamToCamera(ctx, "front", "mi"))
+	api3HAPublish(t, db, "", storage.HomeAssistantPublication{StreamID: "front"}, storage.HomeAssistantPublication{StreamID: "back"})
+	admin := &model.User{Username: "admin", Role: model.RoleSuperAdmin, Enabled: true}
+	viewer := &model.User{Username: "ha", Role: model.RoleUser, Enabled: true}
+	other := &model.User{Username: "other", Role: model.RoleUser, Enabled: true}
+	disabled := &model.User{Username: "disabled", Role: model.RoleUser}
+	for _, u := range []*model.User{admin, viewer, other, disabled} {
+		u.CreatedAt, u.UpdatedAt = time.Now(), time.Now()
+		require.NoError(t, db.CreateUser(ctx, u))
+	}
+	h := NewHandler(db, store, noopAuthMW(), nil, nil, "", nil, nil)
+	h.SetMediaEngine(&haTestEngine{&stubMediaEngine{}})
+	var moves []string
+	h.xiaomiMotorDispatch = func(_ context.Context, id, dir string, _ int) error {
+		moves = append(moves, id+" "+dir)
+		return nil
+	}
+	const settings = "/api/settings/home-assistant"
+	const base = "/api/integrations/home-assistant"
+	const front = base + "/streams/front/ptz"
+	send := func(user *model.User, method, path, body string) int {
+		t.Helper()
+		h.SetMultiUserAuthMW(middleware.InjectUser(user))
+		return doRequest(t, h.Routes(), method, path, strings.NewReader(body), "", "").Code
+	}
+	grant := func(ids ...int64) string {
+		t.Helper()
+		data, err := json.Marshal(ids)
+		require.NoError(t, err)
+		return `{"enabled":true,"streams":[{"stream_id":"front","ptz_user_ids":` + string(data) + `},{"stream_id":"back"}]}`
+	}
+	const stop = `{"mode":"stop"}`
+	require.Equal(t, 403, send(viewer, "POST", front, stop))
+	require.Equal(t, 403, send(viewer, "GET", front+"/presets", ""))
+	require.Equal(t, 403, send(viewer, "PUT", settings, grant(viewer.ID)))
+	for _, ids := range [][]int64{{0}, {-1}, {99999}, {admin.ID}, {disabled.ID}, {viewer.ID, viewer.ID}} {
+		require.Equal(t, 400, send(admin, "PUT", settings, grant(ids...)), ids)
+	}
+	require.Equal(t, 200, send(admin, "PUT", settings, grant(viewer.ID)))
+	require.Equal(t, 403, send(other, "POST", front, stop))
+	require.Equal(t, 403, send(viewer, "POST", base+"/streams/back/ptz", stop))
+	require.Equal(t, 403, send(viewer, "GET", settings, ""))
+	res := doRequest(t, h.Routes(), "GET", base, nil, "", "")
+	require.Equal(t, 200, res.Code)
+	require.NotContains(t, res.Body.String(), "ptz_user_ids")
+	require.Contains(t, res.Body.String(), `"ptz_supported":true`)
+	require.Equal(t, 200, send(viewer, "GET", front+"/presets", ""))
+	require.Equal(t, 200, send(viewer, "POST", front, stop))
+	require.Equal(t, 200, send(admin, "PUT", settings, grant()))
+	require.Equal(t, 403, send(viewer, "POST", front, stop))
+	require.Equal(t, 403, send(viewer, "GET", front+"/presets", ""))
+	require.Equal(t, 200, send(admin, "POST", front, stop))
+	require.Equal(t, []string{"mi stop", "mi stop"}, moves)
 }

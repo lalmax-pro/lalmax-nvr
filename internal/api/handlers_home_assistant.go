@@ -15,19 +15,22 @@ import (
 )
 
 type homeAssistantStream struct {
-	WebRTCSupported     bool   `json:"webrtc_supported"`
-	PTZSupported        bool   `json:"ptz_supported"`
-	PTZPresetsSupported bool   `json:"ptz_presets_supported"`
-	StreamID            string `json:"stream_id"`
-	Name                string `json:"name"`
-	Active              bool   `json:"active"`
-	VideoCodec          string `json:"video_codec"`
-	AudioCodec          string `json:"audio_codec"`
-	RTSPURL             string `json:"rtsp_url"`
-	UnavailableReason   string `json:"unavailable_reason,omitempty"`
+	TalkSupported       bool                         `json:"talk_supported"`
+	Recording           homeAssistantRecordingHealth `json:"recording"`
+	WebRTCSupported     bool                         `json:"webrtc_supported"`
+	PTZSupported        bool                         `json:"ptz_supported"`
+	PTZPresetsSupported bool                         `json:"ptz_presets_supported"`
+	StreamID            string                       `json:"stream_id"`
+	Name                string                       `json:"name"`
+	Active              bool                         `json:"active"`
+	VideoCodec          string                       `json:"video_codec"`
+	AudioCodec          string                       `json:"audio_codec"`
+	RTSPURL             string                       `json:"rtsp_url"`
+	UnavailableReason   string                       `json:"unavailable_reason,omitempty"`
 }
 
 type homeAssistantCatalog struct {
+	StorageFreeBytes  *int64                `json:"storage_free_bytes"`
 	InstanceID        string                `json:"instance_id"`
 	Enabled           bool                  `json:"enabled"`
 	EventsAvailable   bool                  `json:"events_available"`
@@ -98,6 +101,9 @@ func (h *Handler) handleUpdateHomeAssistantSettings(w http.ResponseWriter, r *ht
 		writeError(w, 500, "failed to load Home Assistant settings")
 		return
 	}
+	if !h.validateHomeAssistantPTZUsers(w, r, body.Streams) {
+		return
+	}
 	old := make(map[string]storage.HomeAssistantPublication)
 	for _, p := range cfg.Streams {
 		old[p.StreamID] = p
@@ -161,6 +167,11 @@ func (h *Handler) handleUpdateHomeAssistantSettings(w http.ResponseWriter, r *ht
 		writeError(w, 500, "failed to save Home Assistant settings")
 		return
 	}
+	for id := range old {
+		if !cfg.Enabled || !seen[id] {
+			h.setHomeAssistantManualRecording(r.Context(), id, false)
+		}
+	}
 	writeJSON(w, 200, cfg)
 }
 
@@ -210,6 +221,9 @@ func (h *Handler) handleHomeAssistantPublication(w http.ResponseWriter, r *http.
 	if err := h.db.SaveHomeAssistantSettings(r.Context(), cfg); err != nil {
 		writeError(w, 500, "failed to save publication")
 		return
+	}
+	if !*body.Enabled {
+		h.setHomeAssistantManualRecording(r.Context(), id, false)
 	}
 	writeJSON(w, 200, cfg)
 }
@@ -262,6 +276,11 @@ func (h *Handler) handleHomeAssistantCatalog(w http.ResponseWriter, r *http.Requ
 	}
 	_, snapshotErr := h.resolveSnapshotFFmpegPath()
 	result := homeAssistantCatalog{InstanceID: cfg.InstanceID, Enabled: cfg.Enabled, SnapshotAvailable: snapshotErr == nil, EventsAvailable: h.eventHub != nil, Streams: []homeAssistantStream{}}
+	if cfg.Enabled && h.store != nil {
+		if total, used, err := h.store.GetDiskUsage(); err == nil && total > 0 && used >= 0 && used <= total {
+			result.StorageFreeBytes = new(total - used)
+		}
+	}
 	if !cfg.Enabled || len(cfg.Streams) == 0 {
 		writeJSON(w, 200, result)
 		return
@@ -309,6 +328,7 @@ func (h *Handler) handleHomeAssistantCatalog(w http.ResponseWriter, r *http.Requ
 			names[s.StreamID] = s.Name
 		}
 	}
+	statuses := h.homeAssistantRecorderStatuses(byID)
 	for _, p := range cfg.Streams {
 		s := byID[p.StreamID]
 		app := p.AppName
@@ -333,7 +353,20 @@ func (h *Handler) handleHomeAssistantCatalog(w http.ResponseWriter, r *http.Requ
 			name = p.StreamID
 		}
 		webrtcEnabled := h.config == nil || h.config.Streaming.WebRTC.Enabled == nil || *h.config.Streaming.WebRTC.Enabled
-		result.Streams = append(result.Streams, homeAssistantStream{WebRTCSupported: homeAssistantCatalogWebRTCSupported(s, p.TranscodeJobID, webrtcEnabled), PTZSupported: protocols[p.StreamID] == "onvif" || protocols[p.StreamID] == "gb28181", PTZPresetsSupported: protocols[p.StreamID] == "onvif", StreamID: p.StreamID, Name: name, Active: s.Active, VideoCodec: s.VideoCodec, AudioCodec: s.AudioCodec, RTSPURL: playURL, UnavailableReason: reason})
+		result.Streams = append(result.Streams, homeAssistantStream{
+			TalkSupported:       protocols[p.StreamID] == "gb28181" || protocols[p.StreamID] == "xiaomi",
+			Recording:           h.homeAssistantRecordingHealth(p.StreamID, statuses[p.StreamID]),
+			WebRTCSupported:     homeAssistantCatalogWebRTCSupported(s, p.TranscodeJobID, webrtcEnabled),
+			PTZSupported:        protocols[p.StreamID] == "onvif" || protocols[p.StreamID] == "gb28181" || protocols[p.StreamID] == "xiaomi",
+			PTZPresetsSupported: protocols[p.StreamID] == "onvif",
+			StreamID:            p.StreamID,
+			Name:                name,
+			Active:              s.Active,
+			VideoCodec:          s.VideoCodec,
+			AudioCodec:          s.AudioCodec,
+			RTSPURL:             playURL,
+			UnavailableReason:   reason,
+		})
 	}
 	// One bounded response, with stable ordering, avoids drifting pages as streams go offline.
 	slices.SortFunc(result.Streams, func(a, b homeAssistantStream) int { return strings.Compare(a.StreamID, b.StreamID) })
@@ -389,14 +422,16 @@ func (h *Handler) handleHomeAssistantSnapshot(w http.ResponseWriter, r *http.Req
 // homeAssistantCatalogWebRTCSupported reflects the derived-output restrictions
 // of the WHEP handler. Polling does not start any transcoder job.
 func homeAssistantCatalogWebRTCSupported(info media.StreamInfo, derivedJobID string, enabled bool) bool {
-    if !enabled || !info.Active || homeAssistantWebRTCCodec(info.VideoCodec) == "" {
-        return false
-    }
-    if derivedJobID == "" { return true }
-    switch strings.ToLower(info.AudioCodec) {
-    case "g711a", "pcma", "g711u", "pcmu", "opus":
-        return true
-    default:
-        return false
-    }
+	if !enabled || !info.Active || homeAssistantWebRTCCodec(info.VideoCodec) == "" {
+		return false
+	}
+	if derivedJobID == "" {
+		return true
+	}
+	switch strings.ToLower(info.AudioCodec) {
+	case "g711a", "pcma", "g711u", "pcmu", "opus":
+		return true
+	default:
+		return false
+	}
 }

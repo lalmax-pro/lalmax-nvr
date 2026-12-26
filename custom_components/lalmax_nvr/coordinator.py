@@ -6,10 +6,16 @@ from collections import deque
 from datetime import timedelta
 
 from homeassistant.exceptions import ConfigEntryAuthFailed
+from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
-from .api import CannotConnect, InvalidAuth, NVRClient
+from .api import CannotConnect, EventCheckpoint, InvalidAuth, NVRClient
 from .const import DOMAIN, EVENT_TYPES
+from .event_media import notification_urls
+
+
+def event_store(hass, entry):
+    return Store(hass, 1, f"{DOMAIN}.{entry.entry_id}.events")
 
 
 class NVRCoordinator(DataUpdateCoordinator):
@@ -29,6 +35,9 @@ class NVRCoordinator(DataUpdateCoordinator):
         self._event_listeners = set()
         self._event_task = None
         self._seen_events = deque(maxlen=512)
+        self._cursor_store = event_store(hass, entry)
+        self._cursor = None
+        self._pending_save = False
 
     def async_add_event_listener(self, listener):
         """Subscribe on HA's event loop; remove the callback with the entity."""
@@ -62,18 +71,39 @@ class NVRCoordinator(DataUpdateCoordinator):
         self._seen_events.append(key)
         # Own identifiers let automations distinguish multiple NVR instances.
         event = {**event, "config_entry_id": self.config_entry.entry_id}
-        self.hass.bus.async_fire("lalmax_nvr_event", event)
+        event.pop("snapshot_url", None)
+        event.pop("playback_url", None)
+        payload = {**event, **notification_urls(self.hass, event)}
+        if event.get("replayed") is True:
+            self.hass.bus.async_fire("lalmax_nvr_event_replayed", payload)
+            return
+        self.hass.bus.async_fire("lalmax_nvr_event", payload)
         self._notify_event(event)
 
+    def _cursor_data(self):
+        self._pending_save = False
+        return {"instance_id": self.config_entry.unique_id, "cursor": self._cursor}
+
     async def _listen_events(self):
+        instance = self.config_entry.unique_id
+        saved = await self._cursor_store.async_load()
+        if isinstance(saved, dict) and saved.get("instance_id") == instance:
+            value = saved.get("cursor")
+            if type(value) is int and 0 <= value < 2**63:
+                self._cursor = value
         delay = 1
         while True:
             try:
-                async for event in self.client.events():
+                async for event in self.client.events(instance, self._cursor):
                     if event is None:
                         self.events_connected = True
                         self._notify_event()
                         delay = 1
+                    elif isinstance(event, EventCheckpoint):
+                        self._cursor = event.cursor
+                        if not self._pending_save:
+                            self._pending_save = True
+                            self._cursor_store.async_delay_save(self._cursor_data, 5)
                     else:
                         self._accept_event(event)
             except InvalidAuth:
@@ -94,6 +124,8 @@ class NVRCoordinator(DataUpdateCoordinator):
             self._event_task.cancel()
             await asyncio.gather(self._event_task, return_exceptions=True)
             self._event_task = None
+            if self._pending_save:
+                await self._cursor_store.async_save(self._cursor_data())
         await super().async_shutdown()
 
     async def _async_update_data(self) -> dict:

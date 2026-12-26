@@ -89,4 +89,39 @@ describe('Home Assistant publication settings', () => {
     expect(body.streams).toEqual([{ stream_id: 'cam-100', app_name: 'live' }]);
     expect(body.instance_id).toBeUndefined();
   });
+
+  it('grants and revokes PTZ on one published stream without granting access to other accounts', async () => {
+    i18nState.currentLang = 'en';
+    vi.stubGlobal('sessionStorage', { getItem: () => null });
+    const streams = [{ stream_id: 'door', app_name: 'live' }, { stream_id: 'garage', app_name: 'live' }];
+    const cfg = { instance_id: 'stable', enabled: true, rtsp_base_url: '', streams };
+    const users = [
+      { id: 1, username: 'root', role: 'super_admin', enabled: true },
+      { id: 2, username: 'homehub', role: 'user', enabled: true },
+      { id: 3, username: 'disabled', role: 'user', enabled: false },
+    ];
+    const saved: unknown[] = [];
+    vi.stubGlobal('fetch', vi.fn(async (url: string, options: RequestInit) => {
+      if (options.method === 'PUT') {
+        const body = JSON.parse(options.body as string);
+        saved.push(body.streams);
+        return { ok: true, json: async () => ({ ...cfg, ...body }) };
+      }
+      if (url.includes('/settings/')) return { ok: true, json: async () => cfg };
+      if (url.endsWith('/users')) return { ok: true, json: async () => users };
+      return { ok: true, json: async () => ({ streams, total: streams.length }) };
+    }));
+    const view = render(HomeAssistantSettings);
+    await fireEvent.click(await view.findByRole('button', { name: 'PTZ access for door (0)' }));
+    const account = await view.findByLabelText('homehub') as HTMLInputElement;
+    expect(account.checked).toBe(false);
+    expect(view.queryByLabelText('root')).toBeNull();
+    expect(view.queryByLabelText('disabled')).toBeNull();
+    await fireEvent.click(account);
+    await fireEvent.click(view.getByText(t('settings.save')));
+    await waitFor(() => expect(saved).toEqual([[{ ...streams[0], ptz_user_ids: [2] }, streams[1]]]));
+    await fireEvent.click(account);
+    await fireEvent.click(view.getByText(t('settings.save')));
+    await waitFor(() => expect(saved[1]).toEqual(streams));
+  });
 });

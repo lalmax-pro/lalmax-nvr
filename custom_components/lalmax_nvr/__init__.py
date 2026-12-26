@@ -7,17 +7,27 @@ from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .api import NVRClient
 from .const import DOMAIN
-from .coordinator import NVRCoordinator
+from .coordinator import NVRCoordinator, event_store
 from .webrtc import NVRWebRTCProvider
 
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
-PLATFORMS = [Platform.CAMERA, Platform.EVENT, Platform.BINARY_SENSOR, Platform.BUTTON]
+PLATFORMS = [
+    Platform.CAMERA,
+    Platform.EVENT,
+    Platform.BINARY_SENSOR,
+    Platform.BUTTON,
+    Platform.SENSOR,
+]
 
 
 async def async_setup(hass, config):
-    """Register a single authenticated recording view for all NVR instances."""
+    """Register authenticated media views for all NVR instances."""
+    from .event_media import NVREventMediaView
     from .media_source import NVRRecordingView
+    from .talk import async_register_talk
 
+    hass.http.register_view(NVREventMediaView())
+    await async_register_talk(hass)
     hass.http.register_view(NVRRecordingView())
     return True
 
@@ -48,8 +58,14 @@ async def async_unload_entry(hass, entry) -> bool:
     return True
 
 
+async def async_remove_entry(hass, entry):
+    """Discard the checkpoint when this NVR is removed."""
+    await event_store(hass, entry).async_remove()
+
+
 async def async_remove_config_entry_device(hass, entry, device) -> bool:
     """Allow HA to clean up devices only after their publication is withdrawn."""
     current = entry.runtime_data.data["streams"]
     identifiers = {(DOMAIN, f"{entry.unique_id}:{sid}") for sid in current}
+    identifiers.add((DOMAIN, entry.unique_id))
     return not bool(device.identifiers & identifiers)

@@ -10,7 +10,9 @@
           "password": "NVR HTTP password",
           "rtsp_username": "RTSP username (optional)",
           "rtsp_password": "RTSP password (optional)",
-          "low_latency": "Enable low-latency WebRTC (H.264/H.265; AAC audio unavailable)"
+          "low_latency": "Enable low-latency WebRTC (H.264/H.265; AAC audio unavailable)",
+          "detection_labels": "Additional AI labels (one per item, e.g. dog or cat)",
+          "detection_hold_seconds": "Seconds to stay on after the last detection"
         }
       },
       "reauth_confirm": {
@@ -22,7 +24,9 @@
           "password": "NVR HTTP password",
           "rtsp_username": "RTSP username (optional)",
           "rtsp_password": "RTSP password (optional)",
-          "low_latency": "Enable low-latency WebRTC (H.264/H.265; AAC audio unavailable)"
+          "low_latency": "Enable low-latency WebRTC (H.264/H.265; AAC audio unavailable)",
+          "detection_labels": "Additional AI labels (one per item, e.g. dog or cat)",
+          "detection_hold_seconds": "Seconds to stay on after the last detection"
         }
       },
       "reconfigure": {
@@ -34,14 +38,18 @@
           "password": "NVR HTTP password",
           "rtsp_username": "RTSP username (optional)",
           "rtsp_password": "RTSP password (optional)",
-          "low_latency": "Enable low-latency WebRTC (H.264/H.265; AAC audio unavailable)"
+          "low_latency": "Enable low-latency WebRTC (H.264/H.265; AAC audio unavailable)",
+          "detection_labels": "Additional AI labels (one per item, e.g. dog or cat)",
+          "detection_hold_seconds": "Seconds to stay on after the last detection"
         }
       }
     },
     "error": {
       "cannot_connect": "Cannot connect to NVR",
       "invalid_auth": "Invalid NVR credentials",
-      "invalid_url": "Enter a valid HTTP(S) URL"
+      "invalid_url": "Enter a valid HTTP(S) URL",
+      "invalid_detection_labels": "Enter up to 32 nonempty labels without control characters. Each label can use up to 64 UTF-8 bytes.",
+      "invalid_detection_hold_seconds": "Enter a whole number of seconds from 1 to 3600."
     },
     "abort": {
       "already_configured": "NVR is already configured",
@@ -58,6 +66,7 @@
           "event_type": {
             "state": {
               "ai_detection": "AI detection",
+              "ai_intrusion": "AI intrusion",
               "motion": "Motion",
               "mqtt_trigger": "MQTT trigger",
               "recorder_reconnected": "Recorder reconnected",
@@ -76,6 +85,15 @@
       },
       "vehicle": {
         "name": "Vehicle"
+      },
+      "recording_active": {
+        "name": "Recording"
+      },
+      "recording_problem": {
+        "name": "Recording problem"
+      },
+      "recording_plan_enabled": {
+        "name": "Recording plan enabled"
       }
     },
     "button": {
@@ -99,6 +117,11 @@
       },
       "ptz_stop": {
         "name": "Stop PTZ"
+      }
+    },
+    "sensor": {
+      "storage_free": {
+        "name": "Free storage"
       }
     }
   },
@@ -130,6 +153,25 @@
     "ptz_presets": {
       "name": "Read PTZ presets",
       "description": "Return the bound camera preset list."
+    },
+    "recording": {
+      "name": "Control NVR recording",
+      "description": "Stopping manual recording leaves scheduled recording active. Enable or disable an existing plan without changing its schedule.",
+      "fields": {
+        "command": {
+          "name": "Command"
+        }
+      }
+    }
+  },
+  "selector": {
+    "recording_command": {
+      "options": {
+        "start": "Start manual recording",
+        "stop": "Stop manual recording",
+        "enable_plan": "Enable recording plan",
+        "disable_plan": "Disable recording plan"
+      }
     }
   }
 }

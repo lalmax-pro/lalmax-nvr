@@ -6,6 +6,7 @@ export interface HomeAssistantPublication {
   app_name: string;
   transcode_job_id?: string;
   preload_transcode?: boolean;
+  ptz_user_ids?: number[];
 }
 
 export interface HomeAssistantSettings {
