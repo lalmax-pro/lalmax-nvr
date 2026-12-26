@@ -19,7 +19,6 @@ func (h *Handler) getHomeAssistantEvent(w http.ResponseWriter, r *http.Request) 
 		return nil
 	}
 	if event != nil {
-		// Keep media access in sync with the SSE publication and camera binding.
 		events, err := h.homeAssistantEvents(r.Context(), *event)
 		if err != nil {
 			writeError(w, 500, "failed to load publications")

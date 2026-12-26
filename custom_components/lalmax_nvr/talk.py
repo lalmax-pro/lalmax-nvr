@@ -74,7 +74,6 @@ class NVRTalkView(HomeAssistantView):
                     if codec not in (1024, 1027, 1032):
                         raise ValueError
                     await ws.send_json({"codec": codec})
-                    # A camera error or close must also stop the browser microphone.
                     relay = asyncio.create_task(self._relay(ws, upstream, entry, sid))
                     ended = asyncio.create_task(upstream.receive())
                     try:

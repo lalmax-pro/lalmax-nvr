@@ -18,7 +18,6 @@ func (h *Handler) handleHomeAssistantTalk(w http.ResponseWriter, r *http.Request
 		writeError(w, 400, "expected a server-to-server WebSocket")
 		return
 	}
-	// The binding owns the destination. Never forward query parameters from the client.
 	upstream := r.Clone(r.Context())
 	switch cam.Protocol {
 	case "gb28181":
@@ -37,7 +36,6 @@ func (h *Handler) handleHomeAssistantTalk(w http.ResponseWriter, r *http.Request
 	}
 }
 
-// Streams can be unpublished or rebound while a microphone is open.
 func (h *Handler) talkGuard(r *http.Request, cameraID string) func() bool {
 	sid := streamIDFromRequest(r)
 	if sid == "" {

@@ -1,5 +1,3 @@
-// HA's camera card supplies the return audio. The microphone uses a separate,
-// short-lived socket and never receives the NVR account or camera address.
 class LalmaxTalkCard extends HTMLElement {
   constructor() {
     super();

@@ -12,8 +12,6 @@ type homeAssistantRecordingHealth struct {
 	PlanEnabled *bool `json:"plan_enabled"`
 }
 
-// The runtime camera binding can differ from the camera ID. Standalone streams
-// use the same task manager without a camera entry.
 func (h *Handler) homeAssistantRecorderStatuses(streams map[string]media.StreamInfo) map[string]model.RecorderStatus {
 	statuses := h.derivedRecorder.Status()
 	for sid, status := range statuses {

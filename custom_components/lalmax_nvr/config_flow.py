@@ -29,7 +29,6 @@ MAX_HOLD_SECONDS = 3600
 
 
 def _detection_labels(labels: list[str]) -> list[str]:
-    # Match the NVR event feed's count and UTF-8 byte limits.
     normalized = dict.fromkeys(label.strip().lower() for label in labels)
     if len(normalized) > 32 or any(
         not label or not label.isprintable() or len(label.encode()) > 64
