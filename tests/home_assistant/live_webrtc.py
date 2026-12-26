@@ -3,6 +3,7 @@
 Run the receiver first: go run ./tests/home_assistant/webrtc_peer
 Requires prepared isolated HA/NVR runtime; reconfigures no production systems.
 --mode revoke toggles test publication, --mode reload reloads the test entry.
+--relay --trickle sends the relay candidate separately, as HA's frontend does.
 """
 
 import argparse
@@ -20,11 +21,14 @@ parser.add_argument("--runtime", type=pathlib.Path, required=True)
 parser.add_argument("--mode", choices=["close", "revoke", "reload"], default="close")
 parser.add_argument("--codec", choices=["h264", "h265"], default="h264")
 parser.add_argument("--relay", action="store_true", help="require HA-configured TURN")
+parser.add_argument("--trickle", action="store_true", help="send a HA relay candidate event")
 parser.add_argument("--stream-id", help="override the synthetic NVR stream")
 parser.add_argument("--entity", help="HA camera entity for the overridden stream")
 parser.add_argument("--width", type=int, default=640)
 parser.add_argument("--height", type=int, default=360)
 args = parser.parse_args()
+if args.trickle and not args.relay:
+    parser.error("--trickle requires --relay")
 if bool(args.stream_id) != bool(args.entity):
     parser.error("--stream-id and --entity must be supplied together")
 if args.width <= 0 or args.height <= 0:
@@ -103,14 +107,31 @@ async def main():
         offer = (
             await asyncio.to_thread(
                 requests.post,
-                P
-                + "/offer?candidates=false&codec="
-                + args.codec
-                + ("&relay=true" if args.relay else ""),
+                P + "/offer",
+                params={
+                    "candidates": "true" if args.trickle else "false",
+                    "codec": args.codec,
+                    "relay": "true" if args.relay else "false",
+                },
                 json=configuration if args.relay else {},
                 timeout=10,
             )
         ).text
+        if args.trickle:
+            lines = offer.splitlines()
+            assert sum(line.startswith("m=") for line in lines) == 1
+            relays = [
+                line[2:]
+                for line in lines
+                if line.startswith("a=candidate:")
+                and " typ relay" in line
+                and line.split()[1] == "1"
+            ]
+            assert relays, "TURN did not supply an RTP relay candidate"
+            offer = "".join(
+                line + "\r\n" for line in lines
+                if not line.startswith(("a=candidate:", "a=end-of-candidates"))
+            )
         assert offer.startswith("v=0") and "a=candidate:" not in offer
         await ws.send_json(
             {
@@ -120,22 +141,40 @@ async def main():
                 "offer": offer,
             }
         )
-        for _ in range(5):
+        candidate_ack = not args.trickle
+        answered = False
+        for _ in range(6):
             m = await ws.receive_json(timeout=30)
+            if m["id"] == 202:
+                assert m.get("success"), m.get("error")
+                candidate_ack = True
+                print("PASS HA accepted trickled relay candidate", flush=True)
             if m.get("type") == "event":
                 e = m["event"]
                 print("HA signaling event", e.get("type"), flush=True)
                 if e.get("type") == "error":
                     raise AssertionError(e)
+                if e.get("type") == "session" and args.trickle:
+                    await ws.send_json(
+                        {
+                            "id": 202,
+                            "type": "camera/webrtc/candidate",
+                            "entity_id": entity,
+                            "session_id": e["session_id"],
+                            "candidate": {"candidate": relays[0], "sdpMLineIndex": 0},
+                        }
+                    )
                 if e.get("type") == "answer":
                     assert args.codec.upper() + "/90000" in e["answer"]
                     a = await asyncio.to_thread(
                         requests.post, P + "/answer", data=e["answer"], timeout=5
                     )
                     assert a.ok, a.text
-                    break
+                    answered = True
+            if answered and candidate_ack:
+                break
         else:
-            raise AssertionError("no answer")
+            raise AssertionError("missing answer or candidate acknowledgement")
         for _ in range(60):
             st = (await asyncio.to_thread(requests.get, P + "/stats", timeout=5)).json()
             h265_ready = (
@@ -162,6 +201,13 @@ async def main():
             print(
                 "PASS selected ICE candidate uses authenticated TURN relay", flush=True
             )
+        if args.trickle:
+            await asyncio.sleep(5)
+            later = (await asyncio.to_thread(requests.get, P + "/stats", timeout=5)).json()
+            assert later["state"] == "connected" and later["packets"] > st["packets"]
+            assert later["rtp_timestamp_regressions"] == 0
+            assert later["local_candidate_type"] == "relay"
+            print("PASS continued relay RTP", later["packets"], flush=True)
         video = (await asyncio.to_thread(requests.get, P + "/video", timeout=5)).content
         with av.open(
             io.BytesIO(video), format="hevc" if args.codec == "h265" else "h264"
@@ -170,14 +216,14 @@ async def main():
             for frame in container.decode(video=0):
                 assert (frame.width, frame.height) == (args.width, args.height)
                 decoded += 1
-                if decoded >= 3:
+                if not args.trickle and decoded >= 3:
                     break
             assert decoded >= 3
         print("PASS actual received WebRTC video decodes", args.codec, len(video), decoded, flush=True)
         print(("HEVC" if args.codec == "h265" else "H264") + "_VIDEO_FRAMES_DECODED=" + str(decoded), flush=True)
         await ws.send_json(
             {
-                "id": 202,
+                "id": 203,
                 "type": "camera/stream",
                 "entity_id": entity,
                 "format": "hls",
@@ -188,7 +234,7 @@ async def main():
         print("PASS HLS retained alongside WebRTC", flush=True)
         if args.mode == "close":
             await ws.send_json(
-                {"id": 203, "type": "unsubscribe_events", "subscription": 201}
+                {"id": 204, "type": "unsubscribe_events", "subscription": 201}
             )
             m = await ws.receive_json(timeout=20)
             assert m.get("success")
