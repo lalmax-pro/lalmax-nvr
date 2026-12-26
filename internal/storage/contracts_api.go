@@ -250,6 +250,8 @@ type HealthEventRepository interface {
 
 // APIRepository composes the domain-specific persistence contracts used by API handlers.
 type APIRepository interface {
+	ListHomeKitRecords(context.Context) (map[string]string, error)
+	SaveHomeKitRecord(context.Context, string, string) error
 	GetHomeAssistantSettings(context.Context) (HomeAssistantSettings, error)
 	SaveHomeAssistantSettings(context.Context, HomeAssistantSettings) error
 	APICoreRepository

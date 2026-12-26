@@ -9,6 +9,7 @@
   import { showToast } from '$lib/toast';
   import ConfirmDialog from '$lib/components/ConfirmDialog.svelte';
   import Tab from '$lib/components/Tab.svelte';
+  import HomeKitSettings from '$lib/components/HomeKitSettings.svelte';
   import HomeAssistantSettings from '$lib/components/HomeAssistantSettings.svelte';
   import TranscodingSettings from '$lib/components/TranscodingSettings.svelte';
   import TranscodeJobs from '$lib/components/TranscodeJobs.svelte';
@@ -167,6 +168,7 @@ let settingsTabs = $derived([
   { id: 'advanced', label: t('settings.tabs.advanced') },
   { id: 'transcoding', label: t('transcode.title') },
   { id: 'home-assistant', label: 'Home Assistant' },
+  { id: 'homekit', label: 'HomeKit' },
   { id: 'database', label: t('settings.tabs.database') },
   { id: 'security', label: t('settings.tabs.security') },
 ]);
@@ -1090,7 +1092,11 @@ function getAffectedCameraCount(protocol: string): number {
         </div>
       </div>
     {:else}
-      <Tab tabs={settingsTabs} activeTab={activeSettingsTab} onchange={(id) => activeSettingsTab = id} />
+      <div class="overflow-x-auto">
+        <div class="min-w-max">
+          <Tab tabs={settingsTabs} activeTab={activeSettingsTab} onchange={(id) => activeSettingsTab = id} />
+        </div>
+      </div>
       <div class="space-y-6 mt-6">
       {#if activeSettingsTab === 'general'}
         <!-- Cleanup Policy -->
@@ -1321,6 +1327,8 @@ function getAffectedCameraCount(protocol: string): number {
         <TranscodeJobs />
       {:else if activeSettingsTab === 'home-assistant'}
         <HomeAssistantSettings />
+      {:else if activeSettingsTab === 'homekit'}
+        <HomeKitSettings />
       {:else if activeSettingsTab === 'traces'}
         <div class="card p-8 border th-border space-y-8">
           <div>
@@ -2590,7 +2598,7 @@ type="button"
         {/if}
 
         <!-- Save + utility buttons -->
-        {#if activeSettingsTab !== 'database' && activeSettingsTab !== 'security' && activeSettingsTab !== 'home-assistant' && activeSettingsTab !== 'transcoding'}
+        {#if activeSettingsTab !== 'database' && activeSettingsTab !== 'security' && activeSettingsTab !== 'home-assistant' && activeSettingsTab !== 'homekit' && activeSettingsTab !== 'transcoding'}
         <div class="flex items-center gap-4 pt-2">
           <button
             onclick={save}

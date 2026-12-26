@@ -275,6 +275,11 @@ func (d *DB) Init(ctx context.Context) error {
 	if err := d.createHomeAssistantTable(ctx); err != nil {
 		return err
 	}
+	if _, err := d.execContext(ctx, `CREATE TABLE IF NOT EXISTS homekit_settings (
+		id TEXT PRIMARY KEY, payload TEXT NOT NULL
+	)`); err != nil {
+		return err
+	}
 	if err := d.createTranscodeTable(ctx); err != nil {
 		return err
 	}

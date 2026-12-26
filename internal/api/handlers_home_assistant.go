@@ -2,9 +2,7 @@ package api
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"slices"
@@ -38,23 +36,6 @@ type homeAssistantCatalog struct {
 	Streams           []homeAssistantStream `json:"streams"`
 }
 
-func decodeHomeAssistantBody(w http.ResponseWriter, r *http.Request, dst any) error {
-	// Reject null/arrays rather than silently treating null as a disabling update.
-	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
-	if err != nil || !strings.HasPrefix(strings.TrimSpace(string(raw)), "{") {
-		return fmt.Errorf("expected a JSON object")
-	}
-	d := json.NewDecoder(strings.NewReader(string(raw)))
-	d.DisallowUnknownFields()
-	if err := d.Decode(dst); err != nil {
-		return err
-	}
-	if err := d.Decode(new(any)); err != io.EOF {
-		return fmt.Errorf("expected one JSON object")
-	}
-	return nil
-}
-
 func validateHomeAssistantBase(raw string) error {
 	if raw == "" {
 		return nil
@@ -83,7 +64,7 @@ func (h *Handler) handleUpdateHomeAssistantSettings(w http.ResponseWriter, r *ht
 		RTSPBaseURL string                             `json:"rtsp_base_url"`
 		Streams     []storage.HomeAssistantPublication `json:"streams"`
 	}
-	if err := decodeHomeAssistantBody(w, r, &body); err != nil {
+	if err := decodeSettingsObject(w, r, &body); err != nil {
 		writeError(w, 400, "invalid Home Assistant settings")
 		return
 	}
@@ -181,7 +162,7 @@ func (h *Handler) handleHomeAssistantPublication(w http.ResponseWriter, r *http.
 	var body struct {
 		Enabled *bool `json:"enabled"`
 	}
-	if err := decodeHomeAssistantBody(w, r, &body); err != nil || body.Enabled == nil {
+	if err := decodeSettingsObject(w, r, &body); err != nil || body.Enabled == nil {
 		writeError(w, 400, "enabled is required")
 		return
 	}

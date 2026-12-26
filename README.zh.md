@@ -68,7 +68,7 @@ docker compose up -d
 | 媒体源 | [RTMP / SRT / WHIP 推流](docs/zh/media-sources.md)、[IPTV / M3U](docs/zh/iptv.md)、[Emby](docs/zh/emby.md)和本地视频上传 |
 | 录像 | [连续、定时、事件和自适应录像](docs/zh/recording-plans.md)，支持 MP4 分片、合并、保留、锁定和连续 VOD |
 | 事件 | [AI 检测与区域入侵](docs/zh/ai-setup-guide.md)、[事件中心](docs/zh/events.md)、[MQTT 联动](docs/zh/mqtt-integration.md)、设备健康检测与自动恢复 |
-| 集成 | [Home Assistant](docs/zh/home-assistant.md)、[DLNA](docs/zh/dlna.md)、[WebDAV](docs/zh/webdav-integration.md) 和 [FTP](docs/zh/ftp-integration.md) |
+| 集成 | [HomeKit](docs/zh/homekit.md)、[Home Assistant](docs/zh/home-assistant.md)、[DLNA](docs/zh/dlna.md)、[WebDAV](docs/zh/webdav-integration.md) 和 [FTP](docs/zh/ftp-integration.md) |
 | 运维 | [数据库迁移](docs/zh/database-migration.md)、[Prometheus 与 OpenTelemetry](docs/zh/deployment.md)、[安全设置](docs/zh/security.md) |
 
 JT1078/JT808 的验证范围见[模拟器互通记录](docs/zh/jtt-interoperability.md)，具体设备和控制命令需分别验证。

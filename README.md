@@ -68,7 +68,7 @@ External engines (`media.mode: http`) and adaptive plans use separate recording 
 | Media sources | [RTMP / SRT / WHIP publishing](docs/en/media-sources.md), [IPTV / M3U](docs/en/iptv.md), [Emby](docs/en/emby.md) and uploaded video |
 | Recording | [Continuous, scheduled, event and adaptive plans](docs/en/recording-plans.md), MP4 segments, merging, retention, locking and continuous VOD |
 | Events | [AI detection and zone intrusion](docs/en/ai-setup-guide.md), [event history](docs/en/events.md), [MQTT triggers](docs/en/mqtt-integration.md), health checks and recovery |
-| Integrations | [Home Assistant](docs/en/home-assistant.md), [DLNA](docs/en/dlna.md), [WebDAV](docs/en/webdav-integration.md) and [FTP](docs/en/ftp-integration.md) |
+| Integrations | [HomeKit](docs/en/homekit.md), [Home Assistant](docs/en/home-assistant.md), [DLNA](docs/en/dlna.md), [WebDAV](docs/en/webdav-integration.md) and [FTP](docs/en/ftp-integration.md) |
 | Operations | [Database migration](docs/en/database-migration.md), [Prometheus and OpenTelemetry](docs/en/deployment.md), [security settings (Chinese)](docs/zh/security.md) |
 
 See the [JT1078/JT808 simulator results](docs/en/jtt-interoperability.md) for tested paths. Verify individual hardware and control commands separately.

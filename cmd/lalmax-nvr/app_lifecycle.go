@@ -245,6 +245,10 @@ func (a *App) Run(parent context.Context) (runErr error) {
 		}
 	}
 
+	if a.apiHandler != nil {
+		a.apiHandler.StartHomeKit(ctx)
+	}
+
 	serveErr := make(chan error, 1)
 	go func() {
 		slog.Info("lalmax-nvr listening", "version", appVersion, "addr", listener.Addr().String())
@@ -304,6 +308,9 @@ func (a *App) stopServices() error {
 				shutdownErrors = append(shutdownErrors, fmt.Errorf("shutdown HTTP: %w", err))
 			}
 			cancel()
+		}
+		if a.apiHandler != nil {
+			a.apiHandler.StopHomeKit()
 		}
 		if a.gbRecordingDone != nil {
 			<-a.gbRecordingDone
