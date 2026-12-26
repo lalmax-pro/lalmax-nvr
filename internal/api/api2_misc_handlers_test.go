@@ -917,7 +917,7 @@ func TestApi2MiscAIEventsStream(t *testing.T) {
 // ==================== snapshot handlers ====================
 
 func TestApi2MiscSnapshotServe(t *testing.T) {
-	jpegData := []byte{0xFF, 0xD8, 0xFF, 0xE0, 'j', 'p', 'g'}
+	jpegData := sampleSnapshotJPEG(t)
 	var sawBasicAuth atomic.Bool
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if user, pass, ok := r.BasicAuth(); ok && user == "user" && pass == "pass" {
@@ -1063,26 +1063,12 @@ func TestApi2MiscFetchRemoteSnapshot(t *testing.T) {
 
 func TestApi2MiscSnapshotCapture(t *testing.T) {
 	dir := t.TempDir()
-	okScript := api2mFFmpegStub(t, dir, "ffmpeg-ok.sh", `printf '\377\330\377\340'; printf 'fake-jpeg'`)
-	failScript := api2mFFmpegStub(t, dir, "ffmpeg-fail.sh", "echo boom-stderr >&2; exit 1")
-	emptyScript := api2mFFmpegStub(t, dir, "ffmpeg-empty.sh", "exit 0")
-	missing := filepath.Join(dir, "ffmpeg-missing")
-
-	// Direct capture helper branches.
-	data, err := captureSnapshotWithFFmpeg(context.Background(), okScript, "rtsp://127.0.0.1:1/live")
-	require.NoError(t, err)
-	require.Contains(t, string(data), "fake-jpeg")
-
-	_, err = captureSnapshotWithFFmpeg(context.Background(), failScript, "rtsp://127.0.0.1:1/live")
-	require.ErrorContains(t, err, "boom-stderr")
-
-	_, err = captureSnapshotWithFFmpeg(context.Background(), emptyScript, "http://127.0.0.1:1/live")
-	require.ErrorContains(t, err, "empty output")
-
-	quietFailScript := api2mFFmpegStub(t, dir, "ffmpeg-quiet-fail.sh", "exit 2")
-	_, err = captureSnapshotWithFFmpeg(context.Background(), quietFailScript, "rtsp://127.0.0.1:1/live")
-	require.ErrorContains(t, err, "ffmpeg snapshot failed")
-
+	jpegData := sampleSnapshotJPEG(t)
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "snap.jpg"), jpegData, 0600))
+	okScript := api2mFFmpegStub(t, dir, "ok.sh", `cat "$(dirname "$0")/snap.jpg"`)
+	failScript := api2mFFmpegStub(t, dir, "fail.sh", "echo secret >&2; exit 1")
+	emptyScript := api2mFFmpegStub(t, dir, "empty.sh", "exit 0")
+	missing := filepath.Join(dir, "missing")
 	// Full handler path: each case uses a distinct camera so the per-camera
 	// snapshot cache cannot mask the ffmpeg failure under test.
 	mkSnapHandler := func(t *testing.T, cameraID, ffmpegPath string, engine *stubMediaEngine) *Handler {
@@ -1105,7 +1091,7 @@ func TestApi2MiscSnapshotCapture(t *testing.T) {
 
 	rr := doRequest(t, mkSnapHandler(t, "cam-cap", okScript, liveEngine()).Routes(), "GET", "/api/snapshots/cam-cap", nil, "", "")
 	require.Equal(t, http.StatusOK, rr.Code)
-	require.Contains(t, rr.Body.String(), "fake-jpeg")
+	require.Equal(t, jpegData, rr.Body.Bytes())
 
 	// ffmpeg binary configured but absent.
 	rr = doRequest(t, mkSnapHandler(t, "cam-cap-missing", missing, liveEngine()).Routes(), "GET", "/api/snapshots/cam-cap-missing", nil, "", "")
@@ -1119,11 +1105,14 @@ func TestApi2MiscSnapshotCapture(t *testing.T) {
 	rr = doRequest(t, mkSnapHandler(t, "cam-cap-broken", failScript, liveEngine()).Routes(), "GET", "/api/snapshots/cam-cap-broken", nil, "", "")
 	require.Equal(t, http.StatusNotFound, rr.Code)
 
+	require.NotContains(t, rr.Body.String(), "secret")
+	rr = doRequest(t, mkSnapHandler(t, "cam-empty", emptyScript, liveEngine()).Routes(), "GET", "/api/snapshots/cam-empty", nil, "", "")
+	require.Equal(t, http.StatusNotFound, rr.Code)
 	require.Equal(t, filepath.Join("/data", "snapshots"), GetSnapshotDir("/data"))
 }
 
 func TestApi2MiscSnapshotLatestAndTake(t *testing.T) {
-	jpegData := []byte{0xFF, 0xD8, 0xFF, 0xE0, 't', 'a', 'k', 'e'}
+	jpegData := sampleSnapshotJPEG(t)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasSuffix(r.URL.Path, "/500") {
 			w.WriteHeader(http.StatusInternalServerError)
@@ -1201,8 +1190,7 @@ func TestApi2MiscSnapshotLatestAndTake(t *testing.T) {
 	require.Equal(t, http.StatusNotFound, rr.Code)
 	require.Contains(t, rr.Body.String(), "camera not found")
 
-	// Unreachable upstream yields no snapshot data (the handler's client error
-	// stays scoped to its own block, so the fallback is "unable to take").
+	// Unreachable upstream yields no snapshot data.
 	rr = doRequest(t, router, "POST", "/api/snapshots/cam-take-unreachable/take", nil, "", "")
 	require.Equal(t, http.StatusNotFound, rr.Code)
 	require.Contains(t, rr.Body.String(), "unable to take snapshot")

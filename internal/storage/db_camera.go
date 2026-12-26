@@ -69,7 +69,9 @@ type CameraRow struct {
 	// Injected from the stream binding / extras at API response time.
 	StreamID string `json:"stream_id,omitempty"`
 	// SubStreamURL is injected from extras at API response time.
-	SubStreamURL string `json:"sub_stream_url,omitempty"`
+	SubStreamURL          string `json:"sub_stream_url,omitempty"`
+	SnapshotSource        string `json:"snapshot_source,omitempty"`
+	SnapshotURLConfigured bool   `json:"snapshot_url_configured"`
 	// SubProfileToken is the ONVIF sub-stream profile token.
 	SubProfileToken string `json:"sub_profile_token,omitempty"`
 	// SubnetHints are extra /24 (or smaller) CIDRs for IP rediscovery.

@@ -1,7 +1,6 @@
 package api
 
 import (
-	"bytes"
 	"context"
 	"fmt"
 	"io"
@@ -15,7 +14,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/lalmax-pro/lalmax-nvr/internal/camera"
 	"github.com/lalmax-pro/lalmax-nvr/internal/config"
-	"github.com/lalmax-pro/lalmax-nvr/internal/media"
+	"github.com/lalmax-pro/lalmax-nvr/internal/snapshot"
 )
 
 const snapshotCacheTTL = 10 * time.Second
@@ -31,71 +30,53 @@ func (h *Handler) handleGetSnapshot(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) serveCameraSnapshot(w http.ResponseWriter, r *http.Request, cameraID string) {
-	// Try snapshot manager first
-	if h.snapshotMgr != nil {
-		path := h.snapshotMgr.GetSnapshotPath(cameraID)
-		if path != "" {
+	cam := h.getSnapshotCameraConfig(cameraID)
+	if cam == nil {
+		writeError(w, 404, "camera not found")
+		return
+	}
+	source, size, err := snapshotOptions(r, cam.SnapshotSource)
+	if err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	legacy := source == "" && size == (snapshot.Size{})
+	if legacy && h.snapshotMgr != nil {
+		if path := h.snapshotMgr.GetSnapshotPath(cameraID); path != "" {
+			w.Header().Set("X-Snapshot-Source", "periodic")
 			http.ServeFile(w, r, path)
 			return
 		}
 	}
-
-	if data, ok := h.getCachedSnapshot(cameraID, snapshotCacheTTL); ok {
-		serveSnapshotBytes(w, data, "max-age=5")
-		return
-	}
-
-	cam := h.getSnapshotCameraConfig(cameraID)
-	if cam == nil {
-		writeError(w, http.StatusNotFound, "camera not found")
-		return
-	}
-
-	var lastErr error
-	if cam.SnapshotURL != "" {
-		data, err := fetchRemoteSnapshot(r.Context(), cam.SnapshotURL, cam.Username, cam.Password)
-		if err == nil {
-			h.setCachedSnapshot(cameraID, data)
-			serveSnapshotBytes(w, data, "max-age=5")
-			return
-		}
-		lastErr = err
-	}
-
-	if cam.ONVIFEndpoint != "" && h.camMgr != nil {
-		data, err := h.fetchONVIFSnapshot(r.Context(), cameraID, cam)
-		if err == nil {
-			h.setCachedSnapshot(cameraID, data)
-			serveSnapshotBytes(w, data, "max-age=5")
-			return
-		}
-		lastErr = err
-	}
-
-	data, err := h.captureStreamSnapshot(r.Context(), cameraID)
+	data, used, err := h.cameraPreview(r.Context(), *cam, source, size)
 	if err == nil {
-		h.setCachedSnapshot(cameraID, data)
-		serveSnapshotBytes(w, data, "max-age=5")
+		w.Header().Set("X-Snapshot-Source", used)
+		if used == "cache" {
+			serveSnapshotBytes(w, data, "max-age=5")
+		} else if legacy && (used == "url" || used == "onvif") {
+			h.setCachedSnapshot(cameraID, data)
+			serveSnapshotBytes(w, data, "max-age=5")
+		} else {
+			serveSnapshotBytes(w, data, "no-store")
+		}
 		return
 	}
-	lastErr = err
-
+	// Dashboard clients treat a 404 as permanent lack of snapshot support.
+	if !legacy {
+		writeError(w, http.StatusServiceUnavailable, "snapshot source unavailable")
+		return
+	}
 	if data, ok := h.getCachedSnapshot(cameraID, 0); ok {
 		w.Header().Set("X-Cache", "stale")
 		serveSnapshotBytes(w, data, "no-cache")
 		return
 	}
-	if lastErr != nil {
-		logger.Debug("snapshot fallback failed", "camera_id", cameraID, "error", lastErr)
-	}
-	writeError(w, http.StatusNotFound, "snapshot not found")
+	writeError(w, 404, "snapshot not found")
 }
 
 func (h *Handler) getSnapshotCameraConfig(cameraID string) *config.CameraConfig {
 	if h.camMgr != nil {
-		if cam := h.camMgr.GetCameraConfig(cameraID); cam != nil {
-			return cam
-		}
+		return h.camMgr.GetCameraConfig(cameraID)
 	}
 	if h.config == nil {
 		return nil
@@ -146,7 +127,7 @@ func fetchRemoteSnapshot(ctx context.Context, rawURL, username, password string)
 	if username != "" {
 		req.SetBasicAuth(username, password)
 	}
-	client := &http.Client{Timeout: 10 * time.Second}
+	client := &http.Client{Timeout: 5 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, err
@@ -156,12 +137,12 @@ func fetchRemoteSnapshot(ctx context.Context, rawURL, username, password string)
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
 	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, 10*1024*1024))
+	data, err := io.ReadAll(io.LimitReader(resp.Body, (10<<20)+1))
 	if err != nil {
 		return nil, err
 	}
-	if len(data) == 0 {
-		return nil, fmt.Errorf("empty snapshot response")
+	if len(data) == 0 || len(data) > 10<<20 {
+		return nil, fmt.Errorf("invalid snapshot length")
 	}
 	return data, nil
 }
@@ -203,31 +184,6 @@ func (h *Handler) fetchONVIFSnapshot(ctx context.Context, cameraID string, cam *
 	return nil, lastErr
 }
 
-func (h *Handler) captureStreamSnapshot(ctx context.Context, cameraID string) ([]byte, error) {
-	if h.mediaEngine == nil {
-		return nil, fmt.Errorf("media engine not available")
-	}
-	ffmpegPath, err := h.resolveSnapshotFFmpegPath()
-	if err != nil {
-		return nil, err
-	}
-	for _, protocol := range []string{"rtsp", "flv"} {
-		playURL, err := h.mediaEngine.BuildPlayURL(ctx, media.PlayURLRequest{
-			StreamID: cameraID,
-			AppName:  "live",
-			Protocol: protocol,
-		})
-		if err != nil || playURL == nil || playURL.URL == "" {
-			continue
-		}
-		data, err := captureSnapshotWithFFmpeg(ctx, ffmpegPath, playURL.URL)
-		if err == nil {
-			return data, nil
-		}
-	}
-	return nil, fmt.Errorf("stream snapshot failed")
-}
-
 func (h *Handler) resolveSnapshotFFmpegPath() (string, error) {
 	name := "ffmpeg"
 	if h.config != nil && h.config.Transcoding.FFmpegPath != "" {
@@ -237,40 +193,6 @@ func (h *Handler) resolveSnapshotFFmpegPath() (string, error) {
 		return path, nil
 	}
 	return "", fmt.Errorf("ffmpeg not available for stream snapshot fallback")
-}
-
-func captureSnapshotWithFFmpeg(ctx context.Context, ffmpegPath, inputURL string) ([]byte, error) {
-	timeoutCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
-	defer cancel()
-
-	args := []string{"-hide_banner", "-loglevel", "warning"}
-	if strings.HasPrefix(inputURL, "rtsp://") {
-		args = append(args, "-rtsp_transport", "tcp")
-	}
-	args = append(args,
-		"-i", inputURL,
-		"-an",
-		"-frames:v", "1",
-		"-f", "image2",
-		"-vcodec", "mjpeg",
-		"pipe:1",
-	)
-
-	var stderr bytes.Buffer
-	cmd := exec.CommandContext(timeoutCtx, ffmpegPath, args...)
-	cmd.Stderr = &stderr
-	out, err := cmd.Output()
-	if err != nil {
-		msg := strings.TrimSpace(stderr.String())
-		if msg != "" {
-			return nil, fmt.Errorf("ffmpeg snapshot failed: %w: %s", err, msg)
-		}
-		return nil, fmt.Errorf("ffmpeg snapshot failed: %w", err)
-	}
-	if len(out) == 0 {
-		return nil, fmt.Errorf("ffmpeg snapshot returned empty output")
-	}
-	return out, nil
 }
 
 // handleGetLatestSnapshot returns the latest snapshot file path.
@@ -317,70 +239,38 @@ func (h *Handler) handleTakeSnapshot(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	cam := h.getSnapshotCameraConfig(cameraID)
+	q := r.URL.Query()
+	if q.Has("source") || q.Has("width") || q.Has("height") || cam != nil && cam.SnapshotSource != "" {
+		h.serveCameraSnapshot(w, r, cameraID)
+		return
+	}
 	if h.snapshotMgr == nil {
-		writeError(w, http.StatusServiceUnavailable, "snapshot manager not available")
+		writeError(w, 503, "snapshot manager not available")
 		return
 	}
-
-	// Get camera config
 	if h.camMgr == nil {
-		writeError(w, http.StatusServiceUnavailable, "camera manager not available")
+		writeError(w, 503, "camera manager not available")
 		return
 	}
-
-	cam := h.camMgr.GetCameraConfig(cameraID)
 	if cam == nil {
-		writeError(w, http.StatusNotFound, "camera not found")
+		writeError(w, 404, "camera not found")
 		return
 	}
-
-	// Take snapshot based on camera type
-	var data []byte
-	var err error
-
-	// Try ONVIF first
+	// Preserve the original ONVIF URI response for legacy callers.
 	if cam.ONVIFEndpoint != "" {
-		// Use existing ONVIF snapshot handler
-		snapshotURI := "/api/cameras/" + cameraID + "/snapshot/uri"
-		// Redirect to internal handler
 		r2 := r.Clone(r.Context())
-		r2.URL.Path = snapshotURI
+		r2.URL.Path = "/api/cameras/" + cameraID + "/snapshot/uri"
 		h.handleSnapshotGetUri(w, r2)
 		return
 	}
-
-	// Try snapshot URL
-	if cam.SnapshotURL != "" {
-		client := &http.Client{Timeout: 10 * 1000000000}
-		resp, err := client.Get(cam.SnapshotURL)
-		if err == nil && resp.StatusCode == http.StatusOK {
-			defer resp.Body.Close()
-			h.logSuccess(r, "snapshot.take", "camera", cameraID, "snapshot taken", nil)
-			w.Header().Set("Content-Type", "image/jpeg")
-			w.Header().Set("Cache-Control", "no-cache")
-			buf := make([]byte, 32*1024)
-			for {
-				n, readErr := resp.Body.Read(buf)
-				if n > 0 {
-					w.Write(buf[:n])
-				}
-				if readErr != nil {
-					break
-				}
-			}
-			return
-		}
-	}
-
+	data, err := h.devicePreview(r.Context(), *cam, "url", snapshot.Size{}, 0)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "failed to take snapshot: "+err.Error())
+		writeError(w, 404, "unable to take snapshot")
 		return
 	}
-
-	if data == nil {
-		writeError(w, http.StatusNotFound, "unable to take snapshot")
-		return
-	}
+	h.logSuccess(r, "snapshot.take", "camera", cameraID, "snapshot taken", nil)
+	serveSnapshotBytes(w, data, "no-cache")
 }
 
 // GetSnapshotDir returns the snapshot directory path.

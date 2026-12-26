@@ -72,6 +72,11 @@
   let formStreamEncoding = $state('');
   let formAudioEnabled = $state(false);
   let formSubStreamURL = $state('');
+  let snapshotSource = $state<NonNullable<Camera['snapshot_source']>>('auto');
+  let snapshotUrl = $state('');
+  let removeSnapshotUrl = $state(false);
+  const usesSnapshotUrl = $derived(snapshotSource === 'auto' || snapshotSource === 'url');
+  const nativeJpeg = $derived(formProtocol === 'http' && formEncoding === 'jpeg');
   let formSubnetHints = $state('');
   let formAdaptiveInterval = $state('30s');
   let validationErrors = $state<Record<string, string>>({});
@@ -155,6 +160,9 @@
     formStreamEncoding = '';
     formAudioEnabled = false;
     formSubStreamURL = '';
+    snapshotSource = 'auto';
+    snapshotUrl = '';
+    removeSnapshotUrl = false;
     formSubnetHints = '';
     formAdaptiveInterval = '30s';
     formProfileToken = '';
@@ -187,6 +195,9 @@
     formStreamEncoding = camera.stream_encoding || '';
     formAudioEnabled = camera.audio_enabled ?? false;
     formSubStreamURL = camera.sub_stream_url || '';
+    snapshotSource = camera.snapshot_source || 'auto';
+    snapshotUrl = '';
+    removeSnapshotUrl = false;
     formSubnetHints = (camera.subnet_hints || []).join(', ');
     formAdaptiveInterval = camera.adaptive?.timelapse_interval || '30s';
     formProfileToken = camera.profile_token || '';
@@ -277,6 +288,22 @@
     if (!formName.trim()) validationErrors['name'] = t('cameras.nameRequired');
     if (!formProtocol) validationErrors['protocol'] = t('cameras.protocolRequired');
     if (!formUrl.trim()) validationErrors['url'] = t('cameras.urlRequired');
+    if (snapshotSource === 'substream' && !formSubStreamURL.trim() && !editingCamera?.sub_profile_token) {
+      validationErrors.snapshotSource = t('cameras.snapshot.substreamHint');
+    }
+    if (usesSnapshotUrl && !removeSnapshotUrl && snapshotUrl.trim()) {
+      try {
+        const url = new URL(snapshotUrl.trim());
+        if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password ||
+            url.hostname.toLowerCase() !== new URL(formUrl.trim()).hostname.toLowerCase()) {
+          validationErrors.snapshotUrl = t('cameras.snapshot.urlHint');
+        }
+      } catch {
+        validationErrors.snapshotUrl = t('cameras.snapshot.urlHint');
+      }
+    } else if (snapshotSource === 'url' && !nativeJpeg && (!editingCamera?.snapshot_url_configured || removeSnapshotUrl)) {
+      validationErrors.snapshotUrl = t('cameras.snapshot.required');
+    }
     return Object.keys(validationErrors).length === 0;
   }
   async function handleTestConnection() {
@@ -302,6 +329,12 @@
 
   async function handleSubmit() {
     if (!validate()) return;
+    const snapshot: Pick<UpdateCameraRequest, 'snapshot_source' | 'snapshot_url'> = {};
+    if (snapshotSource !== (editingCamera?.snapshot_source || 'auto')) snapshot.snapshot_source = snapshotSource;
+    if (usesSnapshotUrl) {
+      if (removeSnapshotUrl) snapshot.snapshot_url = '';
+      else if (snapshotUrl.trim()) snapshot.snapshot_url = snapshotUrl.trim();
+    }
     saving = true;
 
     try {
@@ -324,6 +357,7 @@
           profile_name: formProtocol === 'onvif' ? (selectedProfile?.name || undefined) : undefined,
           audio_enabled: supportsAudioRecording() ? formAudioEnabled : false,
           sub_stream_url: formSubStreamURL || undefined,
+          ...snapshot,
           subnet_hints: formSubnetHints.split(',').map(s => s.trim()).filter(Boolean),
           adaptive: { timelapse_interval: formAdaptiveInterval || '30s' },
         };
@@ -363,6 +397,7 @@
           profile_name: formProtocol === 'onvif' ? (selectedProfile?.name || undefined) : undefined,
           audio_enabled: supportsAudioRecording() ? formAudioEnabled : false,
           sub_stream_url: formSubStreamURL || undefined,
+          ...snapshot,
           subnet_hints: formSubnetHints.split(',').map(s => s.trim()).filter(Boolean),
           adaptive: { timelapse_interval: formAdaptiveInterval || '30s' },
         };
@@ -666,6 +701,41 @@
       <input id="cam-sub-url" type="text" class="input" bind:value={formSubStreamURL} placeholder="rtsp://192.168.1.100:554/stream2" />
       <p class="th-text-muted text-xs mt-1">{t('cameras.subStreamUrlHint')}</p>
     </div>
+    <div>
+      <label for="cam-snapshot-source" class="input-label">{t('cameras.snapshotSource')}</label>
+      <select id="cam-snapshot-source" class="input min-h-10" bind:value={snapshotSource}
+        onchange={() => { delete validationErrors.snapshotSource; delete validationErrors.snapshotUrl; }}>
+        {#each ['auto', 'keyframe', 'url', 'onvif', 'substream', 'stream'] as source}
+          <option value={source} disabled={source === 'onvif' && formProtocol !== 'onvif' && !editingCamera?.onvif_endpoint}>
+            {t('cameras.snapshot.' + source)}
+          </option>
+        {/each}
+      </select>
+      {#if validationErrors.snapshotSource}
+        <p class="th-color-danger text-xs mt-1">{validationErrors.snapshotSource}</p>
+      {:else}
+        <p class="th-text-muted text-xs mt-1">{t(snapshotSource === 'auto' ? 'cameras.snapshot.autoHint' : 'cameras.snapshot.manualHint')}</p>
+      {/if}
+    </div>
+    {#if usesSnapshotUrl}
+      <div>
+        <label for="cam-snapshot-url" class="input-label">{t('cameras.snapshotUrl')}</label>
+        <input id="cam-snapshot-url" type="url" class="input" bind:value={snapshotUrl}
+          disabled={removeSnapshotUrl} autocomplete="off" oninput={() => delete validationErrors.snapshotUrl}
+          placeholder={editingCamera?.snapshot_url_configured ? t('cameras.snapshot.keep') : 'http://192.168.1.100/snapshot.jpg'} />
+        {#if editingCamera?.snapshot_url_configured}
+          <label class="flex items-center gap-2 mt-2 text-sm th-text-secondary">
+            <input type="checkbox" bind:checked={removeSnapshotUrl} onchange={() => delete validationErrors.snapshotUrl} />
+            {t('cameras.snapshot.remove')}
+          </label>
+        {/if}
+        {#if validationErrors.snapshotUrl}
+          <p class="th-color-danger text-xs mt-1">{validationErrors.snapshotUrl}</p>
+        {:else}
+          <p class="th-text-muted text-xs mt-1">{t(nativeJpeg && !editingCamera?.snapshot_url_configured ? 'cameras.snapshot.nativeHint' : 'cameras.snapshot.urlHint')}</p>
+        {/if}
+      </div>
+    {/if}
     {#if formProtocol === 'onvif'}
       <div class="md:col-span-2">
         <label for="cam-subnet-hints" class="input-label">{t('cameras.subnetHints')}</label>

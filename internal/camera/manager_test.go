@@ -1087,11 +1087,17 @@ func TestStartCamera_RTSPAddsCredentialsToMediaPull(t *testing.T) {
 	engine := &stubMediaEngine{}
 	mgr.SetMediaEngine(engine)
 
-	cam := mgr.GetCameraConfig("cam-h264")
-	require.NotNil(t, cam)
-	cam.URL = "rtsp://camera.local/live"
-	cam.Username = "alice"
-	cam.Password = "secret"
+	// GetCameraConfig returns a snapshot. Set up the fixture before starting the pull.
+	mgr.mu.Lock()
+	for i := range mgr.cfg.Cameras {
+		cam := &mgr.cfg.Cameras[i]
+		if cam.ID == "cam-h264" {
+			cam.URL = "rtsp://camera.local/live"
+			cam.Username = "alice"
+			cam.Password = "secret"
+		}
+	}
+	mgr.mu.Unlock()
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

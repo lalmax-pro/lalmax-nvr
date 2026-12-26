@@ -36,6 +36,7 @@ import (
 	"github.com/lalmax-pro/lalmax-nvr/internal/onvif"
 	"github.com/lalmax-pro/lalmax-nvr/internal/recorder"
 	"github.com/lalmax-pro/lalmax-nvr/internal/relay"
+	"github.com/lalmax-pro/lalmax-nvr/internal/snapshot"
 	"github.com/lalmax-pro/lalmax-nvr/internal/storage"
 	"github.com/lalmax-pro/lalmax-nvr/internal/transcode"
 	"github.com/lalmax-pro/lalmax-nvr/internal/voip"
@@ -187,30 +188,31 @@ type Handler struct {
 	groupStreamSource     interface {
 		StreamInfo(string) (model.Format, []byte, []byte, []byte, *model.StreamHub, bool)
 	}
-	configPath        string
-	snapshotMu        sync.RWMutex
-	snapshots         map[string]*snapshotCache // cameraID -> cached snapshot
-	mergeMgr          *merge.MergeManager
-	healthMgr         HealthManager
-	stabilityProvider StabilityProvider
-	cloudProxy        CloudAuthProxy
-	streamRegistry    *StreamRegistry
-	localVideos       localVideoPlayers
+	configPath             string
+	captures               *snapshot.Manager
+	snapshotMu             sync.RWMutex
+	snapshots              map[string]*snapshotCache // cameraID -> cached snapshot
+	mergeMgr               *merge.MergeManager
+	healthMgr              HealthManager
+	stabilityProvider      StabilityProvider
+	cloudProxy             CloudAuthProxy
+	streamRegistry         *StreamRegistry
+	localVideos            localVideoPlayers
 	aiManager              *ai.Manager
-	aiDetectionPublisher    webhook.CallbackFunc
-	aiDetectionPublisherID  string
-	onvifDiscover     func(ctx context.Context, timeout time.Duration) *onvif.DiscoveryResult
-	onvifProbeDevice  func(ctx context.Context, host string, port int, timeout time.Duration) (*onvif.DiscoveredDevice, error)
-	onvifNewClient    func(endpoint, username, password string) onvifDeviceClient
-	banMgr            BanManager
-	gb28181Svr        GB28181StreamStatus
-	gb28181Restarter  GB28181Restarter
-	gb28181Server     *gb28181.Server
-	gbLivePlayback    GBLivePlayback
-	gbControls        gbplay.Controls
-	jt808Server       jt808Signaling
-	snapshotMgr       *camera.SnapshotManager
-	relayMgr          *relay.Manager
+	aiDetectionPublisher   webhook.CallbackFunc
+	aiDetectionPublisherID string
+	onvifDiscover          func(ctx context.Context, timeout time.Duration) *onvif.DiscoveryResult
+	onvifProbeDevice       func(ctx context.Context, host string, port int, timeout time.Duration) (*onvif.DiscoveredDevice, error)
+	onvifNewClient         func(endpoint, username, password string) onvifDeviceClient
+	banMgr                 BanManager
+	gb28181Svr             GB28181StreamStatus
+	gb28181Restarter       GB28181Restarter
+	gb28181Server          *gb28181.Server
+	gbLivePlayback         GBLivePlayback
+	gbControls             gbplay.Controls
+	jt808Server            jt808Signaling
+	snapshotMgr            *camera.SnapshotManager
+	relayMgr               *relay.Manager
 	// readyzDiskUsage overrides disk probing for /api/readyz (tests only).
 	readyzDiskUsage func() (total, used int64, err error)
 	// goroutineCount is a test seam for the process-wide health metric.
@@ -219,7 +221,7 @@ type Handler struct {
 	// sysMetrics holds the in-memory ring buffer of periodic system metric samples.
 	sysMetrics *sysMetricsHistory
 	// streamMetrics holds per-stream ring buffers of periodic live metric samples.
-	streamMetrics *streamMetricsHistory
+	streamMetrics  *streamMetricsHistory
 	trafficHistory *trafficHistory
 	// apiObserver records low-cardinality API telemetry for OTel and the local dashboard.
 	apiObserver       *observability.HTTPObserver
@@ -296,6 +298,7 @@ func NewHandler(db storage.APIRepository, store *storage.Manager, authMW func(ht
 		config:           cfg,
 		camMgr:           camMgr,
 		configPath:       configPath,
+		captures:         snapshot.New(2),
 		snapshots:        make(map[string]*snapshotCache),
 		mergeMgr:         mergeMgr,
 		cloudProxy:       cloudProxy,

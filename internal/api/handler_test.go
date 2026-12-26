@@ -2073,7 +2073,7 @@ func TestHandleSnapshot_CameraNotFound(t *testing.T) {
 
 func TestHandleSnapshot_Success(t *testing.T) {
 	t.Parallel()
-	jpegData := []byte{0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 0x4A, 0x46} // fake JPEG header
+	jpegData := sampleSnapshotJPEG(t)
 	snapshotServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "image/jpeg")
 		w.Write(jpegData)
@@ -2093,7 +2093,7 @@ func TestHandleSnapshot_Success(t *testing.T) {
 func TestHandleSnapshot_CacheHit(t *testing.T) {
 	t.Parallel()
 	requestCount := 0
-	jpegData := []byte{0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 0x4A, 0x46}
+	jpegData := sampleSnapshotJPEG(t)
 	snapshotServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requestCount++
 		w.Header().Set("Content-Type", "image/jpeg")
@@ -2117,7 +2117,7 @@ func TestHandleSnapshot_CacheHit(t *testing.T) {
 func TestHandleSnapshot_StaleFallback(t *testing.T) {
 	t.Parallel()
 	requestCount := 0
-	jpegData := []byte{0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 0x4A, 0x46}
+	jpegData := sampleSnapshotJPEG(t)
 	snapshotServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requestCount++
 		w.Header().Set("Content-Type", "image/jpeg")

@@ -39,7 +39,7 @@ HTTP API 始终使用 NVR Basic 账号鉴权，写发布配置要求超级管理
 
 优先验证 H.264 视频和 AAC 音频。已实际验证 H.265/HEVC + AAC 从 RTSP 经 HA 生成快照、HLS 和读取 MP4 录像，保留原始编码。HLS 声明 `hvc1`；终端仍需原生 HEVC 解码支持，不能保证所有浏览器播放。如需更广的终端兼容性，可发布设备的 H.264 子码流。当前不自动转码。
 
-NVR 按流抽帧快照使用 PATH 中的 FFmpeg，并有 10 秒缓存。NVR 未安装 FFmpeg 时，集成会改由 HA 的 Stream 功能从 RTSP 生成静态图。仅有流管理绑定关系的摄像头快照不会被误用为其他流的缩略图。
+NVR 只对已发布的流截图。选用转码输出后，截图也使用该输出。默认先从内嵌引擎读取近期关键帧，再尝试 NVR 的 RTSP。可用 `source=keyframe` 或 `source=stream` 限定路径，支持与[摄像头截图](camera-guide.md)相同的尺寸参数。JPEG 最多缓存 3 秒。两条路径均需 FFmpeg，可在 PATH 或 `transcoding.ffmpeg_path` 中指定。NVR 未安装 FFmpeg 时，集成会改由 HA 的 Stream 功能从 RTSP 生成静态图。
 
 ## 排障与接口
 

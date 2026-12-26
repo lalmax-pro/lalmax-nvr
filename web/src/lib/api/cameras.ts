@@ -5,6 +5,8 @@ import { apiRequest, getAuthHeader, getAuthToken, API_BASE } from './client';
 
 // --- Types ---
 
+type SnapshotSource = 'auto' | 'keyframe' | 'url' | 'onvif' | 'substream' | 'stream';
+
 export interface Camera {
   id: string;
   name: string;
@@ -40,6 +42,8 @@ export interface Camera {
   activation_state?: string;
   stable_id?: string;
   sub_stream_url?: string;
+  snapshot_source?: SnapshotSource;
+  snapshot_url_configured?: boolean;
   sub_profile_token?: string;
   subnet_hints?: string[];
   adaptive?: { timelapse_interval?: string };
@@ -75,6 +79,8 @@ export interface CreateCameraRequest {
   stream_encoding?: string;
   audio_enabled?: boolean;
   sub_stream_url?: string;
+  snapshot_source?: SnapshotSource;
+  snapshot_url?: string;
   sub_profile_token?: string;
   subnet_hints?: string[];
   adaptive?: { timelapse_interval?: string };
@@ -101,6 +107,8 @@ export interface UpdateCameraRequest {
   stream_encoding?: string;
   audio_enabled?: boolean;
   sub_stream_url?: string;
+  snapshot_source?: SnapshotSource;
+  snapshot_url?: string;
   sub_profile_token?: string;
   subnet_hints?: string[];
   adaptive?: { timelapse_interval?: string };

@@ -15,6 +15,25 @@
 
 品牌和型号并不保证特定 URL 或编码可用。请以摄像头自身提供的媒体地址、ONVIF 返回值和实际探测结果为准。
 
+## 选择实时截图来源
+
+在**设备 → 添加或编辑摄像头 → 截图来源**中选择。默认自动选择。手动指定后，来源不可用时会返回错误，避免显示其他画面。
+
+| 选项 | `snapshot_source` | 取图方式 |
+|---|---|---|
+| 自动选择 | `auto` | 依次尝试缓存关键帧、HTTP 图片、ONVIF 和 NVR 视频流。不会主动拉起子码流 |
+| 缓存关键帧 | `keyframe` | 从内嵌引擎读取 10 秒内收到的 H.264 或 H.265 关键帧，用 FFmpeg 从内存生成 JPEG，无需临时文件或额外拉流 |
+| HTTP JPEG | `url` | 从 `snapshot_url` 获取 JPEG 或 PNG。HTTP JPEG 设备可留空，直接使用设备的图片地址 |
+| ONVIF | `onvif` | 向设备查询快照 URI 并抓取图片 |
+| 子码流 | `substream` | 优先取已配置子码流的缓存关键帧，必要时启动子码流并通过 NVR 取图 |
+| NVR 视频流 | `stream` | 用 FFmpeg 拉取 NVR 的 RTSP，失败后尝试 HTTP-FLV |
+
+使用摄像头创建或更新 API 时，`snapshot_url` 必须是与设备同主机的 HTTP 或 HTTPS 地址，不得内嵌账号密码。更新时省略此字段保留旧地址，传空字符串清除。查询仅返回 `snapshot_url_configured` 表示是否已设置。
+
+使用 `GET /api/cameras/{id}/snapshot?source=auto&width=640&height=360` 可临时选择来源并限制图片大小。`/api/snapshots/{camera_id}` 支持相同参数。`width` 和 `height` 各自可选，取值为 1 到 4096。图片按比例缩小，不放大。响应头 `X-Snapshot-Source` 标明实际来源。
+
+同一来源和尺寸的请求会合并，最多同时处理两个截图任务。按需 JPEG 缓存最多 3 秒。未配置来源且请求未指定来源和尺寸时，保留原有定时截图优先、设备图片缓存 10 秒的行为。若设备图片抓取失败，旧缓存通过 `X-Cache: stale` 标记。需要实时画面时显式传 `source=auto`。
+
 ## 添加 RTSP 摄像头
 
 Web UI 中选择 RTSP，填写名称和媒体地址。若需要使用 API，可以发送：

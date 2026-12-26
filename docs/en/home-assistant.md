@@ -33,7 +33,7 @@ Unpublishing does not invalidate RTSP credentials held by other clients or grant
 
 H.264 video and AAC audio are the primary targets. HEVC/AAC is tested through RTSP, HA snapshots, HA HLS (advertising `hvc1`) and recorded MP4, preserving the source codecs. Playback devices still need HEVC decoding; support is not guaranteed in every browser. Publish an H.264 substream for broader compatibility. The integration does not change the video codec.
 
-NVR snapshots require FFmpeg on PATH and cache frames for 10 seconds. Without NVR FFmpeg, HA uses its Stream integration to generate still images. Stream snapshots never substitute an unrelated camera's image just because it has a management binding.
+Snapshots use only the published stream, including the selected transcoded output. By default the NVR tries a recent embedded keyframe, then NVR RTSP. Use `source=keyframe` or `source=stream` to select one path. The [camera snapshot](camera-guide.md) size options also apply. JPEGs are cached for up to 3 seconds. Both paths require FFmpeg on PATH or at `transcoding.ffmpeg_path`. Without NVR FFmpeg, HA uses its Stream integration to generate still images.
 
 Check HTTP and RTSP connectivity separately. A successful HTTP configuration flow does not verify RTSP authentication. A snapshot response of 503 means FFmpeg is absent or the frame cannot currently be captured. Verify published/online status, codec, RTSP credentials and per-stream playback tokens when live playback fails. IPTV sources must first enter the lalmax media engine.
 

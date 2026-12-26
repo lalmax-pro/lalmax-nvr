@@ -52,6 +52,8 @@ type CameraUpdate struct {
 	StreamEncoding  *string
 	AudioEnabled    *bool
 	ActivationState *string
+	SnapshotURL     *string
+	SnapshotSource  *string
 	SubStreamURL    *string
 	SubProfileToken *string
 	SubnetHints     *[]string
@@ -1693,12 +1695,7 @@ func (cm *CameraManager) ListCameraConfigs() []config.CameraConfig {
 func (cm *CameraManager) GetCameraConfig(cameraID string) *config.CameraConfig {
 	cm.mu.RLock()
 	defer cm.mu.RUnlock()
-	for i := range cm.cfg.Cameras {
-		if cm.cfg.Cameras[i].ID == cameraID {
-			return &cm.cfg.Cameras[i]
-		}
-	}
-	return nil
+	return cm.cameraSnapshotLocked(cameraID)
 }
 
 // AddCamera adds a new camera to the manager and starts its recorder if enabled.
@@ -2182,6 +2179,12 @@ func (cm *CameraManager) UpdateCamera(ctx context.Context, cameraID string, upda
 	if updates.AudioEnabled != nil && *updates.AudioEnabled != cam.AudioEnabled {
 		needsRestart = true
 		cam.AudioEnabled = *updates.AudioEnabled
+	}
+	if updates.SnapshotURL != nil {
+		cam.SnapshotURL = *updates.SnapshotURL
+	}
+	if updates.SnapshotSource != nil {
+		cam.SnapshotSource = *updates.SnapshotSource
 	}
 	if updates.SubStreamURL != nil {
 		cam.SubStreamURL = *updates.SubStreamURL

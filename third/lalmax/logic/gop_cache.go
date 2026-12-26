@@ -2,11 +2,17 @@ package logic
 
 import (
 	"bytes"
+	"sync/atomic"
+	"time"
 
 	"github.com/q191201771/lal/pkg/base"
 )
 
+var nextCacheGeneration atomic.Uint64
+
 type GopCache struct {
+	generation  uint64
+	keyframeAt  time.Time
 	videoheader *base.RtmpMsg
 	audioheader *base.RtmpMsg
 
@@ -81,6 +87,7 @@ func (c *GopCache) feedNewGop(msg base.RtmpMsg) {
 	if c.isGopRingFull() {
 		c.first = (c.first + 1) % c.gopSize
 	}
+	c.keyframeAt = time.Now()
 	c.data[c.last].clear()
 	c.data[c.last].feed(msg)
 	c.last = (c.last + 1) % c.gopSize
@@ -108,6 +115,7 @@ func (c *GopCache) isGopRingEmpty() bool {
 }
 
 func (c *GopCache) Clear() {
+	c.generation = nextCacheGeneration.Add(1)
 	for i := range c.data {
 		c.data[i].release()
 	}
@@ -165,4 +173,30 @@ func (g *Gop) release() {
 
 func (g *Gop) size() int {
 	return len(g.data)
+}
+
+// CachedKeyframe owns its two messages. Generation changes on a new group
+// or cache reset, even if a publisher reuses its stream name and timestamps.
+type CachedKeyframe struct {
+	Header, Picture base.RtmpMsg
+	ReceivedAt      time.Time
+	Generation      uint64
+}
+
+// LatestKeyframe reads only the first picture of the newest GOP. A truncated
+// tail prevents continuous playback but does not affect a still image.
+func (group *Group) LatestKeyframe(maxAge time.Duration) (CachedKeyframe, bool) {
+	group.gopCacheMux.RLock()
+	defer group.gopCacheMux.RUnlock()
+	c := group.gopCache
+	if group.closed.Load() || c.videoheader == nil || c.isGopRingEmpty() || (maxAge > 0 && time.Since(c.keyframeAt) > maxAge) {
+		return CachedKeyframe{}, false
+	}
+	gop := c.GetGopDataAt(c.GetGopCount() - 1)
+	return CachedKeyframe{
+		Header:     c.videoheader.Clone(),
+		Picture:    gop[0].Clone(),
+		ReceivedAt: c.keyframeAt,
+		Generation: c.generation,
+	}, true
 }
