@@ -1,6 +1,8 @@
 """Constants for lalmax-nvr."""
 
 DOMAIN = "lalmax_nvr"
+CONF_DETECTION_HOLD_SECONDS = "detection_hold_seconds"
+DEFAULT_DETECTION_HOLD_SECONDS = 60
 CONF_DETECTION_LABELS = "detection_labels"
 CONF_LOW_LATENCY = "low_latency"
 CONF_RTSP_USERNAME = "rtsp_username"

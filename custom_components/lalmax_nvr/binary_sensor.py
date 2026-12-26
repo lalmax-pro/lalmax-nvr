@@ -12,11 +12,16 @@ from homeassistant.core import callback
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.event import async_call_later
 
-from .const import CONF_DETECTION_LABELS, DETECTION_LABELS, DOMAIN
+from .const import (
+    CONF_DETECTION_HOLD_SECONDS,
+    CONF_DETECTION_LABELS,
+    DEFAULT_DETECTION_HOLD_SECONDS,
+    DETECTION_LABELS,
+    DOMAIN,
+)
 from .push_entity import NVRPushEntity, NVRStreamEntity, async_setup_push_entities
 
 PARALLEL_UPDATES = 0
-DETECTION_HOLD = timedelta(seconds=60)
 
 
 def _label_suffix(label):
@@ -24,6 +29,9 @@ def _label_suffix(label):
 
 
 async def async_setup_entry(hass, entry, async_add_entities):
+    hold_seconds = entry.data.get(
+        CONF_DETECTION_HOLD_SECONDS, DEFAULT_DETECTION_HOLD_SECONDS
+    )
     extra = entry.data.get(CONF_DETECTION_LABELS, ())
     selected = {_label_suffix(label) for label in extra}
     registry = er.async_get(hass)
@@ -43,7 +51,7 @@ async def async_setup_entry(hass, entry, async_add_entities):
         async_add_entities,
         "binary_sensor",
         lambda coordinator, entry, sid: [
-            NVRDetection(coordinator, entry, sid, kind)
+            NVRDetection(coordinator, entry, sid, kind, hold_seconds)
             for kind in (*DETECTION_LABELS, *extra)
         ],
     )
@@ -84,11 +92,14 @@ class NVRRecordingSensor(NVRStreamEntity, BinarySensorEntity):
 class NVRDetection(NVRPushEntity, BinarySensorEntity):
     _attr_is_on = False
 
-    def __init__(self, coordinator, entry, sid, kind):
+    def __init__(
+        self, coordinator, entry, sid, kind, hold_seconds=DEFAULT_DETECTION_HOLD_SECONDS
+    ):
         builtin = kind in DETECTION_LABELS
         super().__init__(
             coordinator, entry, sid, kind if builtin else _label_suffix(kind)
         )
+        self.hold = timedelta(seconds=hold_seconds)
         self.kind = kind
         self.labels = DETECTION_LABELS.get(kind, {kind})
         if builtin:
@@ -132,9 +143,7 @@ class NVRDetection(NVRPushEntity, BinarySensorEntity):
         ):
             self._cancel_timer()
             self._attr_is_on = True
-            self._cancel_clear = async_call_later(
-                self.hass, DETECTION_HOLD, self._clear
-            )
+            self._cancel_clear = async_call_later(self.hass, self.hold, self._clear)
         super()._handle_event(event)
 
     @callback

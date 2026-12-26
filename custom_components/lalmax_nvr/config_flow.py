@@ -5,6 +5,9 @@ from homeassistant.config_entries import ConfigFlow
 from homeassistant.const import CONF_PASSWORD, CONF_URL, CONF_USERNAME
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.selector import (
+    NumberSelector,
+    NumberSelectorConfig,
+    NumberSelectorMode,
     TextSelector,
     TextSelectorConfig,
     TextSelectorType,
@@ -12,13 +15,17 @@ from homeassistant.helpers.selector import (
 
 from .api import CannotConnect, InvalidAuth, NVRClient, normalize_url
 from .const import (
+    CONF_DETECTION_HOLD_SECONDS,
     CONF_DETECTION_LABELS,
     CONF_LOW_LATENCY,
     CONF_RTSP_PASSWORD,
     CONF_RTSP_USERNAME,
+    DEFAULT_DETECTION_HOLD_SECONDS,
     DETECTION_LABELS,
     DOMAIN,
 )
+
+MAX_HOLD_SECONDS = 3600
 
 
 def _detection_labels(labels: list[str]) -> list[str]:
@@ -66,6 +73,13 @@ class NVRConfigFlow(ConfigFlow, domain=DOMAIN):
                 )
             except ValueError:
                 errors[CONF_DETECTION_LABELS] = "invalid_detection_labels"
+            seconds = values.get(
+                CONF_DETECTION_HOLD_SECONDS, DEFAULT_DETECTION_HOLD_SECONDS
+            )
+            if not 1 <= seconds <= MAX_HOLD_SECONDS or not seconds.is_integer():
+                errors[CONF_DETECTION_HOLD_SECONDS] = "invalid_detection_hold_seconds"
+            else:
+                values[CONF_DETECTION_HOLD_SECONDS] = int(seconds)
         if user_input is not None and not errors:
             try:
                 values[CONF_URL] = normalize_url(values[CONF_URL])
@@ -107,6 +121,20 @@ class NVRConfigFlow(ConfigFlow, domain=DOMAIN):
             vol.Optional(
                 CONF_DETECTION_LABELS, default=defaults.get(CONF_DETECTION_LABELS, [])
             ): TextSelector(TextSelectorConfig(multiple=True)),
+            vol.Optional(
+                CONF_DETECTION_HOLD_SECONDS,
+                default=defaults.get(
+                    CONF_DETECTION_HOLD_SECONDS, DEFAULT_DETECTION_HOLD_SECONDS
+                ),
+            ): NumberSelector(
+                NumberSelectorConfig(
+                    min=1,
+                    max=MAX_HOLD_SECONDS,
+                    step=1,
+                    mode=NumberSelectorMode.BOX,
+                    unit_of_measurement="s",
+                )
+            ),
         }
         return self.async_show_form(
             step_id=step, data_schema=vol.Schema(schema), errors=errors

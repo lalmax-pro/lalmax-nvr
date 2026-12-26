@@ -105,3 +105,53 @@ async def test_custom_ai_labels_are_scoped_and_not_replayed():
         assert dog.is_on
         later.call_args.args[2]()
         assert not dog.is_on
+
+
+@pytest.mark.asyncio
+async def test_hold_time_form_validates_seconds(flow):
+    form = await flow.async_step_user()
+    assert form["data_schema"](ACCOUNT)["detection_hold_seconds"] == 60
+    for seconds in (1, 95, 3600):
+        data = form["data_schema"]({**ACCOUNT, "detection_hold_seconds": seconds})
+        saved = await flow.async_step_user(data)
+        assert saved["data"]["detection_hold_seconds"] == seconds
+    for seconds in (0, 1.5, 3601):
+        result = await flow.async_step_user(
+            {**ACCOUNT, "detection_hold_seconds": seconds}
+        )
+        assert (
+            result["errors"]["detection_hold_seconds"]
+            == "invalid_detection_hold_seconds"
+        )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "settings,expected", [({}, 60), ({"detection_hold_seconds": 7}, 7)]
+)
+async def test_hold_time_on_repeated_motion(settings, expected):
+    entry = Mock(unique_id="nvr", data=settings)
+    coordinator = entry.runtime_data
+    coordinator.data = {"events_available": True, "streams": {"garden": {}}}
+    coordinator.last_update_success = coordinator.events_connected = True
+    entities = []
+    with patch("homeassistant.helpers.entity_registry.async_get") as registry:
+        registry.return_value.entities.get_entries_for_config_entry_id.return_value = []
+        await binary_sensor.async_setup_entry(Mock(), entry, entities.extend)
+    motion = next(
+        sensor for sensor in entities if sensor.unique_id == "nvr:garden:motion"
+    )
+    motion.hass = Mock()
+    motion.async_write_ha_state = Mock()
+    event = {"stream_id": "garden", "type": "motion", "labels": []}
+    with patch.object(binary_sensor, "async_call_later") as later:
+        motion._handle_event(event)
+        assert motion.is_on
+        assert later.call_args.args[1].total_seconds() == expected
+        motion._handle_event({**event, "replayed": True})
+        assert later.call_count == 1
+        motion._handle_event(event)
+        later.return_value.assert_called_once_with()
+        assert later.call_count == 2
+        later.call_args.args[2]()
+        assert not motion.is_on

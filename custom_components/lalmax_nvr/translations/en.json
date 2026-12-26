@@ -11,7 +11,8 @@
           "rtsp_username": "RTSP username (optional)",
           "rtsp_password": "RTSP password (optional)",
           "low_latency": "Enable low-latency WebRTC (H.264/H.265; AAC audio unavailable)",
-          "detection_labels": "Additional AI labels (one per item, e.g. dog or cat)"
+          "detection_labels": "Additional AI labels (one per item, e.g. dog or cat)",
+          "detection_hold_seconds": "Seconds to stay on after the last detection"
         }
       },
       "reauth_confirm": {
@@ -24,7 +25,8 @@
           "rtsp_username": "RTSP username (optional)",
           "rtsp_password": "RTSP password (optional)",
           "low_latency": "Enable low-latency WebRTC (H.264/H.265; AAC audio unavailable)",
-          "detection_labels": "Additional AI labels (one per item, e.g. dog or cat)"
+          "detection_labels": "Additional AI labels (one per item, e.g. dog or cat)",
+          "detection_hold_seconds": "Seconds to stay on after the last detection"
         }
       },
       "reconfigure": {
@@ -37,7 +39,8 @@
           "rtsp_username": "RTSP username (optional)",
           "rtsp_password": "RTSP password (optional)",
           "low_latency": "Enable low-latency WebRTC (H.264/H.265; AAC audio unavailable)",
-          "detection_labels": "Additional AI labels (one per item, e.g. dog or cat)"
+          "detection_labels": "Additional AI labels (one per item, e.g. dog or cat)",
+          "detection_hold_seconds": "Seconds to stay on after the last detection"
         }
       }
     },
@@ -45,7 +48,8 @@
       "cannot_connect": "Cannot connect to NVR",
       "invalid_auth": "Invalid NVR credentials",
       "invalid_url": "Enter a valid HTTP(S) URL",
-      "invalid_detection_labels": "Enter up to 32 nonempty labels without control characters. Each label can use up to 64 UTF-8 bytes."
+      "invalid_detection_labels": "Enter up to 32 nonempty labels without control characters. Each label can use up to 64 UTF-8 bytes.",
+      "invalid_detection_hold_seconds": "Enter a whole number of seconds from 1 to 3600."
     },
     "abort": {
       "already_configured": "NVR is already configured",

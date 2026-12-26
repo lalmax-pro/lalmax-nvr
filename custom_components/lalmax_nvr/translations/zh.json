@@ -11,7 +11,8 @@
           "rtsp_username": "RTSP 用户名（可选）",
           "rtsp_password": "RTSP 密码（可选）",
           "low_latency": "启用低延迟 WebRTC（H.264/H.265，AAC 音频不可用）",
-          "detection_labels": "额外 AI 检测标签（每项一个，如 dog、cat）"
+          "detection_labels": "额外 AI 检测标签（每项一个，如 dog、cat）",
+          "detection_hold_seconds": "最后一次检测后保持开启的秒数"
         }
       },
       "reauth_confirm": {
@@ -24,7 +25,8 @@
           "rtsp_username": "RTSP 用户名（可选）",
           "rtsp_password": "RTSP 密码（可选）",
           "low_latency": "启用低延迟 WebRTC（H.264/H.265，AAC 音频不可用）",
-          "detection_labels": "额外 AI 检测标签（每项一个，如 dog、cat）"
+          "detection_labels": "额外 AI 检测标签（每项一个，如 dog、cat）",
+          "detection_hold_seconds": "最后一次检测后保持开启的秒数"
         }
       },
       "reconfigure": {
@@ -37,7 +39,8 @@
           "rtsp_username": "RTSP 用户名（可选）",
           "rtsp_password": "RTSP 密码（可选）",
           "low_latency": "启用低延迟 WebRTC（H.264/H.265，AAC 音频不可用）",
-          "detection_labels": "额外 AI 检测标签（每项一个，如 dog、cat）"
+          "detection_labels": "额外 AI 检测标签（每项一个，如 dog、cat）",
+          "detection_hold_seconds": "最后一次检测后保持开启的秒数"
         }
       }
     },
@@ -45,7 +48,8 @@
       "cannot_connect": "无法连接 NVR",
       "invalid_auth": "NVR 凭据无效",
       "invalid_url": "请输入有效的 HTTP(S) 地址",
-      "invalid_detection_labels": "最多添加 32 个非空标签。每个标签限 64 个 UTF-8 字节，不能包含控制字符。"
+      "invalid_detection_labels": "最多添加 32 个非空标签。每个标签限 64 个 UTF-8 字节，不能包含控制字符。",
+      "invalid_detection_hold_seconds": "请输入 1 到 3600 之间的整数秒。"
     },
     "abort": {
       "already_configured": "已添加此 NVR",
