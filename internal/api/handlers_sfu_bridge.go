@@ -120,6 +120,10 @@ func (h *Handler) createSFUTicket(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusServiceUnavailable, "SFU ticket unavailable")
 		return
 	}
+	h.writeSFUTicket(w, ticket)
+}
+
+func (h *Handler) writeSFUTicket(w http.ResponseWriter, ticket string) {
 	var servers []config.SFUICEServer
 	if h.config != nil {
 		servers = h.config.SFU.ICEServers

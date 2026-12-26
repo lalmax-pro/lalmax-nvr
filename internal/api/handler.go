@@ -37,6 +37,7 @@ import (
 	"github.com/lalmax-pro/lalmax-nvr/internal/onvif"
 	"github.com/lalmax-pro/lalmax-nvr/internal/recorder"
 	"github.com/lalmax-pro/lalmax-nvr/internal/relay"
+	"github.com/lalmax-pro/lalmax-nvr/internal/sfuinvite"
 	"github.com/lalmax-pro/lalmax-nvr/internal/snapshot"
 	"github.com/lalmax-pro/lalmax-nvr/internal/storage"
 	"github.com/lalmax-pro/lalmax-nvr/internal/transcode"
@@ -157,6 +158,8 @@ type Handler struct {
 	sfuRooms              SFURoomManager
 	sfuSignaling          http.Handler
 	sfuTickets            SFUTicketIssuer
+	sfuInvites            *sfuinvite.Store
+	sfuGuestTickets       SFUGuestTicketIssuer
 	sfuWHEPKey            []byte
 	isInternalMediaStream func(string) bool
 	transcodePlayback     derivedPlaybackProvider
@@ -449,6 +452,22 @@ func (h *Handler) Routes() http.Handler {
 		r.Get("/api/users/me/preferences/{namespace}", h.userPreference)
 		r.Put("/api/users/me/preferences/{namespace}", h.userPreference)
 
+		r.Route("/api/sfu/invites", func(r chi.Router) {
+			r.Use(middleware.RequireOperatePermission())
+			r.Post("/issue", h.issueSFUInvite)
+			r.Post("/queue", h.listSFUApplications)
+			r.Post("/decide", h.decideSFUApplication)
+			r.Post("/revoke", h.revokeSFUInvite)
+			r.Post("/qr", h.renderSFUInviteQR)
+		})
+		r.Route("/api/sfu/admission", func(r chi.Router) {
+			r.Use(middleware.RequireReadPermission())
+			r.Post("/preview", h.previewSFUInvite)
+			r.Post("/apply", h.applySFUInvite)
+			r.Post("/status", h.getSFUApplication)
+			r.Post("/cancel", h.cancelSFUApplication)
+			r.Post("/ticket", h.createSFUGuestTicket)
+		})
 		r.Route("/api/sfu/bridges", func(r chi.Router) {
 			r.Use(middleware.RequireOperatePermission())
 			r.Get("/", h.listSFUBridges)

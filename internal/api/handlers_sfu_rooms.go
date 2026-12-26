@@ -2,12 +2,16 @@ package api
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"net/http"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/lalmax-pro/lalmax-nvr/internal/sfubridge"
+	"github.com/lalmax-pro/lalmax-nvr/internal/sfuinvite"
 	"github.com/q191201771/lalmax/sfu"
 )
 
@@ -23,16 +27,25 @@ type sfuRoomResponse struct {
 	ID           string `json:"id"`
 	Generation   string `json:"generation"`
 	Participants int    `json:"participants"`
+	Title        string `json:"title"`
+	Host         bool   `json:"host"`
 }
 
-func sfuRoomStatus(s sfu.Snapshot) sfuRoomResponse {
+func (h *Handler) sfuRoomStatus(s sfu.Snapshot, principal string) sfuRoomResponse {
 	participants := 0
 	for _, p := range s.Participants {
 		if !strings.HasPrefix(p.ID, "bridge_") {
 			participants++
 		}
 	}
-	return sfuRoomResponse{ID: s.Key.ID, Generation: s.Generation, Participants: participants}
+	out := sfuRoomResponse{ID: s.Key.ID, Generation: s.Generation, Participants: participants}
+	if h.sfuInvites != nil {
+		out.Title, out.Host = h.sfuInvites.Describe(sfuinvite.Key{RoomID: s.Key.ID, Generation: s.Generation}, principal)
+	}
+	if out.Title == "" {
+		out.Title = out.ID
+	}
+	return out
 }
 func (h *Handler) sfuRoomRequest(w http.ResponseWriter, r *http.Request) (string, bool) {
 	w.Header().Set("Cache-Control", "no-store")
@@ -77,7 +90,7 @@ func (h *Handler) listSFURooms(w http.ResponseWriter, r *http.Request) {
 	}
 	out := make([]sfuRoomResponse, 0, len(rooms))
 	for _, room := range rooms {
-		out = append(out, sfuRoomStatus(room))
+		out = append(out, h.sfuRoomStatus(room, principal))
 	}
 	writeJSON(w, http.StatusOK, out)
 }
@@ -87,17 +100,39 @@ func (h *Handler) createSFURoom(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var input struct {
-		ID string `json:"id"`
+		ID    string `json:"id"`
+		Title string `json:"title"`
 	}
 	if !sfuDecodeJSON(w, r, &input) {
 		return
+	}
+	input.Title = strings.TrimSpace(input.Title)
+	if utf8.RuneCountInString(input.Title) > 64 || strings.IndexFunc(input.Title, unicode.IsControl) >= 0 {
+		writeError(w, http.StatusBadRequest, "invalid meeting title")
+		return
+	}
+	if input.Title != "" {
+		if h.sfuInvites == nil {
+			writeError(w, http.StatusServiceUnavailable, "SFU invitations unavailable")
+			return
+		}
+		if input.ID == "" {
+			input.ID = rand.Text()
+		}
 	}
 	room, err := h.sfuRooms.CreateRoom(r.Context(), principal, input.ID)
 	if err != nil {
 		sfuRoomError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusCreated, sfuRoomStatus(room))
+	if input.Title != "" {
+		key := sfuinvite.Key{RoomID: room.Key.ID, Generation: room.Generation}
+		if err := h.sfuInvites.SetTitle(key, principal, input.Title); err != nil {
+			sfuInviteError(w, err)
+			return
+		}
+	}
+	writeJSON(w, http.StatusCreated, h.sfuRoomStatus(room, principal))
 }
 func (h *Handler) closeSFURoom(w http.ResponseWriter, r *http.Request) {
 	principal, ok := h.sfuRoomRequest(w, r)
