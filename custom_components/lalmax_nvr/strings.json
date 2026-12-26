@@ -10,7 +10,8 @@
           "password": "NVR HTTP password",
           "rtsp_username": "RTSP username (optional)",
           "rtsp_password": "RTSP password (optional)",
-          "low_latency": "Enable low-latency WebRTC (H.264/H.265; AAC audio unavailable)"
+          "low_latency": "Enable low-latency WebRTC (H.264/H.265; AAC audio unavailable)",
+          "detection_labels": "Additional AI labels (one per item, e.g. dog or cat)"
         }
       },
       "reauth_confirm": {
@@ -22,7 +23,8 @@
           "password": "NVR HTTP password",
           "rtsp_username": "RTSP username (optional)",
           "rtsp_password": "RTSP password (optional)",
-          "low_latency": "Enable low-latency WebRTC (H.264/H.265; AAC audio unavailable)"
+          "low_latency": "Enable low-latency WebRTC (H.264/H.265; AAC audio unavailable)",
+          "detection_labels": "Additional AI labels (one per item, e.g. dog or cat)"
         }
       },
       "reconfigure": {
@@ -34,14 +36,16 @@
           "password": "NVR HTTP password",
           "rtsp_username": "RTSP username (optional)",
           "rtsp_password": "RTSP password (optional)",
-          "low_latency": "Enable low-latency WebRTC (H.264/H.265; AAC audio unavailable)"
+          "low_latency": "Enable low-latency WebRTC (H.264/H.265; AAC audio unavailable)",
+          "detection_labels": "Additional AI labels (one per item, e.g. dog or cat)"
         }
       }
     },
     "error": {
       "cannot_connect": "Cannot connect to NVR",
       "invalid_auth": "Invalid NVR credentials",
-      "invalid_url": "Enter a valid HTTP(S) URL"
+      "invalid_url": "Enter a valid HTTP(S) URL",
+      "invalid_detection_labels": "Enter up to 32 nonempty labels without control characters. Each label can use up to 64 UTF-8 bytes."
     },
     "abort": {
       "already_configured": "NVR is already configured",

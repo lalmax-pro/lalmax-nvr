@@ -1,6 +1,7 @@
 """Detection pulses and recording diagnostics for published streams."""
 
 from datetime import timedelta
+from urllib.parse import quote
 
 from homeassistant.components.binary_sensor import (
     BinarySensorDeviceClass,
@@ -8,27 +9,42 @@ from homeassistant.components.binary_sensor import (
 )
 from homeassistant.const import EntityCategory
 from homeassistant.core import callback
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.event import async_call_later
 
+from .const import CONF_DETECTION_LABELS, DETECTION_LABELS, DOMAIN
 from .push_entity import NVRPushEntity, NVRStreamEntity, async_setup_push_entities
 
 PARALLEL_UPDATES = 0
 DETECTION_HOLD = timedelta(seconds=60)
-LABELS = {
-    "motion": {"motion"},
-    "person": {"person", "human"},
-    "vehicle": {"car", "truck", "bus", "motorcycle", "bicycle", "vehicle"},
-}
+
+
+def _label_suffix(label):
+    return f"ai_label.{quote(label, safe='')}"
 
 
 async def async_setup_entry(hass, entry, async_add_entities):
+    extra = entry.data.get(CONF_DETECTION_LABELS, ())
+    selected = {_label_suffix(label) for label in extra}
+    registry = er.async_get(hass)
+    for entity in er.async_entries_for_config_entry(registry, entry.entry_id):
+        suffix = entity.unique_id.rsplit(":", 1)[-1]
+        if (
+            entity.domain == "binary_sensor"
+            and entity.platform == DOMAIN
+            and suffix.startswith("ai_label.")
+            and suffix not in selected
+        ):
+            registry.async_remove(entity.entity_id)
+
     async_setup_push_entities(
         hass,
         entry,
         async_add_entities,
         "binary_sensor",
         lambda coordinator, entry, sid: [
-            NVRDetection(coordinator, entry, sid, kind) for kind in LABELS
+            NVRDetection(coordinator, entry, sid, kind)
+            for kind in (*DETECTION_LABELS, *extra)
         ],
     )
 
@@ -69,9 +85,16 @@ class NVRDetection(NVRPushEntity, BinarySensorEntity):
     _attr_is_on = False
 
     def __init__(self, coordinator, entry, sid, kind):
-        super().__init__(coordinator, entry, sid, kind)
+        builtin = kind in DETECTION_LABELS
+        super().__init__(
+            coordinator, entry, sid, kind if builtin else _label_suffix(kind)
+        )
         self.kind = kind
-        self._attr_translation_key = kind
+        self.labels = DETECTION_LABELS.get(kind, {kind})
+        if builtin:
+            self._attr_translation_key = kind
+        else:
+            self._attr_name = kind
         self._attr_device_class = (
             BinarySensorDeviceClass.MOTION
             if kind == "motion"
@@ -98,12 +121,13 @@ class NVRDetection(NVRPushEntity, BinarySensorEntity):
             return
         if (
             event
+            and not event.get("replayed")
             and event["stream_id"] == self.stream_id
             and (
                 event["type"] == "motion"
                 and self.kind == "motion"
                 or event["type"] in ("ai_detection", "ai_intrusion")
-                and LABELS[self.kind].intersection(event["labels"])
+                and self.labels.intersection(event["labels"])
             )
         ):
             self._cancel_timer()

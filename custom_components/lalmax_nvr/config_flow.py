@@ -11,7 +11,25 @@ from homeassistant.helpers.selector import (
 )
 
 from .api import CannotConnect, InvalidAuth, NVRClient, normalize_url
-from .const import CONF_LOW_LATENCY, CONF_RTSP_PASSWORD, CONF_RTSP_USERNAME, DOMAIN
+from .const import (
+    CONF_DETECTION_LABELS,
+    CONF_LOW_LATENCY,
+    CONF_RTSP_PASSWORD,
+    CONF_RTSP_USERNAME,
+    DETECTION_LABELS,
+    DOMAIN,
+)
+
+
+def _detection_labels(labels: list[str]) -> list[str]:
+    # Match the NVR event feed's count and UTF-8 byte limits.
+    normalized = dict.fromkeys(label.strip().lower() for label in labels)
+    if len(normalized) > 32 or any(
+        not label or not label.isprintable() or len(label.encode()) > 64
+        for label in normalized
+    ):
+        raise ValueError
+    return [label for label in normalized if label not in DETECTION_LABELS]
 
 
 class NVRConfigFlow(ConfigFlow, domain=DOMAIN):
@@ -42,6 +60,13 @@ class NVRConfigFlow(ConfigFlow, domain=DOMAIN):
         if user_input is not None:
             values = {**defaults, **user_input}
             defaults.update(user_input)
+            try:
+                values[CONF_DETECTION_LABELS] = _detection_labels(
+                    values.get(CONF_DETECTION_LABELS, [])
+                )
+            except ValueError:
+                errors[CONF_DETECTION_LABELS] = "invalid_detection_labels"
+        if user_input is not None and not errors:
             try:
                 values[CONF_URL] = normalize_url(values[CONF_URL])
                 client = NVRClient(
@@ -79,6 +104,9 @@ class NVRConfigFlow(ConfigFlow, domain=DOMAIN):
             vol.Optional(
                 CONF_RTSP_PASSWORD, default=defaults.get(CONF_RTSP_PASSWORD, "")
             ): TextSelector(TextSelectorConfig(type=TextSelectorType.PASSWORD)),
+            vol.Optional(
+                CONF_DETECTION_LABELS, default=defaults.get(CONF_DETECTION_LABELS, [])
+            ): TextSelector(TextSelectorConfig(multiple=True)),
         }
         return self.async_show_form(
             step_id=step, data_schema=vol.Schema(schema), errors=errors

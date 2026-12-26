@@ -31,6 +31,7 @@ async def test_catalog_health_entities():
         async_add_listener=Mock(),
     )
     entry = SimpleNamespace(
+        entry_id="entry",
         unique_id="nvr",
         title="Home",
         data={"url": "https://nvr.test"},
