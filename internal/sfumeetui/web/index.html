@@ -1,32 +1,223 @@
 <!doctype html>
 <html lang="zh-CN">
 <head>
-  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="color-scheme" content="dark"><title>SFU Meet · 本地音视频会议</title>
-  <link rel="stylesheet" href="./style.css"><script src="./app.js" defer></script>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>SFU Meet · 音视频会议</title>
+  <link rel="stylesheet" href="./style.css">
+  <script src="./app.js" defer></script>
 </head>
 <body>
-<div class="app">
-  <header class="topbar"><a id="back-nvr" href="/" hidden>← 返回 NVR</a><div class="brand"><span class="brand-mark" aria-hidden="true">◈</span><div><strong>SFU Meet</strong><span>本地会议实验室</span></div></div><div class="top-right"><span id="mode-pill" class="local-pill"><i></i> 本机联调</span><span class="version">VIDEO PREVIEW</span></div></header>
-  <main class="layout">
-    <section class="stage" aria-labelledby="stage-title">
-      <div class="stage-head"><div><div class="eyebrow">LOCAL / DEMO ROOM</div><h1 id="stage-title">让彼此连接起来<span>.</span></h1><p>一个用于验证 SFU 实时音视频转发的本地会议空间。</p></div><span id="connection-badge" class="badge"><i></i><span>未连接</span></span></div>
-      <div class="room-panel"><div class="room-meta"><span class="room-icon" aria-hidden="true">⌁</span><div><strong id="room-title">Demo Room</strong><small id="room-description">固定本地房间 · Opus / H.264</small></div><span id="member-count" class="member-count">0 人在线</span></div>
-        <div id="tiles" class="tiles"><div class="empty-state"><div class="soundmark"><span></span><span></span><span></span><span></span><span></span></div><strong>准备好加入了吗？</strong><p>在右侧输入启动口令，进入本地会议。</p></div></div>
-        <div id="refresh-notice" class="notice" hidden>房间中的音轨已变化。点击“重新连接”以更新订阅。<button id="refresh" type="button">重新连接 ↗</button></div>
-      </div>
-      <div class="control-strip"><div class="status-copy"><span class="status-dot" id="status-dot"></span><span id="status-text" role="status" aria-live="polite">等待加入</span></div><div class="controls"><button id="enable-audio" class="control-button" type="button" hidden>启用声音</button><button id="mute" class="control-button" type="button" disabled aria-pressed="false"><span aria-hidden="true">◉</span> 静音</button><button id="camera-toggle" class="control-button" type="button" disabled aria-pressed="false">◈ 关闭摄像头</button><button id="share" class="control-button" type="button" disabled>▣ 共享屏幕</button><button id="leave" class="control-button leave" type="button" disabled>离开会议</button></div></div>
-      <div id="audio-container" class="audios"></div>
+  <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <defs>
+      <g id="mic-icon"><rect x="9" y="2" width="6" height="13" rx="3"/><path d="M5 10v2a7 7 0 0 0 14 0v-2M12 19v3"/></g>
+      <g id="mic-off-icon"><path d="m2 2 20 20M9 9v3a3 3 0 0 0 5.1 2.1M9 4.8a3 3 0 0 1 6 .2v5m-10 0v2a7 7 0 0 0 11.95 4.95M19 10v2a7 7 0 0 1-.15 1.45M12 19v3"/></g>
+      <g id="camera-icon"><rect x="2" y="5" width="14" height="14" rx="2"/><path d="m16 10 6-4v12l-6-4"/></g>
+      <g id="camera-off-icon"><path d="m2 2 20 20M5 5H4a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-1M10 5h4a2 2 0 0 1 2 2v3l6-4v12l-3-2"/></g>
+      <g id="reload-icon"><path d="M21 10a9 9 0 0 0-15.35-4.35L3 8m0-5v5h5m-5 6a9 9 0 0 0 15.35 4.35L21 16m0 5v-5h-5"/></g>
+      <g id="enter-icon"><path d="M14 3h5a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-5M3 12h12m-5-5 5 5-5 5"/></g>
+    </defs>
+  </svg>
+  <header class="topbar">
+    <a class="brand nvr" id="back-nvr" href="/" aria-label="返回 NVR" title="返回 NVR">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12H4m7-7-7 7 7 7"/></svg>
+      <strong>lalmax-nvr</strong>
+    </a>
+    <h1>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="2"/><path d="M7.76 7.76a6 6 0 0 0 0 8.48m8.48 0a6 6 0 0 0 0-8.48M5 5a10 10 0 0 0 0 14m14 0a10 10 0 0 0 0-14"/></svg>
+      SFU 会议
+    </h1>
+    <button id="open-bridges" type="button" class="nvr ghost" aria-expanded="false" aria-controls="panel-bridges">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="17" r="3"/><circle cx="12" cy="5" r="3"/><circle cx="19" cy="17" r="3"/><path d="m6.5 14.4 4-6.8m3 0 4 6.8M8 17h8"/></svg>
+      我的桥接
+    </button>
+    <button id="theme-toggle" type="button" class="ghost icon" aria-label="切换主题" title="切换主题">
+      <svg class="system" viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8m-4-4v4"/></svg>
+      <svg class="light" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></svg>
+      <svg class="dark" viewBox="0 0 24 24" aria-hidden="true"><path d="M20.8 14A9 9 0 0 1 10 3.2 9 9 0 1 0 20.8 14Z"/></svg>
+    </button>
+  </header>
+  <main>
+    <section id="nvr-login" aria-labelledby="login-title">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="10" width="16" height="12" rx="2"/><path d="M7 10V7a5 5 0 0 1 10 0v3m-5 5v2"/></svg>
+      <h2 id="login-title">SFU 会议</h2>
+      <p id="nvr-login-message" role="status">请先登录 NVR。</p>
+      <a id="nvr-login-link" href="/#/login?next=sfu-meet" class="primary">登录 NVR</a>
     </section>
-    <aside class="sidebar"><div class="card"><div class="card-top"><span class="card-symbol" aria-hidden="true">↗</span><span>01 / 连接设置</span></div><h2>加入会议</h2><p id="mode-instructions" class="card-intro">使用终端启动服务时显示的访问口令。</p>
-      <form id="join-form"><label id="token-label" for="token">访问口令</label><input id="token" type="password" autocomplete="off" placeholder="粘贴启动口令" required><div id="nvr-login" hidden><label for="nvr-username">NVR 用户名</label><input id="nvr-username" type="text" autocomplete="username"><label for="nvr-password">NVR 密码</label><input id="nvr-password" type="password" autocomplete="current-password"></div><div id="nvr-room-controls" hidden><label for="nvr-room">会议房间</label><select id="nvr-room"><option value="default">default</option></select><div class="room-actions"><button id="nvr-rooms-refresh" type="button">刷新房间</button><button id="nvr-room-close" type="button" disabled>关闭房间</button></div><label for="nvr-room-new">新房间 ID</label><div class="room-actions"><input id="nvr-room-new" type="text" maxlength="64" placeholder="字母、数字、_ 或 -"><button id="nvr-room-create" type="button">创建</button></div><p id="nvr-room-status" role="status" aria-live="polite"></p></div><label class="check"><input id="microphone" type="checkbox" checked><span><strong>启用麦克风</strong><small>关闭后以仅收听模式加入</small></span></label><label for="microphone-device">麦克风设备</label><select id="microphone-device"><option value="">系统默认</option></select><label class="check"><input id="camera" type="checkbox"><span><strong>启用摄像头</strong><small>加入前可选择是否开启画面</small></span></label><label for="camera-device">摄像头设备</label><select id="camera-device"><option value="">系统默认</option></select><label class="check"><input id="share-audio" type="checkbox"><span><strong>共享屏幕音频</strong><small>共享时由浏览器和所选来源决定是否提供音频</small></span></label><button class="join-button" id="join" type="submit">加入 Demo Room <span>→</span></button></form><p id="error" class="error" role="alert" hidden></p>
-      <div class="card-divider"></div><div class="info-line"><span>◌</span><div><strong>测试提示</strong><p>用同一浏览器打开多个标签页，新发布的媒体会自动加入，也可以手动控制订阅。</p></div></div></div>
-      <details id="network-stats" class="small-card network-card"><summary><span>网络诊断</span><small>NETWORK</small></summary><p id="network-status">加入会议后可查看。</p><dl class="network-grid"><div><dt>发送码率</dt><dd id="network-send">—</dd></div><div><dt>接收码率</dt><dd id="network-receive">—</dd></div><div><dt>接收丢包率</dt><dd id="network-loss">—</dd></div><div><dt>往返时延</dt><dd id="network-rtt">—</dd></div><div class="wide"><dt>视频 RID 发送码率</dt><dd id="network-layers">—</dd></div><div class="wide"><dt>视频 RID 编码状态</dt><dd id="network-layer-state">—</dd></div></dl><p class="network-hint">近期媒体负载统计；RID 状态按浏览器提供的编码帧数、分辨率、启用状态和限制原因展示。</p></details>
-      <div class="small-card tracks-card" aria-labelledby="tracks-title"><span class="eyebrow">REMOTE TRACKS</span><h2 id="tracks-title">远端轨道</h2><p>默认自动订阅，可逐条取消或恢复。</p><div id="track-list" class="track-list" aria-live="polite"><p class="track-empty">加入会议后显示远端轨道。</p></div></div>
-      <div id="bridge-panel" class="small-card" hidden><span class="eyebrow">GROUP BRIDGE</span><h2>桥接与播放</h2><p>选择已就绪的轨道，或将同一成员的音视频组合桥接后通过 WHEP 播放。</p><div id="bridge-list" class="track-list" aria-live="polite"></div><video id="bridge-video" autoplay muted playsinline hidden></video><p id="bridge-status" role="status"></p></div>
-      <div id="bridge-management" class="small-card" hidden><span class="eyebrow">MY BRIDGES</span><h2>我的桥接</h2><p>查看各房间中由当前管理员创建的桥接。断线后可在此检查并停止遗留桥接。</p><div class="room-actions"><button id="bridge-management-refresh" type="button">刷新我的桥接</button></div><p id="bridge-management-status" role="status" aria-live="polite">点击刷新查看桥接。</p><div id="bridge-management-list" class="track-list" aria-live="polite"></div></div>
-      <div class="small-card capabilities-card"><span class="eyebrow">CURRENT CAPABILITIES</span><div class="cap"><span>●</span> 麦克风 / 摄像头</div><div class="cap"><span>●</span> 屏幕共享</div><div class="cap"><span>●</span> 动态 Track 订阅</div><p>当前为本机联调版，视频采用 H.264。</p></div>
-      <div class="side-foot">LALMAX NVR <span> / </span> SFU EXPERIMENT</div></aside>
-  </main><footer><span>BUILT FOR REAL-TIME CONNECTION</span><span id="mode-footer">仅限本机 · 不用于生产</span></footer>
-</div>
-</body></html>
+    <div class="layout">
+      <section class="workspace" aria-labelledby="stage-title">
+        <div class="heading">
+          <div class="lobby">
+            <h2 id="stage-title">准备入会</h2>
+            <p class="nvr">已登录 · <span id="nvr-user"></span></p>
+            <p class="local">本地会议</p>
+          </div>
+          <details class="lobby nvr" id="room-actions">
+            <summary>
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+              房间管理
+            </summary>
+            <div class="room-menu">
+              <label for="nvr-room-new">新房间 ID</label>
+              <div class="field-row">
+                <input id="nvr-room-new" type="text" maxlength="64" autocomplete="off" placeholder="字母、数字、_ 或 -">
+                <button id="nvr-room-create" type="button">创建</button>
+              </div>
+              <button id="nvr-room-close" type="button" disabled>关闭当前房间</button>
+            </div>
+          </details>
+          <div class="call">
+            <h2 id="room-title">本地会议</h2>
+            <p><span id="member-count">0 人在线</span><span id="room-description">本地房间 · Opus / H.264</span></p>
+          </div>
+          <button id="open-network" type="button" class="call ghost" aria-expanded="false" aria-controls="panel-network" aria-label="网络诊断" title="网络诊断">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20v-2m5 2v-7m5 7V8m5 12V3"/></svg>
+            <span id="connection-badge"><span>未连接</span></span>
+          </button>
+        </div>
+
+        <form id="join-form" class="lobby">
+          <div class="preview-stage">
+            <video id="preview" muted autoplay playsinline hidden aria-label="本地预览"></video>
+            <div id="preview-empty">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><use href="#camera-off-icon"/></svg>
+              <span id="preview-message">摄像头已关闭</span>
+            </div>
+            <div class="preview-label">
+              <meter id="mic-level" min="0" max="1" value="0" aria-label="麦克风输入音量" hidden></meter>
+              本地预览
+            </div>
+            <div class="capture">
+              <label title="麦克风">
+                <input id="microphone" type="checkbox" aria-label="启用麦克风">
+                <svg class="active" viewBox="0 0 24 24" aria-hidden="true"><use href="#mic-icon"/></svg>
+                <svg class="inactive" viewBox="0 0 24 24" aria-hidden="true"><use href="#mic-off-icon"/></svg>
+              </label>
+              <label title="摄像头">
+                <input id="camera" type="checkbox" aria-label="启用摄像头">
+                <svg class="active" viewBox="0 0 24 24" aria-hidden="true"><use href="#camera-icon"/></svg>
+                <svg class="inactive" viewBox="0 0 24 24" aria-hidden="true"><use href="#camera-off-icon"/></svg>
+              </label>
+            </div>
+          </div>
+          <div class="fields">
+            <div class="local">
+              <label id="token-label" for="token">访问口令</label>
+              <input id="token" type="password" autocomplete="off" placeholder="输入服务启动时的口令" required>
+            </div>
+            <div class="nvr" id="nvr-room-controls">
+              <label for="nvr-room">会议房间</label>
+              <div class="field-row">
+                <select id="nvr-room"><option value="default">default</option></select>
+                <button id="nvr-rooms-refresh" type="button" class="icon" title="刷新房间" aria-label="刷新房间">
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><use href="#reload-icon"/></svg>
+                </button>
+              </div>
+              <p id="nvr-room-status" role="status"></p>
+            </div>
+            <div id="device-home">
+              <div id="device-fields" class="fields">
+                <div>
+                  <label for="microphone-device">麦克风</label>
+                  <select id="microphone-device"><option value="">系统默认</option></select>
+                </div>
+                <div>
+                  <label for="camera-device">摄像头</label>
+                  <select id="camera-device"><option value="">系统默认</option></select>
+                </div>
+                <label class="call check"><input id="share-audio" type="checkbox">共享屏幕音频</label>
+              </div>
+            </div>
+            <button id="join" class="primary" type="submit">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><use href="#enter-icon"/></svg>
+              <span id="join-label">加入会议</span>
+            </button>
+          </div>
+        </form>
+
+        <div id="tiles" class="call tiles"></div>
+        <div id="refresh-notice" class="notice" hidden>
+          房间音轨已变化。
+          <button id="refresh" type="button">重新连接</button>
+        </div>
+        <div id="audio-container"></div>
+        <p id="error" role="alert" hidden></p>
+        <div class="call controls" role="group" aria-label="会议控制">
+          <button id="enable-audio" type="button" hidden>启用声音</button>
+          <button id="mute" type="button" disabled aria-pressed="false">
+            <svg class="active" viewBox="0 0 24 24" aria-hidden="true"><use href="#mic-icon"/></svg>
+            <svg class="inactive" viewBox="0 0 24 24" aria-hidden="true"><use href="#mic-off-icon"/></svg>
+            <span id="mute-label">静音</span>
+          </button>
+          <button id="camera-toggle" type="button" disabled aria-pressed="false">
+            <svg class="active" viewBox="0 0 24 24" aria-hidden="true"><use href="#camera-icon"/></svg>
+            <svg class="inactive" viewBox="0 0 24 24" aria-hidden="true"><use href="#camera-off-icon"/></svg>
+            <span id="camera-toggle-label">关闭视频</span>
+          </button>
+          <button id="share" type="button" disabled aria-pressed="false">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8m-4-4v4m0-7V6m-4 4 4-4 4 4"/></svg>
+            <span id="share-label">共享屏幕</span>
+          </button>
+          <button id="open-tracks" type="button" aria-expanded="false" aria-controls="panel-tracks">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="7" r="4"/><path d="M2 21v-2a4 4 0 0 1 4-4h6a4 4 0 0 1 4 4v2M16 3.5a4 4 0 0 1 0 7M22 21v-2a4 4 0 0 0-3-3.87"/></svg>
+            <span>成员</span>
+          </button>
+          <button id="open-devices" type="button" aria-expanded="false" aria-controls="panel-devices" aria-label="设备设置" title="设备设置">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h5m6 0h5M4 17h9m6 0h1"/><circle cx="12" cy="7" r="3"/><circle cx="16" cy="17" r="3"/></svg>
+          </button>
+          <button id="leave" type="button" disabled>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 14c0-8 20-8 20 0v2a1 1 0 0 1-1 1l-4-1a1 1 0 0 1-1-1v-2a13 13 0 0 0-8 0v2a1 1 0 0 1-1 1l-4 1a1 1 0 0 1-1-1Z"/></svg>
+            <span>离开</span>
+          </button>
+        </div>
+        <div class="status" role="status"><i id="status-dot"></i><span id="status-text">等待加入</span></div>
+      </section>
+
+      <aside id="drawer" aria-labelledby="drawer-title" hidden>
+        <div class="drawer-head">
+          <h2 id="drawer-title"></h2>
+          <button id="drawer-close" class="ghost icon" type="button" aria-label="关闭面板">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M6 18 18 6"/></svg>
+          </button>
+        </div>
+        <div id="panel-devices" hidden><div id="call-devices"></div></div>
+        <div id="panel-network" hidden>
+          <details id="network-stats">
+            <summary>媒体统计</summary>
+            <p id="network-status">加入会议后可查看。</p>
+            <dl class="network-grid">
+              <div><dt>发送码率</dt><dd id="network-send">—</dd></div>
+              <div><dt>接收码率</dt><dd id="network-receive">—</dd></div>
+              <div><dt>接收丢包率</dt><dd id="network-loss">—</dd></div>
+              <div><dt>往返时延</dt><dd id="network-rtt">—</dd></div>
+              <div class="wide"><dt>视频 RID 发送码率</dt><dd id="network-layers">—</dd></div>
+              <div class="wide"><dt>视频 RID 编码状态</dt><dd id="network-layer-state">—</dd></div>
+            </dl>
+          </details>
+        </div>
+        <div id="panel-tracks" hidden>
+          <h3 id="tracks-title">远端轨道</h3>
+          <div id="track-list" aria-live="polite"></div>
+          <section id="bridge-panel" class="nvr">
+            <h3>桥接与播放</h3>
+            <div id="bridge-list" aria-live="polite"></div>
+            <video id="bridge-video" autoplay muted playsinline hidden></video>
+            <p id="bridge-status" role="status"></p>
+          </section>
+        </div>
+        <div id="panel-bridges" hidden>
+          <div id="bridge-management" class="nvr">
+            <button id="bridge-management-refresh" type="button">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><use href="#reload-icon"/></svg>
+              刷新我的桥接
+            </button>
+            <p id="bridge-management-status" role="status">点击刷新查看桥接。</p>
+            <div id="bridge-management-list" aria-live="polite"></div>
+          </div>
+        </div>
+      </aside>
+    </div>
+  </main>
+</body>
+</html>

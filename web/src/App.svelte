@@ -2,6 +2,7 @@
   import { onMount } from 'svelte';
   import { isAuthenticated, healthCheck } from '$lib/api';
   import { t } from '$lib/i18n';
+  import { SFU_LOGIN_HASH } from '$lib/navigation';
   import { WifiOff } from 'lucide-svelte';
   import Login from './routes/Login.svelte';
   import Recordings from './routes/Recordings.svelte';
@@ -237,7 +238,7 @@
     // post-login hash change actually triggers hashchange.
     // Without this, if hash was already #/recordings when auth expired,
     // setting hash to #/recordings after login won't fire hashchange.
-    if (route === 'login' && hash !== '#/login' && hash !== '' && hash !== '#') {
+    if (route === 'login' && !['', '#', '#/login', SFU_LOGIN_HASH].includes(hash)) {
       window.location.hash = '#/login';
       return;
     }

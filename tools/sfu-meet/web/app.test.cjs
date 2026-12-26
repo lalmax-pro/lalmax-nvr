@@ -38,8 +38,8 @@ test('screen stopped during publication is removed without leaving the room', as
     constructor() { this.iceGatheringState = 'complete'; this.connectionState = 'connected'; this.senders = []; }
     createDataChannel() {} async createOffer() { return { sdp: 'offer' }; }
     async setLocalDescription() { this.localDescription = { sdp: 'offer' }; }
-    async setRemoteDescription() {} close() {} getTransceivers() { return []; }
-    addTrack() { const sender = {}; this.senders.push(sender); return sender; }
+    async setRemoteDescription() {} close() {}
+    addTransceiver(track, init) { assert.equal(init.direction, 'sendonly'); const sender = {track}; this.senders.push(sender); return {sender}; }
     removeTrack(sender) { this.senders = this.senders.filter(s => s !== sender); }
   }
   const context = {
@@ -59,7 +59,7 @@ test('screen stopped during publication is removed without leaving the room', as
   await waitFor(() => !element('share').disabled && commands.includes('offer'));
   await element('share').listeners.click();
   assert.deepEqual(commands, ['offer', 'publish', 'unpublish', 'offer']);
-  assert.equal(element('share').textContent, '▣ 共享屏幕');
+  assert.equal(element('share-label').textContent, '共享屏幕');
   assert.equal(element('leave').disabled, false);
   assert.equal(socket.readyState, Socket.OPEN);
   element('leave').listeners.click();
@@ -209,7 +209,6 @@ for (const kind of ['audio','video']) test(`switching ${kind} preserves publicat
   }
   class Peer {
     constructor(){this.iceGatheringState='complete';this.connectionState='connected';this.transceivers=[];}
-    addTrack(track){sender={track,async replaceTrack(next){if(this.rejectNext){this.rejectNext=false;throw new Error('replace failed');}if(next===replacement)await new Promise(resolve=>{releaseSwap=resolve;});this.track=next;}};this.transceivers.push({sender});return sender;}
     addTransceiver(track,init){sender={track,init,async replaceTrack(next){if(this.rejectNext){this.rejectNext=false;throw new Error('replace failed');}if(next===replacement)await new Promise(resolve=>{releaseSwap=resolve;});this.track=next;}};const transceiver={sender};this.transceivers.push(transceiver);return transceiver;}
     getTransceivers(){return this.transceivers;} async createOffer(){return{sdp:'offer'};} async setLocalDescription(){this.localDescription={sdp:'offer'};}
     async setRemoteDescription(){} close(){}
@@ -218,9 +217,20 @@ for (const kind of ['audio','video']) test(`switching ${kind} preserves publicat
   vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../../../internal/sfumeetui/web/app.js'),'utf8'),context);
   const waitFor=async predicate=>{for(let i=0;i<100;i++){if(predicate())return;await new Promise(resolve=>setTimeout(resolve,5));}assert.fail('operation timed out');};
   await waitFor(()=>element(selectID).children.length===4);
-  element(selectID).value='cam-0';element(kind==='video'?'camera':'microphone').checked=true;
+  element(selectID).value='cam-0';
+  const option=element(kind==='video'?'camera':'microphone');
+  option.checked=true;
+  await option.listeners.change();
+  assert.equal(calls.length,1);
+  if(kind==='video')assert.equal(element('preview').srcObject.getTracks()[0],original);
   element('join-form').listeners.submit({preventDefault(){}});
-  await waitFor(()=>!element('leave').disabled);
+  await waitFor(()=>!element('share').disabled);
+  assert.equal(calls.length,1,'joining should reuse the preview without another capture');
+  assert.equal(sender.track,original);
+  assert.equal(sender.init.direction,'sendonly','a publication must never receive a remote subscription');
+  assert.equal(original.stopped,false);
+  assert.equal(element('preview').srcObject,null);
+  assert.equal(element('leave').disabled,false);
   assert.equal(element(kind==='video'?'microphone-device':'camera-device').disabled,true,'inactive media device selector must be disabled in a call');
   assert.equal(calls[0][kind].deviceId.exact,'cam-0');
   if(kind==='video')assert.equal(JSON.stringify(sender.init.sendEncodings.map(e=>[e.rid,e.maxBitrate,e.scaleResolutionDownBy])),JSON.stringify([['l',150000,4],['m',500000,2],['h',1500000,1]]));
@@ -263,7 +273,7 @@ test('NVR room controls create, join and close the selected generation', async (
   };
   class Socket {static OPEN=1;constructor(){this.readyState=1;setImmediate(()=>this.onmessage({data:JSON.stringify({type:'snapshot',snapshot:{Participants:[],Publications:[]}})}));}send(data){const msg=JSON.parse(data);setImmediate(()=>this.onmessage({data:JSON.stringify({type:'result',id:msg.id,sdp:'answer'})}));}close(){this.readyState=3;}}
   class Peer {constructor(){this.iceGatheringState='complete';this.connectionState='connected';}createDataChannel(){} async createOffer(){return{sdp:'offer'};}async setLocalDescription(){this.localDescription={sdp:'offer'};}async setRemoteDescription(){}close(){}}
-  const context={document:{documentElement:{dataset:{mode:'nvr'}},getElementById:element,createElement:()=>new Element()},window:{addEventListener(){}},location:{protocol:'https:',host:'nvr.test'},navigator:{},sessionStorage:{getItem:()=> 'encoded',setItem(){}},fetch,WebSocket:Socket,RTCPeerConnection:Peer,MediaStream:class{},AbortController,crypto:require('node:crypto').webcrypto,setTimeout,clearTimeout,Map,Set,Promise,Error,encodeURIComponent};
+  const context={document:{documentElement:{dataset:{mode:'nvr'}},getElementById:element,createElement:()=>new Element()},window:{addEventListener(){},confirm:()=>true},location:{protocol:'https:',host:'nvr.test'},navigator:{},sessionStorage:{getItem:()=> 'encoded',setItem(){}},fetch,WebSocket:Socket,RTCPeerConnection:Peer,MediaStream:class{},AbortController,crypto:require('node:crypto').webcrypto,setTimeout,clearTimeout,Map,Set,Promise,Error,encodeURIComponent};
   vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../../../internal/sfumeetui/web/app.js'),'utf8'),context);
   const waitFor=async predicate=>{for(let i=0;i<100;i++){if(predicate())return;await new Promise(resolve=>setTimeout(resolve,5));}assert.fail('operation timed out');};
   element('nvr-room').value='default';element('nvr-room-new').value='room-1';element('nvr-room-create').listeners.click();
@@ -296,8 +306,11 @@ test('NVR bridge management lists, stops and removes only after terminal state',
   const context={document:{documentElement:{dataset:{mode:'nvr'}},getElementById:element,createElement:()=>new Element()},window:{addEventListener(){}},location:{protocol:'https:',host:'nvr.test'},navigator:{},sessionStorage:{getItem:()=> 'encoded',setItem(){}},fetch,WebSocket:class{},RTCPeerConnection:class{},MediaStream:class{},AbortController,setTimeout,clearTimeout,Map,Set,Promise,Error,encodeURIComponent};
   vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../../../internal/sfumeetui/web/app.js'),'utf8'),context);
   const waitFor=async predicate=>{for(let i=0;i<100;i++){if(predicate())return;await new Promise(resolve=>setTimeout(resolve,5));}assert.fail('operation timed out');};
-  assert.equal(element('bridge-management').hidden,false);assert.equal(calls.length,0);
-  element('bridge-management-refresh').listeners.click();await waitFor(()=>element('bridge-management-list').children.length===1);
+  assert.equal(calls.length,0);
+  element('drawer-close').focus=()=>{};
+  element('open-bridges').listeners.click();
+  assert.equal(element('panel-bridges').hidden,false);
+  await waitFor(()=>element('bridge-management-list').children.length===1);
   let row=element('bridge-management-list').children[0],button=row.children[1];
   assert.match(row.children[0].children[0].textContent,/bridge\/1/);assert.equal(button.textContent,'停止桥接');
   button.listeners.click();await waitFor(()=>state==='stopping' && !element('bridge-management-refresh').disabled);
@@ -379,7 +392,12 @@ test('NVR reconnects with a new ticket, preserves muted capture and cancels on l
   }
   class Peer {
     constructor(){this.iceGatheringState='complete';this.connectionState='connected';this.transceivers=[];peers.push(this);}
-    addTrack(track){const sender={track};this.transceivers.push({sender});return sender;}getTransceivers(){return this.transceivers;}
+    addTransceiver(track,init){
+      assert.equal(init.direction,'sendonly');
+      const transceiver={sender:{track}};
+      this.transceivers.push(transceiver);
+      return transceiver;
+    }
     async createOffer(){return{sdp:'offer'};}async setLocalDescription(){this.localDescription={sdp:'offer'};}async setRemoteDescription(){}close(){this.closed=true;}
   }
   const fetch=async(url,options)=>{
@@ -396,9 +414,10 @@ test('NVR reconnects with a new ticket, preserves muted capture and cancels on l
   vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../../../internal/sfumeetui/web/app.js'),'utf8'),context);
   const waitFor=async predicate=>{for(let i=0;i<100;i++){if(predicate())return;await new Promise(resolve=>setTimeout(resolve,5));}assert.fail('operation timed out');};
   element('nvr-room').value='default';element('microphone').checked=true;
-  element('join-form').listeners.submit({preventDefault(){}});await waitFor(()=>!element('leave').disabled);
+  element('join-form').listeners.submit({preventDefault(){}});await waitFor(()=>!element('share').disabled);
+  assert.equal(element('leave').disabled,false);
   element('mute').listeners.click();assert.equal(microphone.enabled,false);
-  await element('share').listeners.click();assert.equal(element('share').textContent,'▣ 停止共享');
+  await element('share').listeners.click();assert.equal(element('share-label').textContent,'停止共享');
   sockets[0].disconnect();assert.equal(peers[0].closed,true);assert.equal(microphone.readyState,'live');
   assert.equal(screen.readyState,'ended');
   assert.equal(element('join').disabled,true);assert.equal(element('leave').disabled,false);
@@ -1075,7 +1094,12 @@ for (const scenario of ['default-video-only','screen-av','missing-audio','audio-
   }
   class Peer {
     constructor(){this.iceGatheringState='complete';this.connectionState='connected';this.transceivers=[];peers.push(this);}
-    addTrack(track){const sender={track};this.transceivers.push({sender});return sender;}getTransceivers(){return this.transceivers;}
+    addTransceiver(track,init){
+      assert.equal(init.direction,'sendonly');
+      const transceiver={sender:{track}};
+      this.transceivers.push(transceiver);
+      return transceiver;
+    }
     removeTrack(sender){this.transceivers=this.transceivers.filter(t=>t.sender!==sender);}
     async createOffer(){return{sdp:'offer'};}async setLocalDescription(){this.localDescription={sdp:'offer'};}async setRemoteDescription(){}close(){this.closed=true;}
   }
@@ -1097,21 +1121,21 @@ for (const scenario of ['default-video-only','screen-av','missing-audio','audio-
   assert.deepEqual(published.map(c=>c.kind),['screen-av','audio-ends','video-ends-during-audio-publish','audio-ends-during-publish'].includes(scenario)?['video','audio']:['video']);
   assert.equal(microphone.readyState,'live','screen changes must not stop the microphone');
   if(scenario==='video-ends-during-audio-publish'){
-    await waitFor(()=>element('share').textContent==='▣ 共享屏幕');
+    await waitFor(()=>element('share-label').textContent==='共享屏幕');
     assert.equal(video.readyState,'ended');assert.equal(audio.readyState,'ended');
   } else {
-    assert.equal(element('share').textContent,'▣ 停止共享');assert.equal(element('share-audio').disabled,true);
+    assert.equal(element('share-label').textContent,'停止共享');assert.equal(element('share-audio').disabled,true);
     if(scenario==='missing-audio')assert.match(element('error').textContent,/仅共享画面/);
     if(scenario==='default-video-only')assert.equal(audio.readyState,'ended','unrequested audio is discarded');
     if(scenario==='audio-ends'){
       audio.end();await waitFor(()=>commands.some(c=>c.type==='unpublish'&&c.publication_id==='screen-audio'));
       await waitFor(()=>element('error').textContent.includes('屏幕音频已停止'));
-      assert.equal(video.readyState,'live');assert.equal(element('share').textContent,'▣ 停止共享');
+      assert.equal(video.readyState,'live');assert.equal(element('share-label').textContent,'停止共享');
     }
     if(scenario==='audio-ends-during-publish')assert.ok(commands.some(c=>c.type==='unpublish'&&c.publication_id==='screen-audio'));
     await element('share').listeners.click();
     assert.equal(video.readyState,'ended');if(scenario!=='missing-audio')assert.equal(audio.readyState,'ended');
-    assert.equal(element('share').textContent,'▣ 共享屏幕');
+    assert.equal(element('share-label').textContent,'共享屏幕');
   }
   assert.ok(commands.some(c=>c.type==='unpublish'&&c.publication_id==='screen-video'));
   if(published.length===2)assert.ok(commands.some(c=>c.type==='unpublish'&&c.publication_id==='screen-audio'));
@@ -1232,4 +1256,107 @@ for (const scenario of ['video-ended','audio-ended','during-create','temporarily
   assert.ok(row);assert.equal(row.children[0].children[1].textContent,'源已结束');assert.equal(row.children[1].disabled,false);
   row.children[1].listeners.click();await waitFor(()=>calls.some(c=>c.url==='/api/sfu/bridges/bridge-1'&&c.method==='DELETE'));
   element('leave').listeners.click();
+});
+
+function meetLobby({ auth, fetch, mediaDevices } = {}) {
+  const elements = new Map(), events = {};
+  const element = id => {
+    if (!elements.has(id)) elements.set(id, {
+      id, value: '', checked: false, hidden: false, textContent: '', dataset: {}, listeners: {},
+      classList: { toggle() {} }, setAttribute() {}, append() {}, focus() {},
+      addEventListener(type, fn) { this.listeners[type] = fn; },
+      querySelector() { return element(id + '-span'); },
+      replaceChildren(...nodes) { this.children = nodes; }
+    });
+    return elements.get(id);
+  };
+  const root = { dataset: { mode: 'nvr' } };
+  const context = {
+    document: { documentElement:root, getElementById:element, createElement:()=>({}) },
+    window: { addEventListener(type, fn) { events[type] = fn; } },
+    sessionStorage: {
+      getItem(key) { assert.equal(key, 'nvr_auth'); return auth; },
+      removeItem(key) { assert.equal(key,'nvr_auth'); auth = null; },
+      setItem() { assert.fail('Meet must leave credential storage to the NVR login flow'); }
+    },
+    navigator:{ mediaDevices }, fetch, atob, setTimeout, clearTimeout
+  };
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../../../internal/sfumeetui/web/app.js'),'utf8'),context);
+  return { element, events, root, credentials:()=>auth };
+}
+
+test('Meet uses the NVR session to load rooms and never requests media on load', async () => {
+  const auth = btoa('operator:test');
+  const calls = [];
+  const { element, events } = meetLobby({auth, fetch:async (path, options)=>{
+    calls.push([path,options.headers.Authorization]);
+    return {ok:true,json:async()=>[{id:'default',generation:'one',participants:2}]};
+  },mediaDevices:{getUserMedia(){assert.fail('capture must be opt-in');}}});
+  await events.pageshow();
+  assert.deepEqual(calls,[['/api/sfu/rooms/', 'Basic '+auth]]);
+  assert.equal(element('nvr-user').textContent,'operator');
+  assert.equal(element('nvr-room').value,'default');
+});
+
+test('Meet sends an expired session back to login and retains valid non-admin credentials', async () => {
+  for (const code of [0,401,403]) {
+    const auth=code?btoa('operator:test'):null;
+    let count=0;
+    const {root,events,credentials}=meetLobby({auth,fetch:async()=>{
+      count++;
+      return {ok:false,status:code,json:async()=>({})};
+    }});
+    await events.pageshow();
+    assert.equal(count,code?1:0);
+    assert.equal(root.dataset.auth,'required');
+    assert.equal(credentials(),code===403?auth:null);
+  }
+});
+
+test('disabling a pending camera preview or leaving the page releases late tracks', async () => {
+  let resolve,stops=0;
+  const camera={kind:'video',stop(){stops++;}};
+  const {element,events}=meetLobby({auth:btoa('operator:test'),mediaDevices:{
+    getUserMedia(){return new Promise(done=>{resolve=done;});}
+  }});
+  const option=element('camera');
+  for(const action of ['off','leave']){
+    option.checked=true;
+    option.listeners.change();
+    if(action==='off'){option.checked=false;option.listeners.change();}
+    else events.pagehide();
+    resolve({getTracks:()=>[camera]});
+    await new Promise(r=>setImmediate(r));
+  }
+  assert.equal(stops,2);
+  assert.equal(element('preview').srcObject,null);
+});
+
+test('denied device access resets the toggle and still allows joining without capture', async () => {
+  const {element}=meetLobby({auth:btoa('operator:test'),mediaDevices:{
+    async getUserMedia(){throw new Error('NotAllowedError');}
+  }});
+  for (const id of ['microphone','camera']) {
+    const option=element(id);
+    option.checked=true;
+    await option.listeners.change();
+    assert.equal(option.checked,false);
+    assert.equal(element('join').disabled,false);
+    assert.match(element('error').textContent,/权限/);
+  }
+});
+
+test('an unavailable SFU keeps room refresh accessible and blocks joining until recovery', async () => {
+  let available=false;
+  const {events,element}=meetLobby({auth:btoa('operator:test'),fetch:async()=>available
+    ? {ok:true,json:async()=>[{id:'default',generation:'one',participants:0}]}
+    : {ok:false,status:503,json:async()=>({error:'SFU rooms unavailable'})}
+  });
+  await events.pageshow();
+  assert.equal(element('join').disabled,true);
+  assert.match(element('nvr-room-status').textContent,/sfu.enabled/);
+  assert.equal(element('nvr-rooms-refresh').disabled,false);
+  available=true;
+  await element('nvr-rooms-refresh').listeners.click();
+  assert.equal(element('join').disabled,false);
 });

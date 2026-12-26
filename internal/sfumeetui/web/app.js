@@ -8,11 +8,11 @@
   const tiles = $('tiles'), audioContainer = $('audio-container'), trackList = $('track-list');
   const networkPanel=$('network-stats'), networkStatus=$('network-status');
   const nvrMode = document.documentElement?.dataset?.mode === 'nvr';
-  if (nvrMode) { token.required=false; token.hidden=true; $('token-label').hidden=true; $('back-nvr').hidden=false; $('bridge-panel').hidden=false; $('bridge-management').hidden=false; $('nvr-room-controls').hidden=false; $('join').textContent='加入会议 →'; $('mode-pill').textContent='NVR 会议'; $('mode-instructions').textContent='使用 NVR 管理员账号加入。'; $('nvr-login').hidden=!!sessionStorage.getItem('nvr_auth'); $('room-description').textContent='默认房间 · Opus / H.264'; $('mode-footer').textContent='NVR SFU'; }
   let current = null;
   let recovery = null;
   let deviceRefresh = 0;
   let roomBusy = false;
+  let roomsUnavailable = false;
   const roomGenerations = new Map();
 
   function deviceConstraint(id) { return id ? {deviceId:{exact:id}} : true; }
@@ -60,8 +60,210 @@
       if(current===c){select.value=previous;showError('设备切换失败，请检查设备和浏览器权限。');}
     } finally { if(current===c)select.disabled=false; }
   }
-  micDevice.addEventListener('change',()=>void switchDevice('audio',micDevice));
-  cameraDevice.addEventListener('change',()=>void switchDevice('video',cameraDevice));
+  const root = document.documentElement;
+  const drawer = $('drawer');
+  const panels = {tracks:'成员与轨道', devices:'设备设置', network:'网络诊断', bridges:'我的桥接'};
+  let opened = '';
+  function setDrawer(name) {
+    const previous = opened;
+    opened = name;
+    for (const id of Object.keys(panels)) {
+      $('panel-' + id).hidden = name !== id;
+      $('open-' + id).setAttribute('aria-expanded', String(name === id));
+    }
+    drawer.hidden = !name;
+    networkPanel.open = name === 'network';
+    if (name) {
+      $('drawer-title').textContent = panels[name];
+      $('drawer-close').focus();
+      if (name === 'bridges') void manageBridges();
+    } else if (previous) {
+      $('open-' + previous).focus();
+    }
+  }
+  for (const id of Object.keys(panels)) {
+    $('open-' + id).addEventListener('click', () => setDrawer(opened === id ? '' : id));
+  }
+  $('drawer-close').addEventListener('click', () => setDrawer(''));
+  window.addEventListener('keydown', event => {
+    if (event.key !== 'Escape') return;
+    if (opened) setDrawer('');
+    $('room-actions').open = false;
+  });
+
+  window.addEventListener('click', event => {
+    const menu = $('room-actions');
+    if (menu.open && !menu.contains(event.target)) menu.open = false;
+  });
+
+  function showCall(inCall) {
+    const phase = inCall ? 'call' : 'lobby';
+    if (root?.dataset.phase === phase) return;
+    if (root) root.dataset.phase = phase;
+    setDrawer('');
+    $(inCall ? 'call-devices' : 'device-home').append($('device-fields'));
+    if (!inCall) tiles.replaceChildren();
+  }
+
+  const themeKey = 'nvr_prefs_theme';
+  const systemTheme = window.matchMedia?.('(prefers-color-scheme: light)');
+  const themeButton = $('theme-toggle');
+  function applyTheme() {
+    let value;
+    try { value = JSON.parse(localStorage.getItem(themeKey)); } catch {}
+    const theme = value === 'light' || value === 'dark' ? value : 'system';
+    if (root) root.dataset.theme = theme === 'system' ? (systemTheme?.matches ? 'light' : 'dark') : theme;
+    themeButton.setAttribute('data-theme', theme);
+    themeButton.setAttribute('aria-label', '切换主题，当前' + {system:'跟随系统',light:'浅色',dark:'深色'}[theme]);
+  }
+  themeButton.addEventListener('click', () => {
+    const next = {system:'light', light:'dark', dark:null}[themeButton.dataset.theme];
+    try { localStorage.setItem(themeKey, JSON.stringify(next)); } catch { return; }
+    applyTheme();
+  });
+  systemTheme?.addEventListener('change', applyTheme);
+  window.addEventListener('storage', event => { if (event.key === themeKey) applyTheme(); });
+  applyTheme();
+
+  function requireLogin(forbidden = false) {
+    root.dataset.auth = 'required';
+    $('nvr-login-message').textContent = forbidden
+      ? '当前账号没有会议权限，请使用超级管理员账号。'
+      : '使用 NVR 账号登录后会自动返回会议。';
+    $('nvr-login-link').hidden = forbidden;
+    stopPreview();
+  }
+
+  if (nvrMode) {
+    token.required = false;
+    token.disabled = true;
+    window.addEventListener('pageshow', async () => {
+      const encoded = sessionStorage.getItem('nvr_auth');
+      if (!encoded) return requireLogin();
+      try {
+        $('nvr-user').textContent = atob(encoded).split(':', 1)[0];
+      } catch {
+        sessionStorage.removeItem('nvr_auth');
+        return requireLogin();
+      }
+      applyTheme();
+      root.dataset.auth = 'ready';
+      await roomAction('initial');
+    });
+  }
+
+  // Each device has one owner. Discard a late permission result if its
+  // toggle, selected input or page changed while the prompt was open.
+  const preview = $('preview');
+  const micLevel = $('mic-level');
+  const inputs = {
+    audio: {option:micOption, select:micDevice},
+    video: {option:cameraOption, select:cameraDevice}
+  };
+  let meterFrame, audioContext;
+  function showPreview(kind, stream) {
+    if (kind === 'video') {
+      preview.srcObject = stream;
+      preview.hidden = !stream;
+      $('preview-empty').hidden = !!stream;
+      $('preview-message').textContent = '摄像头已关闭';
+      return;
+    }
+    if (audioContext) {
+      cancelAnimationFrame(meterFrame);
+      void audioContext.close();
+      audioContext = null;
+    }
+    micLevel.hidden = true;
+    if (!stream || !window.AudioContext) return;
+    try {
+      audioContext = new AudioContext();
+      const analyser = audioContext.createAnalyser();
+      analyser.fftSize = 512;
+      audioContext.createMediaStreamSource(stream).connect(analyser);
+      const samples = new Uint8Array(analyser.fftSize);
+      micLevel.hidden = false;
+      const sample = () => {
+        analyser.getByteTimeDomainData(samples);
+        let peak = 0;
+        for (const value of samples) peak = Math.max(peak, Math.abs(value - 128));
+        micLevel.value = Math.min(1, peak / 64);
+        meterFrame = requestAnimationFrame(sample);
+      };
+      sample();
+    } catch { micLevel.hidden = true; }
+  }
+  function resetPreview(kind, keep = false) {
+    const input = inputs[kind];
+    input.request = null;
+    if (!keep) input.track?.stop();
+    input.track = null;
+    showPreview(kind, null);
+  }
+  function stopPreview() {
+    for (const kind of Object.keys(inputs)) {
+      resetPreview(kind);
+      inputs[kind].option.checked = false;
+    }
+  }
+  function updateJoin() {
+    const requesting = !!inputs.audio.request || !!inputs.video.request;
+    join.disabled = !!current || !!recovery || roomBusy || roomsUnavailable || requesting;
+    $('join-label').textContent = requesting ? '等待设备授权…' : '加入会议';
+  }
+  function mediaError(kind) {
+    return (kind === 'audio' ? '麦克风' : '摄像头') + '不可用，请检查设备和浏览器权限。';
+  }
+  async function changePreview(kind) {
+    const input = inputs[kind];
+    if (current || recovery) return;
+    resetPreview(kind);
+    error.hidden = true;
+    if (!input.option.checked) return updateJoin();
+    const request = input.request = {};
+    updateJoin();
+    if (kind === 'video') $('preview-message').textContent = '正在打开摄像头…';
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({[kind]:deviceConstraint(input.select.value)});
+      if (input.request !== request) {
+        stream.getTracks().forEach(track => track.stop());
+        return;
+      }
+      input.track = stream.getTracks()[0];
+      input.track.onended = () => {
+        if (input.track !== stream.getTracks()[0]) return;
+        resetPreview(kind);
+        input.option.checked = false;
+        showError(mediaError(kind));
+      };
+      showPreview(kind, stream);
+      void refreshDevices();
+    } catch {
+      if (input.request !== request) return;
+      resetPreview(kind);
+      input.option.checked = false;
+      showError(mediaError(kind));
+    } finally {
+      if (input.request === request) input.request = null;
+      updateJoin();
+    }
+  }
+  for (const [kind, input] of Object.entries(inputs)) {
+    input.option.addEventListener('change', () => changePreview(kind));
+    input.select.addEventListener('change', () => current ? switchDevice(kind, input.select) : changePreview(kind));
+  }
+  function takePreview() {
+    const tracks = [];
+    for (const [kind,input] of Object.entries(inputs)) {
+      if (input.track) {
+        input.track.onended = null;
+        tracks.push(input.track);
+      }
+      resetPreview(kind, true);
+      input.option.checked = false;
+    }
+    return tracks.length ? new MediaStream(tracks) : null;
+  }
   navigator.mediaDevices?.addEventListener?.('devicechange',()=>void refreshDevices());
   void refreshDevices();
 
@@ -146,6 +348,7 @@
 
   function closeCurrent() {
     const c = current; current = null;clearNetworkStats();
+    if (c && !c.recovery) showCall(false);
     if (c) {
       clearTimeout(c.disconnectTimer?.id);c.disconnectTimer=null;
       for (const pending of c.pending.values()) { clearTimeout(pending.timer); pending.reject(new Error('连接已关闭')); }
@@ -155,10 +358,13 @@
     audioContainer.replaceChildren(); trackList.replaceChildren(); const empty=document.createElement('p');empty.className='track-empty';empty.textContent='加入会议后显示远端轨道。';trackList.append(empty); $('enable-audio').hidden = true; $('refresh-notice').hidden = true;
     if(nvrMode){$('bridge-list').replaceChildren();$('bridge-status').textContent='';$('bridge-video').srcObject=null;$('bridge-video').hidden=true;}
     leave.disabled = true; mute.disabled = true; cameraToggle.disabled = true; share.disabled = true;shareAudio.disabled=false;micDevice.disabled=false;cameraDevice.disabled=false;
-    mute.textContent = '◉ 静音'; mute.setAttribute('aria-pressed', 'false'); cameraToggle.textContent = '◈ 关闭摄像头'; cameraToggle.setAttribute('aria-pressed', 'false'); share.textContent = '▣ 共享屏幕'; join.disabled = false; if(nvrMode)updateRoomControls();
+    $('share-label').textContent = '共享屏幕';
+    share.setAttribute('aria-pressed','false');
+    join.disabled = false;
+    if(nvrMode)updateRoomControls();
   }
-  function renderTracks(snapshot, c) {
-    const members = new Map((snapshot.Participants || []).map((p, index) => [p.ID, p.Name || `成员 ${index + 1}`]));
+  function renderTracks(snapshot, c, participants) {
+    const members = new Map(participants.map((p, index) => [p.ID, p.Name || `成员 ${index + 1}`]));
     const tracks = (snapshot.Publications || []).filter(p => !c.own.has(p.ID));
     trackList.replaceChildren();
     if (!tracks.length) { const empty=document.createElement('p');empty.className='track-empty';empty.textContent='暂无远端轨道。';trackList.append(empty);return; }
@@ -172,19 +378,30 @@
       const enabled=!c.disabledTracks.has(p.ID);button.setAttribute('aria-pressed',String(enabled));
       button.setAttribute('aria-label',`${enabled?'取消订阅':'订阅'} ${title.textContent} ${p.ID.slice(0,8)}`);
       button.textContent=enabled?'取消订阅':'订阅';button.disabled=!c.negotiated;
-      button.addEventListener('click',()=>{if(current!==c)return;if(c.disabledTracks.has(p.ID))c.disabledTracks.delete(p.ID);else c.disabledTracks.add(p.ID);renderTracks(c.snapshot,c);scheduleSync(c);});
+      button.addEventListener('click',()=>{if(current!==c)return;if(c.disabledTracks.has(p.ID))c.disabledTracks.delete(p.ID);else c.disabledTracks.add(p.ID);renderTracks(snapshot,c,participants);scheduleSync(c);});
       row.append(info,button);trackList.append(row);
     }
   }
   function nvrAuth() {
-    let value=sessionStorage.getItem('nvr_auth');
-    if(!value){const username=$('nvr-username').value, password=$('nvr-password').value;if(!username||!password)throw new Error('请输入 NVR 用户名和密码');value=btoa(`${username}:${password}`);}
+    const value = sessionStorage.getItem('nvr_auth');
+    if (!value) {
+      requireLogin();
+      throw new Error('请先登录 NVR');
+    }
     return `Basic ${value}`;
   }
   async function nvrRequest(path,options={},retryBody=false) {
     let response;const authorization=nvrAuth();
     try { response=await fetch(path,{...options,headers:{'Authorization':authorization,'Content-Type':'application/json',...(options.headers||{})},cache:'no-store'}); }
     catch (_) { const err=new Error('网络连接失败');err.network=true;throw err; }
+    if (response.status === 401 && authorization === 'Basic ' + sessionStorage.getItem('nvr_auth')) {
+      sessionStorage.removeItem('nvr_auth');
+      cancelRecovery();
+      closeCurrent();
+      requireLogin();
+    } else if (response.status === 403 && path === '/api/sfu/rooms/' && !options.method) {
+      requireLogin(true);
+    }
     if(!response.ok){const body=await response.json().catch(()=>({}));const err=new Error(body.error||`请求失败 (${response.status})`);err.status=response.status;throw err;}
     if(response.status===204)return null;
     try { return await response.json(); }
@@ -254,10 +471,14 @@
   function updateRoomControls() {
     if(!nvrMode)return;
     const disabled=roomBusy||!!current||!!recovery;
-    if(!current){$('room-title').textContent=$('nvr-room').value||'default';$('room-description').textContent='NVR 房间 · Opus / H.264';}
-    for(const id of ['nvr-room','nvr-room-new','nvr-rooms-refresh','nvr-room-create'])$(id).disabled=disabled;
-    $('nvr-room-close').disabled=disabled||$('nvr-room').value==='default'||!roomGenerations.has($('nvr-room').value);
-    if(roomBusy||recovery)join.disabled=true;else if(!current)join.disabled=false;
+    if (!current) {
+      $('room-title').textContent = $('nvr-room').value || 'default';
+      $('room-description').textContent = 'NVR 房间';
+    }
+    $('nvr-rooms-refresh').disabled = disabled;
+    for(const id of ['nvr-room','nvr-room-new','nvr-room-create'])$(id).disabled=disabled || roomsUnavailable;
+    $('nvr-room-close').disabled=disabled||roomsUnavailable||$('nvr-room').value==='default'||!roomGenerations.has($('nvr-room').value);
+    updateJoin();
   }
   async function loadRooms(selected) {
     const rooms=await nvrRequest('/api/sfu/rooms/');
@@ -278,13 +499,26 @@
       } else if(action==='close') {
         const generation=roomGenerations.get(selected);if(selected==='default'||!generation)throw new Error('请先刷新房间列表');
         await nvrRequest(`/api/sfu/rooms/${encodeURIComponent(selected)}?generation=${encodeURIComponent(generation)}`,{method:'DELETE'});await loadRooms('default');$('nvr-room-status').textContent=`已关闭房间 ${selected}`;
-      } else { await loadRooms(selected);$('nvr-room-status').textContent='房间列表已更新'; }
-    } catch(err){showError(err.message||'房间操作失败');}finally{roomBusy=false;updateRoomControls();}
+      } else { await loadRooms(selected);$('nvr-room-status').textContent=action==='initial'?'':'房间列表已更新'; }
+      roomsUnavailable = false;
+      $('room-actions').open=false;
+    } catch (err) {
+      if (err.status === 503) {
+        roomsUnavailable = true;
+        $('nvr-room-status').textContent = '会议服务暂不可用，请检查 sfu.enabled 配置，服务恢复后刷新房间。';
+      } else {
+        const messages = {409:'房间已存在，请换一个房间名。',404:'房间不存在，请刷新列表。',429:'房间数量已达上限。'};
+        showError(messages[err.status] || err.message || '房间操作失败');
+      }
+    } finally {
+      roomBusy = false;
+      updateRoomControls();
+    }
   }
   if(nvrMode){
-    $('nvr-rooms-refresh').addEventListener('click',()=>void roomAction('refresh'));
+    $('nvr-rooms-refresh').addEventListener('click',()=>roomAction('refresh'));
     $('nvr-room-create').addEventListener('click',()=>void roomAction('create'));
-    $('nvr-room-close').addEventListener('click',()=>void roomAction('close'));
+    $('nvr-room-close').addEventListener('click',()=>{ if(window.confirm('关闭当前房间并断开所有参会者？'))void roomAction('close'); });
     $('nvr-room').addEventListener('change',updateRoomControls);updateRoomControls();
   }
   function renderBridgeTracks(snapshot,c) {
@@ -441,7 +675,7 @@
     // NVR bridge workers use reserved IDs and are not meeting participants.
     const members = [...(snapshot.Participants || [])].filter(p=>!nvrMode||!p.ID.startsWith('bridge_')).sort((a,b)=>a.ID.localeCompare(b.ID));
     const publications = [...(snapshot.Publications || [])].sort((a,b)=>a.ID.localeCompare(b.ID));
-    renderTracks(snapshot,c);
+    renderTracks(snapshot,c,members);
     if(nvrMode) renderBridgeTracks(snapshot,c);
     $('member-count').textContent = `${members.length} 人在线`;
     const signature=JSON.stringify([members.map(p=>[p.ID,p.Name]),publications.map(p=>[p.ID,p.ParticipantID,p.Kind,p.Source,p.Kind==='video'&&c.media.has(p.ID),p.Kind==='video'&&c.own.has(p.ID)])]);
@@ -458,7 +692,12 @@
       for (const p of videoPubs) {
         const tile=document.createElement('div');tile.className='tile video-tile';const media=c.media.get(p.ID);const own=c.own.get(p.ID);
         if (media) tile.append(media); else if (own) {const video=document.createElement('video');video.autoplay=true;video.muted=true;video.playsInline=true;video.srcObject=new MediaStream([own.track]);tile.append(video);} else {const avatar=document.createElement('div');avatar.className='avatar';avatar.textContent=String(index+1).padStart(2,'0');tile.append(avatar);}
-        const label=document.createElement('span');label.className='video-label';label.textContent=`${member.Name||`成员 ${index+1}`} · ${p.Source==='screen'?'屏幕共享':'摄像头'}`;tile.append(label);tiles.append(tile);
+        const label = document.createElement('span');
+        label.className = 'video-label';
+        const name = own ? '我' : member.Name || `成员 ${index+1}`;
+        label.textContent = `${name} · ${p.Source==='screen'?'屏幕共享':'摄像头'}`;
+        tile.append(label);
+        tiles.append(tile);
         if(media)void media.play().catch(()=>{});
       }
     });
@@ -498,7 +737,7 @@
     if(current!==c)return;
     if((c.recovery||(c.negotiated&&c.snapshot?.Generation&&(connectionLost||c.ws?.readyState!==WebSocket.OPEN))) && !err.terminal) {
       const r=c.recovery||{stream:c.stream,roomID:c.roomID,generation:c.snapshot.Generation,disabledTracks:new Set(c.disabledTracks),attempt:0,screenStopped:!!c.screen,hadBridge:nvrMode&&c.bridges.size>0,bridgeCleanup:nvrMode?[...c.bridges.values()].map(bridge=>({context:c,bridge})):[]};
-      c.stream=null;closeCurrent();recovery=r;
+      c.stream=null;c.recovery=r;closeCurrent();recovery=r;
       if(r.attempt<3){
         const delay=1000*2**r.attempt++;
         state(`正在重连 (${r.attempt}/3)`);showError(`连接已断开，正在重连。${r.screenStopped?'屏幕共享已停止，请重连后重新共享。':''}`);
@@ -507,7 +746,7 @@
       }
       cancelRecovery();
     } else { closeCurrent();cancelRecovery(); }
-    state('未连接');showError(`${err.message||'连接失败'}，请重新加入。`);
+    showCall(false);state('未连接');showError(`${err.message||'连接失败'}，请重新加入。`);
   }
   function enqueue(c,work) {
     const next=c.queue.then(async()=>{if(current!==c)throw new Error('连接已关闭');return work();});
@@ -525,17 +764,18 @@
   }
   async function publishTrack(c,track,source) {
     const video=track.kind==='video';const p=await request(c,'publish',{kind:track.kind,source,codec:video?'video/H264':'audio/opus',track_id:track.id});
-    let transceiver,sender;
-    if(video&&source==='camera'){
-      transceiver=c.pc.addTransceiver(track,{direction:'sendrecv',streams:[new MediaStream([track])],sendEncodings:[
+    // ontrack maps each subscription by its recvonly transceiver. A sendrecv
+    // publication could receive that media instead, leaving its tile blank.
+    const init = {direction:'sendonly', streams:[new MediaStream([track])]};
+    if (video && source === 'camera') {
+      init.sendEncodings = [
         {rid:'l',scaleResolutionDownBy:4,maxBitrate:150000},
         {rid:'m',scaleResolutionDownBy:2,maxBitrate:500000},
         {rid:'h',scaleResolutionDownBy:1,maxBitrate:1500000},
-      ]});
-      sender=transceiver?.sender;
-    }else{
-      sender=c.pc.addTrack(track,new MediaStream([track]));transceiver=c.pc.getTransceivers().find(t=>t.sender===sender);
+      ];
     }
+    const transceiver = c.pc.addTransceiver(track, init);
+    const sender = transceiver.sender;
     if(!sender)throw new Error('浏览器无法创建媒体发送器');if(video&&transceiver)preferH264(transceiver);
     c.own.set(p.publication.ID,{track,sender,source});if(c.snapshot)render(c.snapshot,c);return p.publication.ID;
   }
@@ -543,16 +783,45 @@
     const entry=c.own.get(id);if(!entry)return;c.own.delete(id);c.pc.removeTrack(entry.sender);entry.track.stop();await request(c,'unpublish',{publication_id:id});await negotiate(c);if(c.snapshot)render(c.snapshot,c);
   }
   async function connect(retry = null) {
-    if(roomBusy)return;
+    if (roomBusy || roomsUnavailable || inputs.audio.request || inputs.video.request) return;
+    if (nvrMode && !sessionStorage.getItem('nvr_auth')) return requireLogin();
+    if (nvrMode && root.dataset.auth === 'required') return;
     if(retry && recovery!==retry)return;
     if(!retry)cancelRecovery();
     closeCurrent();error.hidden=true;join.disabled=true;micDevice.disabled=true;cameraDevice.disabled=true;state('正在连接');
+    showCall(true);
+    leave.disabled = false;
+    $('room-actions').open = false;
     const c={pending:new Map(),requestID:0,subscribed:new Map(),own:new Map(),media:new Map(),disabledTracks:new Set(retry?.disabledTracks||[]),bridges:new Map(),queue:Promise.resolve(),negotiated:false,syncPending:false,syncRunning:false,disconnectTimer:null,recovery:retry,roomID:retry?.roomID,deviceSelection:{audio:micDevice.value,video:cameraDevice.value}};current=c;if(retry){c.stream=retry.stream;leave.disabled=false;}if(nvrMode)updateRoomControls();
     try {
       if(!nvrMode){const login=await fetch('/session',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({token:token.value})});if(!login.ok)throw new Error('访问口令无效，请检查终端中的口令');if(current!==c)return;}
       if(retry&&c.stream)for(const track of c.stream.getTracks())if(track.readyState==='ended')c.stream.removeTrack(track);
-      if(!retry&&(micOption.checked||cameraOption.checked)){if(!navigator.mediaDevices?.getUserMedia)throw new Error('当前浏览器无法访问媒体设备');c.stream=await navigator.mediaDevices.getUserMedia({audio:micOption.checked?deviceConstraint(micDevice.value):false,video:cameraOption.checked?deviceConstraint(cameraDevice.value):false});if(current!==c){c.stream.getTracks().forEach(t=>t.stop());return;}void refreshDevices();}
-      if(nvrMode){const auth=nvrAuth();const roomID=retry?.roomID||$('nvr-room').value||'default';c.roomID=roomID;const generation=retry?.generation||roomGenerations.get(roomID);const ticket=await nvrRequest('/api/sfu/ticket',{method:'POST',body:JSON.stringify({room_id:roomID,...(generation?{room_generation:generation}:{})})});if(current!==c)return;$('room-title').textContent=roomID;$('room-description').textContent='NVR 房间 · Opus / H.264';sessionStorage.setItem('nvr_auth',auth.slice(6));$('nvr-password').value='';$('nvr-login').hidden=true;c.ticket=ticket.ticket;c.iceServers=ticket.ice_servers||[];}
+      if (!retry) {
+        const audio = micOption.checked, video = cameraOption.checked;
+        c.stream = takePreview();
+        if (!c.stream && (audio || video)) {
+          const stream = await navigator.mediaDevices.getUserMedia({
+            audio:audio && deviceConstraint(micDevice.value),
+            video:video && deviceConstraint(cameraDevice.value)
+          });
+          if (current !== c) {stream.getTracks().forEach(t => t.stop());return;}
+          c.stream = stream;
+          void refreshDevices();
+        }
+      }
+      if (nvrMode) {
+        const roomID = retry?.roomID || $('nvr-room').value || 'default';
+        c.roomID = roomID;
+        const generation = retry?.generation || roomGenerations.get(roomID);
+        const ticket = await nvrRequest('/api/sfu/ticket', {
+          method:'POST',
+          body:JSON.stringify({room_id:roomID, room_generation:generation})
+        });
+        if (current !== c) return;
+        $('room-title').textContent = roomID;
+        c.ticket = ticket.ticket;
+        c.iceServers = ticket.ice_servers || [];
+      }
       await openSocket(c);if(current!==c)return;
       if(retry && c.snapshot.Generation!==retry.generation){const err=new Error('房间已关闭或重新创建');err.terminal=true;throw err;}
       const pc=new RTCPeerConnection({iceServers:c.iceServers||[]});c.pc=pc;if(networkPanel.open)startNetworkStats(c);
@@ -576,14 +845,75 @@
       };
       if(c.stream){for(const track of c.stream.getTracks())if(track.readyState!=='ended')await publishTrack(c,track,track.kind==='audio'?'microphone':'camera');}
       if(!c.stream?.getTracks().length)pc.createDataChannel('control');
-      await negotiate(c);if(current!==c)return;c.negotiated=true;if(c.snapshot)render(c.snapshot,c);leave.disabled=false;mute.disabled=!c.stream?.getAudioTracks().length;cameraToggle.disabled=!c.stream?.getVideoTracks().length;share.disabled=false;micDevice.disabled=!c.stream?.getAudioTracks().length;cameraDevice.disabled=!c.stream?.getVideoTracks().length;for(const [button,track,on,off] of [[mute,c.stream?.getAudioTracks()[0],'◉ 静音','◎ 取消静音'],[cameraToggle,c.stream?.getVideoTracks()[0],'◈ 关闭摄像头','◈ 开启摄像头']])if(track){button.setAttribute('aria-pressed',String(!track.enabled));button.textContent=track.enabled?on:off;}if(retry){recovery=null;c.recovery=null;const notices=[];if(retry.screenStopped)notices.push('请重新开启屏幕共享');if(retry.hadBridge)notices.push('正在检查先前桥接的清理状态');if(notices.length)showError(`已重新连接；${notices.join('；')}。`);void cleanupRecoveredBridges(retry,c);}state(pc.connectionState==='connected'?'媒体连接正常':'正在建立媒体连接',pc.connectionState==='connected');scheduleSync(c);
+      await negotiate(c);if(current!==c)return;c.negotiated=true;if(c.snapshot)render(c.snapshot,c);leave.disabled=false;
+      mute.disabled = cameraToggle.disabled = share.disabled = false;
+      reflectDevice('audio',c.stream?.getAudioTracks()[0]);
+      reflectDevice('video',c.stream?.getVideoTracks()[0]);
+      if(retry){recovery=null;c.recovery=null;const notices=[];if(retry.screenStopped)notices.push('请重新开启屏幕共享');if(retry.hadBridge)notices.push('正在检查先前桥接的清理状态');if(notices.length)showError(`已重新连接；${notices.join('；')}。`);void cleanupRecoveredBridges(retry,c);}state(pc.connectionState==='connected'?'媒体连接正常':'正在建立媒体连接',pc.connectionState==='connected');scheduleSync(c);
     } catch(err){fail(c,err);}
   }
   form.addEventListener('submit',event=>{event.preventDefault();void connect();});
-  leave.addEventListener('click',()=>{cancelRecovery();closeCurrent();state('已离开');tiles.replaceChildren();$('member-count').textContent='0 人在线';});
+  function leaveMeeting() {
+    cancelRecovery();
+    closeCurrent();
+    stopPreview();
+    showCall(false);
+    error.hidden = true;
+    state('已离开');
+    $('member-count').textContent = '0 人在线';
+  }
+  leave.addEventListener('click', leaveMeeting);
   $('refresh').addEventListener('click',()=>void connect());
-  mute.addEventListener('click',()=>{const track=current?.stream?.getAudioTracks()[0];if(!track)return;track.enabled=!track.enabled;mute.setAttribute('aria-pressed',String(!track.enabled));mute.textContent=track.enabled?'◉ 静音':'◎ 取消静音';});
-  cameraToggle.addEventListener('click',()=>{const track=current?.stream?.getVideoTracks()[0];if(!track)return;track.enabled=!track.enabled;cameraToggle.setAttribute('aria-pressed',String(!track.enabled));cameraToggle.textContent=track.enabled?'◈ 关闭摄像头':'◈ 开启摄像头';});
+  function reflectDevice(kind, track) {
+    const audio = kind === 'audio';
+    const button = audio ? mute : cameraToggle;
+    const active = !!track?.enabled;
+    button.setAttribute('aria-pressed', String(!active));
+    const action = audio
+      ? (active ? '静音' : '开启麦克风')
+      : (active ? '关闭摄像头' : '开启摄像头');
+    $(audio ? 'mute-label' : 'camera-toggle-label').textContent = action;
+    button.title = action;
+    inputs[kind].select.disabled = !track;
+  }
+
+  async function toggleDevice(kind) {
+    const c = current;
+    if (!c?.negotiated) return;
+    const existing = c.stream?.getTracks().find(t => t.kind === kind && t.readyState !== 'ended');
+    if (existing) {
+      existing.enabled = !existing.enabled;
+      reflectDevice(kind, existing);
+      return;
+    }
+    const button = kind === 'audio' ? mute : cameraToggle;
+    const input = inputs[kind];
+    button.disabled = true;
+    error.hidden = true;
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({[kind]:deviceConstraint(input.select.value)});
+      if (c !== current) {
+        stream.getTracks().forEach(t => t.stop());
+        return;
+      }
+      const track = stream.getTracks()[0];
+      c.stream ??= new MediaStream([]);
+      c.stream.addTrack(track);
+      await enqueue(c, async () => {
+        await publishTrack(c, track, kind === 'audio' ? 'microphone' : 'camera');
+        await negotiate(c);
+      });
+      if (current !== c) return;
+      reflectDevice(kind, track);
+      void refreshDevices();
+    } catch {
+      if (c === current) showError(mediaError(kind));
+    } finally {
+      if (c === current) button.disabled = false;
+    }
+  }
+  mute.addEventListener('click', () => toggleDevice('audio'));
+  cameraToggle.addEventListener('click', () => toggleDevice('video'));
   share.addEventListener('click',async()=>{
     const c=current;if(!c||!c.negotiated)return;
     if(c.screenSession){share.disabled=true;try{await enqueue(c,()=>c.screenSession?.stop());}catch{}finally{if(current===c)share.disabled=false;}return;}
@@ -600,7 +930,7 @@
         if(c.screenSession!==session)return;
         session.ended=true;stream.getTracks().forEach(t=>t.stop());
         for(const id of [session.audioID,session.videoID])if(id)await removeTrack(c,id);
-        if(c.screenSession===session){c.screenSession=null;c.screen=null;shareAudio.disabled=false;share.textContent='▣ 共享屏幕';}
+        if(c.screenSession===session){c.screenSession=null;c.screen=null;shareAudio.disabled=false;$('share-label').textContent='共享屏幕';share.setAttribute('aria-pressed','false');}
       };
       video.onended=()=>{session.ended=true;if(current===c&&session.videoID)void enqueue(c,session.stop).catch(()=>{});};
       if(audio)audio.onended=()=>{
@@ -618,9 +948,9 @@
         }
         await negotiate(c);
       });
-      if(current===c&&c.screenSession===session&&!session.ended){share.textContent='▣ 停止共享';if(withAudio&&(!audio||session.audioEnded))showError('浏览器未提供屏幕音频，已仅共享画面。');}
+      if(current===c&&c.screenSession===session&&!session.ended){$('share-label').textContent='停止共享';share.setAttribute('aria-pressed','true');if(withAudio&&(!audio||session.audioEnded))showError('浏览器未提供屏幕音频，已仅共享画面。');}
     }catch(err){if(current===c){c.screen?.getTracks().forEach(t=>t.stop());c.screen=null;c.screenSession=null;showError(err.message||'屏幕共享失败');}}finally{if(current===c){share.disabled=false;shareAudio.disabled=!!c.screenSession;}}
   });
   $('enable-audio').addEventListener('click',()=>{for(const audio of audioContainer.querySelectorAll('audio'))void audio.play();$('enable-audio').hidden=true;});
-  window.addEventListener('pagehide',()=>{cancelRecovery();closeCurrent();});
+  window.addEventListener('pagehide', leaveMeeting);
 })();
