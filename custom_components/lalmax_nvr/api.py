@@ -2,12 +2,20 @@
 
 import ipaddress
 import json
+import logging
+from typing import NamedTuple
 from urllib.parse import quote
 
 from aiohttp import BasicAuth, ClientError, ClientSession, ClientTimeout
 from yarl import URL
 
 from .const import CATALOG_PATH
+
+
+class EventCheckpoint(NamedTuple):
+    """All publications for this event ID were delivered."""
+
+    cursor: int
 
 
 class CannotConnect(Exception):
@@ -247,11 +255,13 @@ class NVRClient:
         except (ClientError, TimeoutError):
             return False
 
-    async def events(self):
+    async def events(self, instance_id=None, cursor=None):
         """Read the publication-scoped live feed; None marks a connection."""
         try:
             async with self.session.get(
                 f"{self.url}/{CATALOG_PATH}/events",
+                params={"resume": instance_id} if instance_id else None,
+                headers={"Last-Event-ID": str(cursor)} if cursor is not None else None,
                 auth=self.auth,
                 allow_redirects=False,
                 timeout=ClientTimeout(total=None, sock_connect=15, sock_read=45),
@@ -264,17 +274,37 @@ class NVRClient:
                     raise CannotConnect("NVR event feed unavailable")
                 yield None
                 data = []
+                checkpoint = None
+                event_type = ""
                 async for raw in response.content:
                     line = raw.decode("utf-8").rstrip("\r\n")
                     if not line:
-                        if data:
+                        if event_type == "gap":
+                            logging.getLogger(__name__).warning(
+                                "NVR event history is incomplete. Check the NVR timeline for missed events"
+                            )
+                        elif data:
                             try:
                                 event = json.loads("\n".join(data))
                             except (ValueError, TypeError):
                                 event = None
                             if isinstance(event, dict):
                                 yield event
+                        elif checkpoint is not None:
+                            yield EventCheckpoint(checkpoint)
                         data = []
+                        checkpoint = None
+                        event_type = ""
+                    elif line.startswith("id:"):
+                        value = line[3:].strip()
+                        if (
+                            value.isdecimal()
+                            and len(value) <= 19
+                            and int(value) < 2**63
+                        ):
+                            checkpoint = int(value)
+                    elif line.startswith("event:"):
+                        event_type = line[6:].strip()
                     elif line.startswith("data:"):
                         data.append(line[5:].lstrip(" "))
                         if sum(map(len, data)) > 65536:

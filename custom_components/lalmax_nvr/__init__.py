@@ -7,7 +7,7 @@ from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .api import NVRClient
 from .const import DOMAIN
-from .coordinator import NVRCoordinator
+from .coordinator import NVRCoordinator, event_store
 from .webrtc import NVRWebRTCProvider
 
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
@@ -56,6 +56,11 @@ async def async_unload_entry(hass, entry) -> bool:
         return False
     await entry.runtime_data.async_shutdown()
     return True
+
+
+async def async_remove_entry(hass, entry):
+    """Discard the checkpoint when this NVR is removed."""
+    await event_store(hass, entry).async_remove()
 
 
 async def async_remove_config_entry_device(hass, entry, device) -> bool:
