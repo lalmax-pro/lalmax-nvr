@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/lalmax-pro/lalmax-nvr/internal/sfubridge"
+	"github.com/lalmax-pro/lalmax-nvr/internal/sfuinvite"
 	"github.com/q191201771/lalmax/sfu"
 )
 
@@ -108,8 +109,20 @@ func (a *nvrSFURoomAdmin) CreateRoom(ctx context.Context, principal, id string) 
 		}
 	}
 	a.entries[id] = room
-	return room.Snapshot(), nil
+	snap := room.Snapshot()
+	if a.policy.invites != nil {
+		a.policy.invites.Register(sfuinvite.Key{RoomID: id, Generation: snap.Generation}, principal)
+	}
+	return snap, nil
 }
+
+func (a *nvrSFURoomAdmin) forgetRoom(id, generation string) {
+	delete(a.entries, id)
+	if a.policy != nil && a.policy.invites != nil && id != nvrSFURoom.ID {
+		a.policy.invites.Remove(sfuinvite.Key{RoomID: id, Generation: generation})
+	}
+}
+
 func (a *nvrSFURoomAdmin) CloseRoom(ctx context.Context, principal, id, generation string) error {
 	if err := a.authorize(ctx, principal); err != nil {
 		return err
@@ -131,7 +144,7 @@ func (a *nvrSFURoomAdmin) CloseRoom(ctx context.Context, principal, id, generati
 		a.mu.Unlock()
 		return err
 	}
-	delete(a.entries, id)
+	a.forgetRoom(id, generation)
 	a.mu.Unlock()
 	if a.bridges != nil {
 		return a.bridges.remove(ctx, room)
@@ -144,10 +157,11 @@ func (a *nvrSFURoomAdmin) closeAll() error {
 	a.closed = true
 	var result error
 	for id, room := range a.entries {
-		if err := a.manager.Close(sfu.Key{Namespace: nvrSFURoom.Namespace, ID: id}, room.Snapshot().Generation); err != nil {
+		snap := room.Snapshot()
+		if err := a.manager.Close(snap.Key, snap.Generation); err != nil {
 			result = err
 		}
-		delete(a.entries, id)
+		a.forgetRoom(id, snap.Generation)
 	}
 	return result
 }
@@ -176,7 +190,7 @@ func (a *nvrSFURoomAdmin) collectIdle(ctx context.Context, ttl time.Duration) er
 			continue
 		}
 		if collected {
-			delete(a.entries, id)
+			a.forgetRoom(id, snap.Generation)
 			removed = append(removed, room)
 		}
 	}

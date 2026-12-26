@@ -1,21 +1,27 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"crypto/rand"
+	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
+	"github.com/gorilla/websocket"
 	"github.com/lalmax-pro/lalmax-nvr/internal/media"
 	"github.com/lalmax-pro/lalmax-nvr/internal/model"
 	"github.com/lalmax-pro/lalmax-nvr/internal/sfubridge"
+	"github.com/lalmax-pro/lalmax-nvr/internal/sfuinvite"
 	"github.com/pion/interceptor"
 	"github.com/pion/interceptor/pkg/twcc"
 	"github.com/pion/rtcp"
@@ -63,6 +69,7 @@ type nvrSFUPolicy struct {
 	app        *App
 	generation string
 	rooms      *sfu.Manager
+	invites    *sfuinvite.Store
 }
 
 // Only registered SFU outputs use a shared RTP sender-report clock. Other
@@ -117,6 +124,36 @@ func (p *nvrSFUPolicy) check(ctx context.Context, principal string) error {
 		return errors.New("unauthorized")
 	}
 }
+
+const nvrSFUGuestPrefix = "guest:"
+
+// Guest principals never inherit administrative access, even if the applicant
+// is an administrator. Re-read both the grant and account on every check.
+func (p *nvrSFUPolicy) guest(ctx context.Context, id string, key sfuinvite.Key) (sfuinvite.Grant, error) {
+	if p.invites == nil || key.RoomID == nvrSFURoom.ID {
+		return sfuinvite.Grant{}, sfuinvite.ErrDenied
+	}
+	grant, err := p.invites.Check(id)
+	if err != nil {
+		return sfuinvite.Grant{}, err
+	}
+	if grant.Key != key || grant.UserID <= 0 || (grant.Role != "viewer" && grant.Role != "member") {
+		return sfuinvite.Grant{}, sfuinvite.ErrDenied
+	}
+	user, err := p.app.db.GetUserByID(ctx, grant.UserID)
+	if err != nil || user == nil || !user.Enabled || !user.Role.IsValid() {
+		return sfuinvite.Grant{}, sfuinvite.ErrDenied
+	}
+	return grant, nil
+}
+
+func (p *nvrSFUPolicy) checkIdentity(ctx context.Context, id signaling.Identity) error {
+	if !strings.HasPrefix(id.Principal, nvrSFUGuestPrefix) {
+		return p.check(ctx, id.Principal)
+	}
+	return p.Authorize(ctx, access.Request{Principal: id.Principal, Room: id.Room, RoomGeneration: id.RoomGeneration, ParticipantID: id.Participant.ID, Operation: access.Join})
+}
+
 func (p *nvrSFUPolicy) Authorize(ctx context.Context, r access.Request) error {
 	validRoom := r.Room == nvrSFURoom && r.RoomGeneration == p.generation
 	if p.rooms != nil {
@@ -126,7 +163,21 @@ func (p *nvrSFUPolicy) Authorize(ctx context.Context, r access.Request) error {
 	if !validRoom || r.ParticipantID == "" {
 		return errors.New("scope denied")
 	}
-	if err := p.check(ctx, r.Principal); err != nil {
+	if id, guest := strings.CutPrefix(r.Principal, nvrSFUGuestPrefix); guest {
+		if id != r.ParticipantID || r.Operation == access.ManageBridge {
+			return sfuinvite.ErrDenied
+		}
+		grant, err := p.guest(ctx, id, sfuinvite.Key{RoomID: r.Room.ID, Generation: r.RoomGeneration})
+		if err != nil {
+			return err
+		}
+		if grant.Role == "viewer" && (r.Operation == access.Publish || r.Operation == access.Unpublish) {
+			return sfuinvite.ErrDenied
+		}
+		if r.Operation == access.Publish && r.Source != "microphone" && r.Source != "camera" {
+			return sfuinvite.ErrDenied
+		}
+	} else if err := p.check(ctx, r.Principal); err != nil {
 		return err
 	}
 	switch r.Operation {
@@ -289,7 +340,7 @@ func newNVRSFURuntime(a *App) (*nvrSFURuntime, error) {
 	if err != nil {
 		return nil, err
 	}
-	policy := &nvrSFUPolicy{app: a, generation: room.Snapshot().Generation, rooms: rooms}
+	policy := &nvrSFUPolicy{app: a, generation: room.Snapshot().Generation, rooms: rooms, invites: sfuinvite.New()}
 	roomAdmin := newNVRSFURoomAdmin(rooms, room, policy)
 	server := embedded.Server()
 	newRegistry := func(ctx context.Context, target *sfu.Room) (nvrRoomBridge, error) {
@@ -365,26 +416,48 @@ func newNVRSFURuntime(a *App) (*nvrSFURuntime, error) {
 	}}
 	tickets := newNVRSFUTickets(policy)
 	tickets.resolveRoom = roomAdmin.resolve
-	type identityKey struct{}
-	handler := &signaling.Handler{Rooms: rooms, Policy: policy, CheckOrigin: nvrSFUOrigin, Authenticate: func(r *http.Request) (signaling.Identity, error) {
-		identity, ok := r.Context().Value(identityKey{}).(signaling.Identity)
-		if !ok {
-			return signaling.Identity{}, errors.New("unauthorized")
-		}
-		return identity, nil
-	}, NewSessionNegotiator: factory.NewNegotiator, Filter: func(ctx context.Context, id signaling.Identity, snapshot sfu.Snapshot) (sfu.Snapshot, error) {
-		if err := policy.check(ctx, id.Principal); err != nil {
-			return sfu.Snapshot{}, err
-		}
-		return snapshot, nil
-	}}
-	guarded := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	guarded := newNVRSFUSignaling(policy, tickets, factory.NewNegotiator)
+	return &nvrSFURuntime{rooms: rooms, room: room, roomAdmin: roomAdmin, registry: registry, signal: guarded, tickets: tickets, policy: policy, engine: embedded, server: server, idleTimeout: idleTimeout}, nil
+}
+
+// The signaling handler upgrades only after the room has admitted this
+// participant. Failed joins and rejected handshakes must not enable admission.
+type nvrSFUHostWriter struct {
+	http.ResponseWriter
+	joined func() func()
+	leave  func()
+}
+
+func (w *nvrSFUHostWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	conn, rw, err := http.NewResponseController(w.ResponseWriter).Hijack()
+	if err == nil {
+		w.leave = w.joined()
+	}
+	return conn, rw, err
+}
+
+// Signaling normally joins the room before upgrading. Validate a retry first
+// so an ordinary HTTP request or malformed handshake cannot evict a live guest.
+func nvrSFUGuestHandshake(w http.ResponseWriter, r *http.Request) bool {
+	_, ok := w.(http.Hijacker)
+	key, err := base64.StdEncoding.DecodeString(r.Header.Get("Sec-WebSocket-Key"))
+	return ok && r.Method == http.MethodGet && r.ProtoMajor == 1 && r.ProtoMinor == 1 && r.ContentLength == 0 &&
+		websocket.IsWebSocketUpgrade(r) && r.Header.Get("Sec-WebSocket-Version") == "13" && err == nil && len(key) == 16
+}
+
+func newNVRSFUSignaling(policy *nvrSFUPolicy, tickets *nvrSFUTickets, negotiate signaling.SessionNegotiatorFactory) http.Handler {
+	type guestSession struct {
+		cancel context.CancelFunc
+		done   chan struct{}
+	}
+	var guests sync.Map // grant principal -> *guestSession
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !nvrSFUOrigin(r) {
 			http.Error(w, "forbidden", http.StatusForbidden)
 			return
 		}
-		query := r.URL.Query()
-		if len(query) != 1 || len(query["ticket"]) != 1 {
+		query, err := url.ParseQuery(r.URL.RawQuery)
+		if err != nil || len(query) != 1 || len(query["ticket"]) != 1 {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
 		}
@@ -395,6 +468,35 @@ func newNVRSFURuntime(a *App) (*nvrSFURuntime, error) {
 		}
 		ctx, cancel := context.WithCancel(r.Context())
 		defer cancel()
+		if strings.HasPrefix(identity.Principal, nvrSFUGuestPrefix) {
+			if !nvrSFUGuestHandshake(w, r) || ctx.Err() != nil {
+				http.Error(w, "invalid websocket upgrade", http.StatusBadRequest)
+				return
+			}
+			// A lost network connection can leave the old socket open. The old
+			// handler owns room membership until ServeHTTP has returned.
+			next := &guestSession{cancel: cancel, done: make(chan struct{})}
+			if previous, loaded := guests.LoadOrStore(identity.Principal, next); loaded {
+				old := previous.(*guestSession)
+				old.cancel()
+				select {
+				case <-old.done:
+					if _, lost := guests.LoadOrStore(identity.Principal, next); lost {
+						http.Error(w, "another reconnect in progress", http.StatusConflict)
+						return
+					}
+				case <-ctx.Done():
+					return
+				case <-time.After(2 * time.Second):
+					http.Error(w, "previous session closing", http.StatusServiceUnavailable)
+					return
+				}
+			}
+			defer func() {
+				guests.Delete(identity.Principal)
+				close(next.done)
+			}()
+		}
 		go func() {
 			ticker := time.NewTicker(5 * time.Second)
 			defer ticker.Stop()
@@ -404,7 +506,7 @@ func newNVRSFURuntime(a *App) (*nvrSFURuntime, error) {
 					return
 				case <-ticker.C:
 					checkCtx, done := context.WithTimeout(ctx, 2*time.Second)
-					err := policy.check(checkCtx, identity.Principal)
+					err := policy.checkIdentity(checkCtx, identity)
 					done()
 					if err != nil {
 						cancel()
@@ -413,9 +515,29 @@ func newNVRSFURuntime(a *App) (*nvrSFURuntime, error) {
 				}
 			}
 		}()
-		handler.ServeHTTP(w, r.WithContext(context.WithValue(ctx, identityKey{}, identity)))
+		if policy.invites != nil && identity.Room != nvrSFURoom && !strings.HasPrefix(identity.Principal, nvrSFUGuestPrefix) {
+			key := sfuinvite.Key{RoomID: identity.Room.ID, Generation: identity.RoomGeneration}
+			host := &nvrSFUHostWriter{ResponseWriter: w, joined: func() func() { return policy.invites.HostJoined(key, identity.Principal) }}
+			defer func() {
+				if host.leave != nil {
+					host.leave()
+				}
+			}()
+			w = host
+		}
+		handler := signaling.Handler{
+			Rooms: policy.rooms, Policy: policy, CheckOrigin: nvrSFUOrigin,
+			Authenticate:         func(*http.Request) (signaling.Identity, error) { return identity, nil },
+			NewSessionNegotiator: negotiate,
+			Filter: func(ctx context.Context, id signaling.Identity, snapshot sfu.Snapshot) (sfu.Snapshot, error) {
+				if err := policy.checkIdentity(ctx, id); err != nil {
+					return sfu.Snapshot{}, err
+				}
+				return snapshot, nil
+			},
+		}
+		handler.ServeHTTP(w, r.WithContext(ctx))
 	})
-	return &nvrSFURuntime{rooms: rooms, room: room, roomAdmin: roomAdmin, registry: registry, signal: guarded, tickets: tickets, policy: policy, engine: embedded, server: server, idleTimeout: idleTimeout}, nil
 }
 
 // Start monitors account revocation and embedded media server replacement.
