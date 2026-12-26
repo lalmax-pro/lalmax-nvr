@@ -13,11 +13,11 @@
   let deviceRefresh = 0;
   let roomBusy = false;
   let roomsUnavailable = false;
-  let roomGenerations = new Map();
+  let roomInfo = new Map();
 
   function deviceConstraint(id) { return id ? {deviceId:{exact:id}} : true; }
   async function refreshDevices() {
-    if(!navigator.mediaDevices?.enumerateDevices)return;
+    if (!canCapture() || !navigator.mediaDevices?.enumerateDevices) return;
     const request=++deviceRefresh;
     try {
       const devices=await navigator.mediaDevices.enumerateDevices();
@@ -32,6 +32,7 @@
   }
 
   async function switchDevice(kind,select) {
+    if (!canCapture()) return;
     const c=current;
     if(!c?.negotiated)return;
     const source=kind==='audio'?'microphone':'camera';
@@ -71,10 +72,145 @@
     } finally { if (stillActive()) select.disabled = false; }
   }
   const root = document.documentElement;
+  const inviteStorage = 'sfu_pending_invite';
+  function readInvitation() {
+    if (!nvrMode || typeof location === 'undefined' || typeof location.hash !== 'string') return null;
+    const pending = sessionStorage.getItem(inviteStorage);
+    if (pending) sessionStorage.removeItem(inviteStorage);
+    const fragment = location.hash.startsWith('#invite=');
+    if (!fragment && !pending) return null;
+    const token = fragment ? location.hash.slice(8) : pending;
+    if (fragment) history.replaceState(null, '', location.pathname);
+    root.dataset.admission = 'loading';
+    return {token, version:0, status:'loading'};
+  }
+  const admission = readInvitation();
+
+  function canCapture() {
+    return !admission || admission.role === 'member';
+  }
+  function showAdmission(status, message, role = '') {
+    admission.status = root.dataset.admission = status;
+    admission.role = root.dataset.role = role;
+    $('admission-status').textContent = message;
+    $('admission-apply').hidden = !['ready','retry'].includes(status);
+    $('admission-apply').textContent = status === 'retry' ? '重新检查邀请' : '申请加入';
+    $('admission-cancel').hidden = !['pending','approved'].includes(status);
+    $('admission-cancel').textContent = status === 'approved' ? '放弃入会' : '取消申请';
+    $('room-description').textContent = role === 'member' ? '成员' : '仅观看';
+    updateJoin();
+  }
+  function admissionError(code) {
+    return ({
+      400:'邀请格式无效，请联系主持人获取新链接。',
+      403:'当前账号无法使用此邀请，请联系主持人。',
+      404:'会议已关闭，请联系主持人获取新邀请。',
+      409:'主持人暂离，请稍后再申请。',
+      410:'邀请已失效或会议已结束，请联系主持人获取新邀请。',
+      429:'申请过于频繁，请稍后重试。',
+      503:'会议服务暂不可用，请稍后重试。'
+    })[code] || '无法连接会议服务，请稍后重试。';
+  }
+  function admissionKey() {
+    return {id:admission.id, client:admission.client};
+  }
+  function admissionPost(action, data, keepalive = false) {
+    return roomRequest('/api/sfu/admission/' + action, {method:'POST', body:JSON.stringify(data), keepalive});
+  }
+  function stopAdmissionPoll() {
+    clearTimeout(admission.timer);
+    admission.version++;
+  }
+  async function checkInvitation() {
+    stopAdmissionPoll();
+    const version = admission.version;
+    if (!/^[a-f0-9]{64}$/.test(admission.token)) return showAdmission('expired', admissionError(400));
+    showAdmission('loading', '正在检查邀请…');
+    try {
+      const room = await admissionPost('preview', {token:admission.token});
+      if (version !== admission.version) return;
+      admission.room = room;
+      $('admission-title').textContent = $('room-title').textContent = room.title || room.room_id;
+      $('admission-host').textContent = '邀请人 · ' + room.host_name;
+      showAdmission('ready', '申请通过后，由你确认加入会议。');
+    } catch (err) {
+      if (version !== admission.version) return;
+      showAdmission([400,403,404,410].includes(err.status) ? 'expired' : 'retry', admissionError(err.status));
+    }
+  }
+  async function requestAdmission(action) {
+    stopAdmissionPoll();
+    const version = admission.version;
+    let data;
+    if (action === 'apply') {
+      if (!admission.client) {
+        const bytes = crypto.getRandomValues(new Uint8Array(32));
+        admission.client = Array.from(bytes, byte => byte.toString(16).padStart(2,'0')).join('');
+      }
+      data = {token:admission.token, client:admission.client};
+      showAdmission('loading', '正在提交申请…');
+    } else {
+      data = admissionKey();
+    }
+    try {
+      const result = await admissionPost(action, data);
+      if (version !== admission.version) return;
+      admission.id = result.id;
+      if (result.status === 'approved' && ['member','viewer'].includes(result.role)) {
+        stopPreview();
+        const role = result.role === 'viewer' ? '仅观看' : '成员，可使用麦克风和摄像头';
+        showAdmission('approved', '申请已通过 · ' + role, result.role);
+        if (canCapture()) void refreshDevices();
+        return;
+      }
+      if (result.status === 'denied') return showAdmission('denied','主持人已拒绝本次申请。');
+      if (result.status !== 'pending') return showAdmission('expired', admissionError(410));
+      showAdmission('pending','申请编号 ' + result.id.slice(0,6) + '，等待主持人批准…');
+    } catch (err) {
+      if (version !== admission.version) return;
+      if ([400,403,404,410].includes(err.status)) return showAdmission('expired', admissionError(err.status));
+      if (action === 'apply') return showAdmission('ready', admissionError(err.status));
+      showAdmission('pending','暂时无法获取审批状态，正在重试…');
+    }
+    admission.timer = setTimeout(() => requestAdmission('status'), 3000);
+  }
+  async function cancelAdmission(leaving) {
+    stopAdmissionPoll();
+    if (!admission.id || !['pending','approved'].includes(admission.status)) return;
+    const version = admission.version;
+    stopPreview();
+    showAdmission('loading','正在取消…');
+    try {
+      await admissionPost('cancel', admissionKey(), leaving);
+    } catch (err) {
+      if (version !== admission.version) return;
+      if (!leaving) return requestAdmission('status');
+      admission.id = admission.client = null;
+      return showAdmission('retry','已离开会议，未能确认授权是否已取消。');
+    }
+    if (version !== admission.version) return;
+    admission.id = admission.client = null;
+    showAdmission('ready', leaving ? '已离开会议，重新入会需再次申请。' : '已取消申请。');
+  }
+  if (admission) {
+    $('stage-title').textContent = '会议邀请';
+    $('nvr-login-link').addEventListener('click', () => {
+      if (/^[a-f0-9]{64}$/.test(admission.token)) sessionStorage.setItem(inviteStorage, admission.token);
+    });
+    $('admission-apply').addEventListener('click', () => {
+      if (admission.status === 'retry') return checkInvitation();
+      if (admission.status === 'ready') return requestAdmission('apply');
+    });
+    $('admission-cancel').addEventListener('click', () => cancelAdmission(false));
+  }
+
   const drawer = $('drawer');
   const panels = {tracks:'成员与轨道', devices:'设备设置', network:'网络诊断', bridges:'我的桥接'};
+  if (nvrMode && !admission) panels.invites = '邀请与审批';
   let opened = '';
   function setDrawer(name) {
+    if (name === 'invites' && !current?.host) return;
+    if ((name === 'bridges' && admission) || (name === 'devices' && !canCapture())) return;
     const previous = opened;
     opened = name;
     for (const id of Object.keys(panels)) {
@@ -87,6 +223,7 @@
       $('drawer-title').textContent = panels[name];
       $('drawer-close').focus();
       if (name === 'bridges') void manageBridges();
+      if (name === 'invites' && current.link && !current.qr) void showInviteQR(current);
     } else if (previous) {
       $('open-' + previous).focus();
     }
@@ -136,6 +273,11 @@
   applyTheme();
 
   function requireLogin(forbidden = false) {
+    if (admission) {
+      stopAdmissionPoll();
+      admission.role = root.dataset.role = '';
+      admission.id = admission.client = null;
+    }
     root.dataset.auth = 'required';
     $('nvr-login-message').textContent = forbidden
       ? '当前账号没有会议权限，请返回 NVR 并切换到超级管理员账号。'
@@ -148,6 +290,9 @@
   if (nvrMode) {
     token.required = false;
     token.disabled = true;
+    window.addEventListener('hashchange', () => {
+      if (location.hash.startsWith('#invite=')) location.reload();
+    });
     window.addEventListener('pageshow', async () => {
       const encoded = sessionStorage.getItem('nvr_auth');
       if (!encoded) return requireLogin();
@@ -159,6 +304,7 @@
       }
       applyTheme();
       root.dataset.auth = 'ready';
+      if (admission) return checkInvitation();
       await roomAction('initial');
     });
   }
@@ -245,6 +391,7 @@
     }
   }
   async function changePreview(kind) {
+    if (!canCapture()) return;
     const input = inputs[kind];
     if (current || recovery) return;
     resetPreview(kind);
@@ -393,6 +540,7 @@
     const c = current; current = null;clearNetworkStats();
     if (c && !c.recovery) showCall(false);
     if (c) {
+      if (c.host) stopInvites(c);
       c.ticketRequest?.abort();
       clearTimeout(c.disconnectTimer?.id);c.disconnectTimer=null;
       for (const pending of c.pending.values()) { clearTimeout(pending.timer); pending.reject(new Error('连接已关闭')); }
@@ -466,6 +614,7 @@
     }
     if(!response.ok){const body=await response.json().catch(()=>({}));const err=new Error(body.error||`请求失败 (${response.status})`);err.status=response.status;throw err;}
     if(response.status===204)return null;
+    if(path==='/api/sfu/invites/qr')return response.blob();
     try { return await response.json(); }
     catch (err) { if(!retryBody)throw err;const failure=new Error('网络连接失败');failure.network=true;throw failure; }
   }
@@ -529,7 +678,7 @@
     } catch(err) { message.textContent=err.message||'桥接管理失败，请重试。'; }
     finally { bridgeManagementBusy=false;refresh.disabled=false;for(const button of list.querySelectorAll('button'))button.disabled=false; }
   }
-  if(nvrMode)$('bridge-management-refresh').addEventListener('click',()=>void manageBridges());
+  if(nvrMode && !admission)$('bridge-management-refresh').addEventListener('click',()=>void manageBridges());
   async function roomRequest(path, options = {}, controller = new AbortController()) {
     const timer = setTimeout(() => controller.abort(), 10000);
     try {
@@ -545,37 +694,187 @@
       clearTimeout(timer);
     }
   }
+  function invitePost(c, action, fields = {}) {
+    const body = {room_id:c.roomID, generation:c.snapshot.Generation, ...fields};
+    return roomRequest('/api/sfu/invites/' + action, {method:'POST', body:JSON.stringify(body)});
+  }
+  function clearInviteLink(c) {
+    c.link = null;
+    $('invite-result').hidden = $('invite-qr').hidden = true;
+    $('invite-link').value = '';
+    if (c.qr) {
+      URL.revokeObjectURL(c.qr);
+      c.qr = null;
+      $('invite-qr').removeAttribute('src');
+    }
+  }
+  function stopInvites(c) {
+    clearTimeout(c.inviteTimer);
+    clearInviteLink(c);
+    $('open-invites').hidden = $('invite-count').hidden = $('invite-active').hidden = true;
+    $('invite-issue').disabled = true;
+    $('invite-pending').replaceChildren();
+    $('invite-queue-status').textContent = $('invite-status').textContent = '';
+    if (opened === 'invites') setDrawer('');
+  }
+  function showInviteLink(c, link) {
+    clearInviteLink(c);
+    c.link = link;
+    $('invite-link').value = location.origin + '/sfu-meet/#invite=' + link.token;
+    $('invite-result').hidden = false;
+    if (opened === 'invites') void showInviteQR(c);
+  }
+  function showInviteExpiry(c, expires) {
+    // A reconnect can restore an in-memory link only if the queue still confirms it.
+    if (c.recoveredLink) {
+      if (c.recoveredLink.expires_at === expires) showInviteLink(c, c.recoveredLink);
+      c.recoveredLink = null;
+    }
+    if (c.link && c.link.expires_at !== expires) {
+      clearInviteLink(c);
+      $('invite-status').textContent = '原邀请已失效。';
+    }
+    $('invite-active').hidden = !expires;
+    $('invite-issue').disabled = $('invite-minutes').disabled = !!expires;
+    if (expires) {
+      const until = new Date(expires).toLocaleTimeString('zh-CN');
+      $('invite-expiry').textContent = '邀请有效至 ' + until + (c.link ? '' : '，可撤销后重新生成链接。');
+    }
+  }
+  function renderPending(c, pending) {
+    $('invite-count').hidden = !pending.length;
+    $('invite-count').textContent = String(pending.length);
+    const ids = pending.map(item => item.id).join(',');
+    if (ids === c.pendingIDs) return;
+    c.pendingIDs = ids;
+    $('invite-pending').replaceChildren(...pending.map(item => {
+      const row = document.createElement('div');
+      const name = document.createElement('p');
+      name.textContent = item.name + ' · ' + item.id.slice(0,6);
+      const actions = document.createElement('div');
+      actions.className = 'field-row';
+      for (const [decision, label] of [['member','允许加入'],['viewer','仅观看'],['deny','拒绝']]) {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.dataset.decision = decision;
+        button.textContent = label;
+        button.addEventListener('click', () => editInvite(c, 'decide', {id:item.id, decision}));
+        actions.append(button);
+      }
+      row.append(name, actions);
+      return row;
+    }));
+  }
+  async function refreshInvites(c) {
+    clearTimeout(c.inviteTimer);
+    const version = ++c.inviteVersion;
+    try {
+      const queue = await invitePost(c, 'queue');
+      if (c !== current || version !== c.inviteVersion) return;
+      showInviteExpiry(c, queue.expires_at);
+      const pending = queue.pending || [];
+      renderPending(c, pending);
+      $('invite-queue-status').textContent = pending.length ? pending.length + ' 人等待审批' : '暂无申请';
+    } catch (err) {
+      if (c !== current || version !== c.inviteVersion) return;
+      $('invite-queue-status').textContent = '暂时无法刷新申请，正在重试…';
+    }
+    c.inviteTimer = setTimeout(() => refreshInvites(c), 3000);
+  }
+  async function showInviteQR(c) {
+    const link = c.link;
+    if (c.loadingQR === link) return;
+    c.loadingQR = link;
+    try {
+      const blob = await invitePost(c, 'qr', {token:link.token, origin:location.origin});
+      if (c !== current || link !== c.link) return;
+      c.qr = URL.createObjectURL(blob);
+      $('invite-qr').src = c.qr;
+      $('invite-qr').hidden = false;
+    } catch (err) {
+      if (current === c && link === c.link) $('invite-status').textContent = '无法生成二维码，请复制链接。';
+    } finally {
+      if (c.loadingQR === link) c.loadingQR = null;
+    }
+  }
+  async function editInvite(c, action, fields) {
+    if (!c?.host || c !== current || c.editingInvite) return;
+    clearTimeout(c.inviteTimer);
+    c.inviteVersion++;
+    c.editingInvite = true;
+    $('invite-status').textContent = '正在处理…';
+    try {
+      const result = await invitePost(c, action, fields);
+      if (c !== current) return;
+      if (action === 'issue') {
+        showInviteLink(c, result);
+        showInviteExpiry(c, result.expires_at);
+        $('invite-status').textContent = '离开会议后无法再次查看链接，请及时复制。';
+      } else if (action === 'revoke') {
+        clearInviteLink(c);
+        showInviteExpiry(c, null);
+        $('invite-status').textContent = '已撤销邀请。';
+      } else {
+        $('invite-status').textContent = '已处理申请。';
+      }
+    } catch (err) {
+      if (c === current) $('invite-status').textContent = [409,410].includes(err.status) ? '邀请或申请已失效。' : '操作失败，请稍后重试。';
+    } finally {
+      c.editingInvite = false;
+      if (c === current) void refreshInvites(c);
+    }
+  }
+  if (nvrMode && !admission) {
+    $('invite-issue').addEventListener('click', () => editInvite(current, 'issue', {minutes:Number($('invite-minutes').value)}));
+    $('invite-revoke').addEventListener('click', () => editInvite(current, 'revoke'));
+    $('invite-copy').addEventListener('click', async () => {
+      const c = current, link = c?.link;
+      if (!link) return;
+      try {
+        await navigator.clipboard.writeText($('invite-link').value);
+        if (c === current && link === c.link) $('invite-status').textContent = '已复制邀请链接。';
+      } catch {
+        if (c !== current || link !== c.link) return;
+        $('invite-link').select();
+        $('invite-status').textContent = '已选中链接，请手动复制。';
+      }
+    });
+  }
+
   function roomBlocked() {
-    return roomBusy || roomsUnavailable || (roomGenerations.size > 0 && !roomGenerations.has($('nvr-room').value));
+    if (admission) return admission.status !== 'approved';
+    return roomBusy || roomsUnavailable || (roomInfo.size > 0 && !roomInfo.has($('nvr-room').value));
   }
   function updateRoomControls() {
     if(!nvrMode)return;
+    if (admission) return updateJoin();
     const disabled=roomBusy||!!current||!!recovery;
     if (!current) {
-      $('room-title').textContent = $('nvr-room').value || 'default';
-      $('room-description').textContent = 'NVR 房间';
+      const room = roomInfo.get($('nvr-room').value);
+      $('room-title').textContent = room?.title || $('nvr-room').value || 'default';
+      $('room-description').textContent = room?.host ? '主持人' : 'NVR 房间';
     }
     $('nvr-rooms-refresh').disabled = disabled;
-    for(const id of ['nvr-room','nvr-room-new','nvr-room-create'])$(id).disabled=disabled || roomsUnavailable;
-    $('nvr-room-close').disabled=disabled||roomsUnavailable||$('nvr-room').value==='default'||!roomGenerations.has($('nvr-room').value);
+    for(const id of ['nvr-room','nvr-room-title','nvr-room-new','nvr-room-create'])$(id).disabled=disabled || roomsUnavailable;
+    $('nvr-room-close').disabled=disabled||roomsUnavailable||$('nvr-room').value==='default'||!roomInfo.has($('nvr-room').value);
     updateJoin();
   }
   async function loadRooms(selected, generation) {
     const rooms = await roomRequest('/api/sfu/rooms/');
     if (!Array.isArray(rooms)) throw new Error('房间列表无效');
-    const generations = new Map();
+    const byID = new Map();
     const options = rooms.map(room => {
       if (typeof room.id !== 'string' || !room.id || typeof room.generation !== 'string' || !room.generation) {
         throw new Error('房间列表无效');
       }
-      generations.set(room.id,room.generation);
+      byID.set(room.id,room);
       const option = document.createElement('option');
       option.value = room.id;
-      option.textContent = `${room.id} · ${room.participants} 人`;
+      option.textContent = `${room.title && room.title !== room.id ? room.title + ' (' + room.id + ')' : room.id} · ${room.participants} 人`;
       return option;
     });
-    if (!generations.has('default')) throw new Error('默认房间不可用');
-    if (!generations.has(selected) || (generation && generations.get(selected) !== generation)) {
+    if (!byID.has('default')) throw new Error('默认房间不可用');
+    if (!byID.has(selected) || (generation && byID.get(selected)?.generation !== generation)) {
       const placeholder = document.createElement('option');
       selected = '';
       placeholder.value = '';
@@ -583,7 +882,7 @@
       placeholder.textContent = '请选择会议房间';
       options.unshift(placeholder);
     }
-    roomGenerations = generations;
+    roomInfo = byID;
     $('nvr-room').replaceChildren(...options);
     $('nvr-room').value = selected;
   }
@@ -595,17 +894,19 @@
     const status = $('nvr-room-status');
     let loading = false;
     try {
-      let selected = $('nvr-room').value || (roomGenerations.size ? '' : 'default');
-      let generation = roomGenerations.get(selected);
+      let selected = $('nvr-room').value || (roomInfo.size ? '' : 'default');
+      let generation = roomInfo.get(selected)?.generation;
       let message = action === 'initial' ? '' : '房间列表已更新';
       if (action === 'create') {
         const id = $('nvr-room-new').value.trim();
-        if (!/^[A-Za-z0-9_-]{1,64}$/.test(id)) throw new Error('房间 ID 只能包含 1–64 个字母、数字、下划线或连字符');
-        const created = await roomRequest('/api/sfu/rooms/',{method:'POST',body:JSON.stringify({id})});
-        $('nvr-room-new').value = '';
-        selected = id;
+        const title = $('nvr-room-title').value.trim();
+        if (!id && !title) throw new Error('请填写会议标题或房间 ID');
+        if (id && !/^[A-Za-z0-9_-]{1,64}$/.test(id)) throw new Error('房间 ID 只能包含 1–64 个字母、数字、下划线或连字符');
+        const created = await roomRequest('/api/sfu/rooms/',{method:'POST',body:JSON.stringify({id:id || undefined, title:title || undefined})});
+        $('nvr-room-new').value = $('nvr-room-title').value = '';
+        selected = created.id || id;
         generation = created.generation;
-        message = `已创建房间 ${id}`;
+        message = `已创建房间 ${title || id}`;
       } else if (action === 'close') {
         if (selected === 'default' || !generation) throw new Error('请先刷新房间列表');
         await roomRequest(`/api/sfu/rooms/${encodeURIComponent(selected)}?generation=${encodeURIComponent(generation)}`,{method:'DELETE'});
@@ -633,7 +934,7 @@
       updateRoomControls();
     }
   }
-  if(nvrMode){
+  if(nvrMode && !admission){
     $('nvr-rooms-refresh').addEventListener('click',()=>roomAction('refresh'));
     $('nvr-room-create').addEventListener('click',()=>void roomAction('create'));
     $('nvr-room-close').addEventListener('click',()=>{ if(window.confirm('关闭当前房间并断开所有参会者？'))void roomAction('close'); });
@@ -798,7 +1099,7 @@
     const members = [...(snapshot.Participants || [])].filter(p=>!nvrMode||!p.ID.startsWith('bridge_')).sort((a,b)=>a.ID.localeCompare(b.ID));
     const publications = [...(snapshot.Publications || [])].sort((a,b)=>a.ID.localeCompare(b.ID));
     renderTracks(snapshot,c,members);
-    if(nvrMode) renderBridgeTracks(snapshot,c);
+    if(nvrMode && !admission) renderBridgeTracks(snapshot,c);
     $('member-count').textContent = `${members.length} 人在线`;
     const signature=JSON.stringify([members.map(p=>[p.ID,p.Name]),publications.map(p=>[p.ID,p.ParticipantID,p.Kind,p.Source,p.Kind==='video'&&c.media.has(p.ID),p.Kind==='video'&&c.own.has(p.ID)])]);
     if(c.tileSignature===signature)return;
@@ -881,6 +1182,7 @@
     if(current!==c)return;
     if((c.recovery||(c.negotiated&&c.snapshot?.Generation&&(connectionLost||c.ws?.readyState!==WebSocket.OPEN))) && !err.terminal) {
       const r=c.recovery||{stream:c.stream,roomID:c.roomID,generation:c.snapshot.Generation,disabledTracks:new Set(c.disabledTracks),attempt:0,screenStopped:!!c.screen,hadBridge:nvrMode&&c.bridges.size>0,bridgeCleanup:nvrMode?[...c.bridges.values()].map(bridge=>({context:c,bridge})):[]};
+      if (c.host) r.invite = c.link;
       c.stream=null;c.recovery=r;closeCurrent();recovery=r;
       if(r.attempt<3){
         const delay=1000*2**r.attempt++;
@@ -890,7 +1192,9 @@
       }
       cancelRecovery();
     } else { closeCurrent();cancelRecovery(); }
-    showCall(false);state('未连接');clearError();showError(`${err.message||'连接失败'}，请重新加入。`);
+    showCall(false);state('未连接');clearError();
+    if (admission?.status === 'expired') return;
+    showError(`${err.message||'连接失败'}，请重新加入。`);
   }
   function enqueue(c,work) {
     const next=c.queue.then(async()=>{if(current!==c)throw new Error('连接已关闭');return work();});
@@ -999,7 +1303,7 @@
     try {
       if(!nvrMode){const login=await fetch('/session',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({token:token.value})});if(!login.ok)throw new Error('访问口令无效，请检查终端中的口令');if(current!==c)return;}
       if(retry&&c.stream)for(const track of c.stream.getTracks())if(track.readyState==='ended')c.stream.removeTrack(track);
-      if (!retry) {
+      if (!retry && canCapture()) {
         const audio = micOption.checked, video = cameraOption.checked;
         c.stream = takePreview();
         if (!c.stream && (audio || video)) {
@@ -1019,17 +1323,18 @@
         }
       }
       if (nvrMode) {
-        const roomID = retry?.roomID || $('nvr-room').value || 'default';
+        const roomID = retry?.roomID || admission?.room.room_id || $('nvr-room').value || 'default';
         c.roomID = roomID;
-        const generation = retry?.generation || roomGenerations.get(roomID);
+        const room = roomInfo.get(roomID);
+        const generation = retry?.generation || room?.generation;
         c.ticketRequest = new AbortController();
-        const ticket = await roomRequest('/api/sfu/ticket', {
+        const ticket = await roomRequest(admission ? '/api/sfu/admission/ticket' : '/api/sfu/ticket', {
           method:'POST',
-          body:JSON.stringify({room_id:roomID, room_generation:generation})
+          body:JSON.stringify(admission ? admissionKey() : {room_id:roomID, room_generation:generation})
         }, c.ticketRequest);
         c.ticketRequest = null;
         if (current !== c) return;
-        $('room-title').textContent = roomID;
+        $('room-title').textContent = admission?.room.title || room?.title || roomID;
         c.ticket = ticket.ticket;
         c.iceServers = ticket.ice_servers || [];
       }
@@ -1068,13 +1373,25 @@
       }
       if(!c.stream?.getTracks().length)pc.createDataChannel('control');
       await negotiate(c);if(current!==c)return;c.negotiated=true;if(c.snapshot)render(c.snapshot,c);leave.disabled=false;
-      mute.disabled = cameraToggle.disabled = share.disabled = false;
+      mute.disabled = cameraToggle.disabled = !canCapture();
+      share.disabled = !!admission;
+      if (roomInfo.get(c.roomID)?.host && c.roomID !== 'default') {
+        c.host = true;
+        c.recoveredLink = retry?.invite;
+        c.inviteVersion = 0;
+        $('open-invites').hidden = false;
+        void refreshInvites(c);
+      }
       watchDevice(c, 'audio');
       watchDevice(c, 'video');
       if(retry){recovery=null;c.recovery=null;const notices=[];if(retry.screenStopped)notices.push('请重新开启屏幕共享');if(retry.hadBridge)notices.push('正在检查先前桥接的清理状态');if(notices.length)showError(`已重新连接；${notices.join('；')}。`);void cleanupRecoveredBridges(retry,c);}state(pc.connectionState==='connected'?'媒体连接正常':'正在建立媒体连接',pc.connectionState==='connected');scheduleSync(c);
     } catch (err) {
       if (c !== current) return;
-      if (nvrMode && ((c.ticketRequest && err.status === 404) || err.roomChanged)) {
+      if (admission && (err.roomChanged || (c.ticketRequest && [400,403,404,410].includes(err.status)))) {
+        showAdmission('expired', admissionError(err.status || 410));
+        err.terminal = true;
+        err.message = '入会授权已失效';
+      } else if (nvrMode && ((c.ticketRequest && err.status === 404) || err.roomChanged)) {
         roomsUnavailable = true;
         $('nvr-room').value = '';
         $('nvr-room-status').textContent = '原房间已关闭或重新创建，请刷新后重新选择房间。';
@@ -1094,7 +1411,11 @@
     state('已离开');
     $('member-count').textContent = '0 人在线';
   }
-  leave.addEventListener('click', leaveMeeting);
+  function exitMeeting() {
+    leaveMeeting();
+    if (admission) void cancelAdmission(true);
+  }
+  leave.addEventListener('click', exitMeeting);
   $('refresh').addEventListener('click',()=>void connect());
   function reflectDevice(kind, track) {
     const audio = kind === 'audio';
@@ -1128,6 +1449,7 @@
   }
 
   async function toggleDevice(kind) {
+    if (!canCapture()) return;
     const c = current;
     if (!c?.negotiated) return;
     const existing = c.stream?.getTracks().find(t => t.kind === kind);
@@ -1174,6 +1496,7 @@
   mute.addEventListener('click', () => toggleDevice('audio'));
   cameraToggle.addEventListener('click', () => toggleDevice('video'));
   share.addEventListener('click',async()=>{
+    if (admission) return;
     const c=current;if(!c||!c.negotiated)return;
     if(c.screenSession){share.disabled=true;try{await enqueue(c,()=>c.screenSession?.stop());}catch{}finally{if(current===c)share.disabled=false;}return;}
     share.disabled=true;shareAudio.disabled=true;
@@ -1252,5 +1575,5 @@
     if (failed) showError('声音播放失败，请允许浏览器播放声音后重试。', 'playback');
     else clearError('playback');
   });
-  window.addEventListener('pagehide', leaveMeeting);
+  window.addEventListener('pagehide', exitMeeting);
 })();
