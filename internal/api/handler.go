@@ -625,6 +625,7 @@ func (h *Handler) Routes() http.Handler {
 		r.With(middleware.RequireOperatePermission()).Get("/api/integrations/home-assistant/streams/{stream_id}/ptz/presets", h.handleHomeAssistantPTZPresets)
 		r.With(middleware.RequireReadPermission()).Get("/api/integrations/home-assistant/streams/{stream_id}/events/{id}/snapshot", h.handleHomeAssistantEventSnapshot)
 		r.With(middleware.RequireReadPermission()).Get("/api/integrations/home-assistant/streams/{stream_id}/events/{id}/recording", h.handleHomeAssistantEventRecording)
+		r.With(middleware.RequireReadPermission()).Get("/api/integrations/home-assistant/streams/{stream_id}/timeline", h.handleHomeAssistantTimeline)
 		r.With(middleware.RequireReadPermission()).Get("/api/integrations/home-assistant/streams/{stream_id}/recordings", h.handleHomeAssistantRecordings)
 		r.With(middleware.RequireReadPermission()).Get("/api/integrations/home-assistant/streams/{stream_id}/recordings/{recording_id}", h.handleHomeAssistantRecording)
 		r.With(middleware.RequireReadPermission()).Get("/api/integrations/home-assistant/streams/{stream_id}/recordings/{recording_id}/file", h.handleHomeAssistantRecordingFile)

@@ -26,6 +26,11 @@ const eventSelectCols = `id, camera_id, source, type, severity, status, message,
 	COALESCE(alarm_metadata, metadata), recording_id, snapshot_path, started_at, ended_at, acknowledged_at, created_at,
 	alarm_snapshot_jpeg IS NOT NULL`
 
+// SetInterval selects events beginning in [start, end).
+func (f *EventsFilter) SetInterval(start, end time.Time) {
+	f.Since, f.Until = formatTime(start), formatTime(end.Add(-time.Nanosecond))
+}
+
 // InsertEvent inserts a product-level event and returns its ID.
 func (d *DB) InsertEvent(ctx context.Context, event model.Event) (int64, error) {
 	if event.StartedAt.IsZero() {

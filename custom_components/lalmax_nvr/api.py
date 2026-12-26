@@ -126,10 +126,27 @@ class NVRClient:
 
     async def recording_json(self, stream_id: str, recording_id: str = "", offset=0):
         """Recheck publication and recording ownership on the NVR for each read."""
+        return await self._media_json(
+            self.recording_url(stream_id, recording_id),
+            {"offset": offset, "limit": 100} if not recording_id else None,
+        )
+
+    async def timeline(self, stream_id, kind, start, end, offset):
+        return await self._media_json(
+            f"{self.url}/{CATALOG_PATH}/streams/{quote(stream_id, safe='')}/timeline",
+            {"kind": kind, "start": start, "end": end, "offset": offset, "limit": 100},
+        )
+
+    async def event_recording(self, stream_id, event_id: int):
+        return await self._media_json(
+            f"{self.url}/{CATALOG_PATH}/streams/{quote(stream_id, safe='')}/events/{event_id}/recording"
+        )
+
+    async def _media_json(self, url, params=None):
         try:
             async with self.session.get(
-                self.recording_url(stream_id, recording_id),
-                params={"offset": offset, "limit": 100} if not recording_id else None,
+                url,
+                params=params,
                 auth=self.auth,
                 allow_redirects=False,
                 timeout=ClientTimeout(total=15),

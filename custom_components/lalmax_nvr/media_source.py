@@ -1,6 +1,7 @@
 """Browse NVR recordings and proxy authenticated, seekable MP4 playback."""
 
-from datetime import timedelta
+from datetime import date, datetime, time, timedelta
+from math import isfinite
 from urllib.parse import quote, unquote
 
 from aiohttp import ClientError, ClientTimeout, web
@@ -13,13 +14,42 @@ from homeassistant.components.media_source import (
     PlayMedia,
     Unresolvable,
 )
+from homeassistant.util import dt as dt_util
 
 from .api import CannotConnect, InvalidAuth
 from .const import DOMAIN
 
+_MEDIA_ERRORS = (
+    CannotConnect,
+    InvalidAuth,
+    KeyError,
+    TypeError,
+    ValueError,
+    OverflowError,
+    OSError,
+)
+
 
 class NVRMediaError(BrowseError, Unresolvable):
     """Report the same scoped-resource error in browsing and resolution."""
+
+
+def safe_segment(value):
+    return (
+        isinstance(value, str)
+        and value not in ("", ".", "..")
+        and value.isprintable()
+        and not any(ch in value for ch in "/\\?#%")
+    )
+
+
+def event_target(data):
+    if not isinstance(data, dict) or not safe_segment(data.get("recording_id")):
+        raise ValueError
+    offset = data.get("offset_seconds")
+    if type(offset) not in (int, float) or offset < 0 or not isfinite(offset):
+        raise ValueError
+    return data["recording_id"], offset
 
 
 def loaded_entry(hass, entry_id):
@@ -47,6 +77,60 @@ def folder(identifier, title, children):
     )
 
 
+def video(identifier, title):
+    return BrowseMediaSource(
+        domain=DOMAIN,
+        identifier=identifier,
+        title=title,
+        media_class=MediaClass.VIDEO,
+        media_content_type="video/mp4",
+        can_play=True,
+        can_expand=False,
+    )
+
+
+def calendar_folders(prefix, kind, value):
+    day = date.fromisoformat(value)
+    if kind == "days":
+        days = [day - timedelta(days=i) for i in range(31)]
+        return [folder(f"{prefix}/day/{d}", d.isoformat(), []) for d in days[:-1]] + [
+            folder(f"{prefix}/days/{days[-1]}", "Earlier dates", [])
+        ]
+
+    # Build hours on the UTC clock so both occurrences of a repeated local hour survive.
+    zone = dt_util.get_default_time_zone()
+    midnight = datetime.combine(day, time.min, zone)
+    start, end = (
+        int(midnight.timestamp()),
+        int((midnight + timedelta(days=1)).timestamp()),
+    )
+    children = [folder(f"{prefix}/events/{start},{end},0", "Events", [])]
+    for hour in range(start, end, 3600):
+        title = datetime.fromtimestamp(hour, zone).strftime("%H:%M %z")
+        children.append(
+            folder(f"{prefix}/recordings/{hour},{min(hour + 3600, end)},0", title, [])
+        )
+    return children
+
+
+def timeline_items(prefix, kind, rows, start, end):
+    zone = dt_util.get_default_time_zone()
+    if kind == "recordings":
+        children = [folder(f"{prefix}/events/{start},{end},0", "Events", [])]
+    else:
+        children = []
+    for row in rows:
+        at = datetime.fromisoformat(row["started_at"]).astimezone(zone)
+        if kind == "events":
+            title = f"{at:%H:%M:%S %z} · {row['type']} · {', '.join(row['labels'])}"
+            children.append(video(f"{prefix}/event/{row['id']}", title))
+        else:
+            title = f"{at:%Y-%m-%d %H:%M:%S %z} · {row['duration']:.0f}s"
+            clip = quote(row["id"], safe="")
+            children.append(video(f"{prefix}/seek/{start},{clip}", title))
+    return children
+
+
 async def async_get_media_source(hass):
     return NVRMediaSource(hass)
 
@@ -68,11 +152,20 @@ class NVRMediaSource(MediaSource):
         if len(parts) == 1:
             return entry, None, None, None
         sid = unquote(parts[1])
-        if sid not in entry.runtime_data.data["streams"]:
+        if not safe_segment(sid) or sid not in entry.runtime_data.data["streams"]:
             raise NVRMediaError("Stream is no longer published")
         if len(parts) == 2:
             return entry, sid, "page", "0"
-        if len(parts) != 4 or parts[2] not in ("page", "clip"):
+        if len(parts) != 4 or parts[2] not in (
+            "page",
+            "clip",
+            "days",
+            "day",
+            "recordings",
+            "events",
+            "event",
+            "seek",
+        ):
             raise NVRMediaError("Invalid recording identifier")
         return entry, sid, parts[2], unquote(parts[3])
 
@@ -100,53 +193,104 @@ class NVRMediaSource(MediaSource):
                     for s, data in entry.runtime_data.data["streams"].items()
                 ],
             )
-        if kind != "page" or not value.isdecimal() or int(value) > 1000000:
-            raise NVRMediaError("Invalid recording page")
-        offset = int(value)
+        prefix = f"{entry.entry_id}/{quote(sid, safe='')}"
+        client = entry.runtime_data.client
         try:
-            data = await entry.runtime_data.client.recording_json(sid, offset=offset)
-            rows, total = data["recordings"], data["total"]
-            if not isinstance(rows, list) or type(total) is not int:
+            if kind in ("days", "day"):
+                return folder(
+                    item.identifier,
+                    "Timeline" if kind == "days" else value,
+                    calendar_folders(prefix, kind, value),
+                )
+            if kind in ("recordings", "events"):
+                start, end, offset = map(int, value.split(","))
+                if (
+                    start < 0
+                    or not 0 < end - start <= 26 * 3600
+                    or not 0 <= offset <= 1000000
+                ):
+                    raise ValueError
+                data = await client.timeline(sid, kind, start, end, offset)
+                if not isinstance(data[kind], list) or type(data["total"]) is not int:
+                    raise ValueError
+                children = timeline_items(prefix, kind, data[kind], start, end)
+                page = f"{prefix}/{kind}/{start},{end},"
+                title = datetime.fromtimestamp(
+                    start, dt_util.get_default_time_zone()
+                ).strftime("%Y-%m-%d %H:%M %z")
+            elif kind == "page" and value.isdecimal() and int(value) <= 1000000:
+                offset = int(value)
+                data = await client.recording_json(sid, offset=offset)
+                if (
+                    not isinstance(data["recordings"], list)
+                    or type(data["total"]) is not int
+                ):
+                    raise ValueError
+                children = []
+                if not offset and data.get("timeline_available"):
+                    children.append(
+                        folder(f"{prefix}/days/{dt_util.now().date()}", "Timeline", [])
+                    )
+                children.extend(
+                    video(
+                        f"{prefix}/clip/{quote(rec['id'], safe='')}",
+                        f"{rec['started_at']} · {rec['duration']:.0f}s",
+                    )
+                    for rec in data["recordings"]
+                )
+                page = f"{prefix}/page/"
+                title = entry.runtime_data.data["streams"][sid].get("name") or sid
+            else:
                 raise ValueError
-            prefix = f"{entry.entry_id}/{quote(sid, safe='')}"
-            children = [
-                BrowseMediaSource(
-                    domain=DOMAIN,
-                    identifier=f"{prefix}/clip/{quote(rec['id'], safe='')}",
-                    title=f"{rec['started_at']} · {rec['duration']:.0f}s",
-                    media_class=MediaClass.VIDEO,
-                    media_content_type="video/mp4",
-                    can_play=True,
-                    can_expand=False,
-                )
-                for rec in rows
-            ]
-            if offset + 100 < total:
+            if offset + 100 < data["total"]:
                 children.append(
-                    folder(f"{prefix}/page/{offset + 100}", "Next 100 recordings", [])
+                    folder(
+                        f"{page}{offset + 100}",
+                        f"Next 100 {kind if kind == 'events' else 'recordings'}",
+                        [],
+                    )
                 )
-            return folder(
-                item.identifier,
-                entry.runtime_data.data["streams"][sid].get("name") or sid,
-                children,
-            )
-        except (CannotConnect, InvalidAuth, KeyError, TypeError, ValueError) as err:
+            return folder(item.identifier, title, children)
+        except _MEDIA_ERRORS as err:
             raise NVRMediaError("Unable to browse NVR recordings") from err
 
     async def async_resolve_media(self, item):
         entry, sid, kind, value = self.parse(item.identifier)
-        if not entry or not sid or kind != "clip" or not value:
+        if not entry or not sid or kind not in ("clip", "seek", "event") or not value:
             raise NVRMediaError("Choose a recording to play")
+        client = entry.runtime_data.client
+        offset = 0
         try:
-            await entry.runtime_data.client.recording_json(sid, value)
-        except (CannotConnect, InvalidAuth) as err:
+            if kind == "event":
+                if not value.isdecimal() or int(value) <= 0:
+                    raise ValueError
+                data = await client.event_recording(sid, int(value))
+                value, offset = event_target(data)
+            else:
+                if kind == "seek":
+                    hour, value = value.split(",", 1)
+                    if not hour.isdecimal():
+                        raise ValueError
+                if not safe_segment(value):
+                    raise ValueError
+                rec = await client.recording_json(sid, value)
+                if kind == "seek":
+                    offset = max(
+                        0,
+                        int(hour)
+                        - datetime.fromisoformat(rec["started_at"]).timestamp(),
+                    )
+                    if offset >= rec["duration"] and offset > 0:
+                        raise ValueError
+        except _MEDIA_ERRORS as err:
             raise NVRMediaError("Recording is unavailable") from err
         path = "/api/lalmax_nvr/recordings/" + "/".join(
             quote(s, safe="") for s in (entry.entry_id, sid, value)
         )
-        return PlayMedia(
-            async_sign_path(self.hass, path, timedelta(hours=1)), "video/mp4"
-        )
+        url = async_sign_path(self.hass, path, timedelta(hours=1))
+        if offset:
+            url += f"#t={offset:g}"
+        return PlayMedia(url, "video/mp4")
 
 
 class NVRRecordingView(HomeAssistantView):
@@ -164,7 +308,12 @@ class NVRRecordingView(HomeAssistantView):
 
     async def _proxy(self, request, entry_id, stream_id, recording_id):
         entry = loaded_entry(request.app[KEY_HASS], entry_id)
-        if entry is None or stream_id not in entry.runtime_data.data["streams"]:
+        if (
+            entry is None
+            or not safe_segment(stream_id)
+            or not safe_segment(recording_id)
+            or stream_id not in entry.runtime_data.data["streams"]
+        ):
             raise web.HTTPNotFound
         client = entry.runtime_data.client
         headers = {"Accept-Encoding": "identity"}

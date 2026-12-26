@@ -38,6 +38,28 @@ func (h *Handler) homeAssistantEvents(ctx context.Context, ev model.Event) ([]ho
 	for _, b := range bindings {
 		owners[b.StreamID] = b.CameraID
 	}
+	kind, labels := homeAssistantEventDetails(ev)
+	if kind == "" {
+		return nil, nil
+	}
+	var result []homeAssistantEvent
+	for _, p := range cfg.Streams {
+		owner := owners[p.StreamID]
+		if owner == "" {
+			owner = p.StreamID
+		}
+		if owner == ev.CameraID {
+			result = append(result, homeAssistantEvent{
+				ID: ev.ID, InstanceID: cfg.InstanceID, StreamID: p.StreamID,
+				Type: kind, Source: ev.Source, StartedAt: ev.StartedAt,
+				Labels: labels, HasSnapshot: ev.HasSnapshot,
+			})
+		}
+	}
+	return result, nil
+}
+
+func homeAssistantEventDetails(ev model.Event) (string, []string) {
 	kind := ""
 	labels := []string{}
 	switch {
@@ -80,24 +102,7 @@ func (h *Handler) homeAssistantEvents(ctx context.Context, ev model.Event) ([]ho
 	case ev.Source == model.EventSourceHealth:
 		kind = "health"
 	}
-	if kind == "" {
-		return nil, nil
-	}
-	var result []homeAssistantEvent
-	for _, p := range cfg.Streams {
-		owner := owners[p.StreamID]
-		if owner == "" {
-			owner = p.StreamID
-		}
-		if owner == ev.CameraID {
-			result = append(result, homeAssistantEvent{
-				ID: ev.ID, InstanceID: cfg.InstanceID, StreamID: p.StreamID,
-				Type: kind, Source: ev.Source, StartedAt: ev.StartedAt,
-				Labels: labels, HasSnapshot: ev.HasSnapshot,
-			})
-		}
-	}
-	return result, nil
+	return kind, labels
 }
 
 func (h *Handler) handleHomeAssistantEvents(w http.ResponseWriter, r *http.Request) {

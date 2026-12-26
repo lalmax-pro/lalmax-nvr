@@ -1,7 +1,6 @@
 """Resolve event evidence and seek into a completed recording at tap time."""
 
 from datetime import timedelta
-from math import isfinite
 from urllib.parse import quote
 
 from aiohttp import ClientError, ClientTimeout, web
@@ -9,23 +8,14 @@ from homeassistant.components.http import KEY_HASS, HomeAssistantView
 from homeassistant.components.http.auth import async_sign_path
 
 from .const import CATALOG_PATH
-from .media_source import loaded_entry
+from .media_source import event_target, loaded_entry, safe_segment
 
 _LINK_TTL = timedelta(hours=1)
 
 
-def _safe_segment(value):
-    return (
-        isinstance(value, str)
-        and value not in ("", ".", "..")
-        and value.isprintable()
-        and not any(ch in value for ch in "/\\?#%")
-    )
-
-
 def notification_urls(hass, event):
     """Sign only local paths, and only for NVR versions with event media."""
-    if not isinstance(event.get("has_snapshot"), bool) or not _safe_segment(
+    if not isinstance(event.get("has_snapshot"), bool) or not safe_segment(
         event["stream_id"]
     ):
         return {}
@@ -47,7 +37,7 @@ class NVREventMediaView(HomeAssistantView):
         if (
             entry is None
             or stream_id not in entry.runtime_data.data["streams"]
-            or not _safe_segment(stream_id)
+            or not safe_segment(stream_id)
             or not event_id.isdecimal()
             or resource not in ("snapshot", "recording")
         ):
@@ -86,11 +76,10 @@ class NVREventMediaView(HomeAssistantView):
                 data = await response.json()
         except (ClientError, TimeoutError, ValueError) as err:
             raise web.HTTPBadGateway from err
-        if not isinstance(data, dict) or not _safe_segment(data.get("recording_id")):
-            raise web.HTTPBadGateway
-        offset = data.get("offset_seconds")
-        if type(offset) not in (int, float) or offset < 0 or not isfinite(offset):
-            raise web.HTTPBadGateway
-        path = f"/api/lalmax_nvr/recordings/{entry_id}/{sid}/{quote(data['recording_id'], safe='')}"
+        try:
+            recording_id, offset = event_target(data)
+        except (ValueError, OverflowError) as err:
+            raise web.HTTPBadGateway from err
+        path = f"/api/lalmax_nvr/recordings/{entry_id}/{sid}/{quote(recording_id, safe='')}"
         target = async_sign_path(hass, path, _LINK_TTL)
         raise web.HTTPFound(location=f"{target}#t={offset}", headers=headers)
