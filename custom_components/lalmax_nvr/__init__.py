@@ -24,8 +24,10 @@ async def async_setup(hass, config):
     """Register authenticated media views for all NVR instances."""
     from .event_media import NVREventMediaView
     from .media_source import NVRRecordingView
+    from .talk import async_register_talk
 
     hass.http.register_view(NVREventMediaView())
+    await async_register_talk(hass)
     hass.http.register_view(NVRRecordingView())
     return True
 

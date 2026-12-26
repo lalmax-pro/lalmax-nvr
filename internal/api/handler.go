@@ -618,6 +618,7 @@ func (h *Handler) Routes() http.Handler {
 		r.With(middleware.RequireOperatePermission()).Put("/api/settings/home-assistant", h.handleUpdateHomeAssistantSettings)
 		r.With(middleware.RequireReadPermission()).Get("/api/integrations/home-assistant", h.handleHomeAssistantCatalog)
 		r.With(middleware.RequireReadPermission()).Get("/api/integrations/home-assistant/events", h.handleHomeAssistantEvents)
+		r.With(middleware.RequireOperatePermission()).Get("/api/integrations/home-assistant/streams/{stream_id}/talk", h.handleHomeAssistantTalk)
 		r.With(middleware.RequireReadPermission()).Post("/api/integrations/home-assistant/streams/{stream_id}/webrtc", h.handleHomeAssistantWHEP)
 		r.With(middleware.RequireReadPermission()).Delete("/api/integrations/home-assistant/streams/{stream_id}/webrtc/{session}", h.handleHomeAssistantCloseWHEP)
 		r.With(middleware.RequireOperatePermission()).Post("/api/integrations/home-assistant/streams/{stream_id}/ptz", h.handleHomeAssistantPTZ)

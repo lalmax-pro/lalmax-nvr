@@ -62,6 +62,7 @@ async def test_event_notification_media(aiohttp_server):
         ),
         http=SimpleNamespace(
             supervisor_unix_socket_path=None,
+            async_register_static_paths=AsyncMock(),
             register_view=lambda view: view.register(hass, app, app.router),
         ),
     )

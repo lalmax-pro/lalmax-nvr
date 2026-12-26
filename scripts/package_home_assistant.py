@@ -36,6 +36,7 @@ def package(output: Path, export: Path | None = None) -> None:
         if path.is_file()
         and (
             path.suffix in {".py", ".json", ".yaml", ".yml", ".md"}
+            or path.relative_to(SOURCE).as_posix() == "talk-card.js"
             or path.name == "LICENSE"
             or path.relative_to(SOURCE).as_posix() in BRAND_FILES
         )

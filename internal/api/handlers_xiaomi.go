@@ -583,6 +583,7 @@ func (h *Handler) handleXiaomiTalkWS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer conn.Close()
+	conn.SetReadLimit(65536)
 
 	h.logSuccess(r, "talk.start", "camera", cameraID, "Xiaomi talk session started", nil)
 	logger.Info("Xiaomi talk WebSocket connected", "camera_id", cameraID)

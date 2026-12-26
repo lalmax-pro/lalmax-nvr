@@ -15,6 +15,7 @@ import (
 )
 
 type homeAssistantStream struct {
+	TalkSupported       bool                         `json:"talk_supported"`
 	Recording           homeAssistantRecordingHealth `json:"recording"`
 	WebRTCSupported     bool                         `json:"webrtc_supported"`
 	PTZSupported        bool                         `json:"ptz_supported"`
@@ -350,6 +351,7 @@ func (h *Handler) handleHomeAssistantCatalog(w http.ResponseWriter, r *http.Requ
 		}
 		webrtcEnabled := h.config == nil || h.config.Streaming.WebRTC.Enabled == nil || *h.config.Streaming.WebRTC.Enabled
 		result.Streams = append(result.Streams, homeAssistantStream{
+			TalkSupported:       protocols[p.StreamID] == "gb28181" || protocols[p.StreamID] == "xiaomi",
 			Recording:           h.homeAssistantRecordingHealth(p.StreamID, statuses[p.StreamID]),
 			WebRTCSupported:     homeAssistantCatalogWebRTCSupported(s, p.TranscodeJobID, webrtcEnabled),
 			PTZSupported:        protocols[p.StreamID] == "onvif" || protocols[p.StreamID] == "gb28181",
@@ -417,14 +419,16 @@ func (h *Handler) handleHomeAssistantSnapshot(w http.ResponseWriter, r *http.Req
 // homeAssistantCatalogWebRTCSupported reflects the derived-output restrictions
 // of the WHEP handler. Polling does not start any transcoder job.
 func homeAssistantCatalogWebRTCSupported(info media.StreamInfo, derivedJobID string, enabled bool) bool {
-    if !enabled || !info.Active || homeAssistantWebRTCCodec(info.VideoCodec) == "" {
-        return false
-    }
-    if derivedJobID == "" { return true }
-    switch strings.ToLower(info.AudioCodec) {
-    case "g711a", "pcma", "g711u", "pcmu", "opus":
-        return true
-    default:
-        return false
-    }
+	if !enabled || !info.Active || homeAssistantWebRTCCodec(info.VideoCodec) == "" {
+		return false
+	}
+	if derivedJobID == "" {
+		return true
+	}
+	switch strings.ToLower(info.AudioCodec) {
+	case "g711a", "pcma", "g711u", "pcmu", "opus":
+		return true
+	default:
+		return false
+	}
 }

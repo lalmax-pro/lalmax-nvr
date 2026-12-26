@@ -119,6 +119,7 @@ class NVRCamera(CoordinatorEntity, Camera):
     @property
     def extra_state_attributes(self):
         return {
+            "talk_supported": self.stream_data.get("talk_supported", False),
             "ptz_supported": self.stream_data.get("ptz_supported", False),
             "video_codec": self.stream_data.get("video_codec"),
             "audio_codec": self.stream_data.get("audio_codec"),

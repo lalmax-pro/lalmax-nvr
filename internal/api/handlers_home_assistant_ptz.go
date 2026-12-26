@@ -12,7 +12,7 @@ import (
 	"github.com/lalmax-pro/lalmax-nvr/internal/storage"
 )
 
-func (h *Handler) homeAssistantPTZCamera(w http.ResponseWriter, r *http.Request) *storage.CameraRow {
+func (h *Handler) homeAssistantCamera(w http.ResponseWriter, r *http.Request) *storage.CameraRow {
 	if !h.requireHomeAssistantPublication(w, r) {
 		return nil
 	}
@@ -27,18 +27,18 @@ func (h *Handler) homeAssistantPTZCamera(w http.ResponseWriter, r *http.Request)
 	}
 	cam, err := h.db.GetCamera(r.Context(), id)
 	if err != nil {
-		writeError(w, 500, "failed to resolve PTZ camera")
+		writeError(w, 500, "failed to resolve camera")
 		return nil
 	}
 	if cam == nil || (cam.Protocol != "onvif" && cam.Protocol != "gb28181" && cam.Protocol != "xiaomi") {
-		writeError(w, 400, "published stream has no supported PTZ camera")
+		writeError(w, 400, "published stream has no supported camera")
 		return nil
 	}
 	return cam
 }
 
 func (h *Handler) handleHomeAssistantPTZPresets(w http.ResponseWriter, r *http.Request) {
-	cam := h.homeAssistantPTZCamera(w, r)
+	cam := h.homeAssistantCamera(w, r)
 	if cam == nil {
 		return
 	}
@@ -68,7 +68,7 @@ func (h *Handler) handleHomeAssistantPTZPresets(w http.ResponseWriter, r *http.R
 
 func (h *Handler) handleHomeAssistantPTZ(w http.ResponseWriter, r *http.Request) {
 	gbServer := h.gbServerSnapshot()
-	cam := h.homeAssistantPTZCamera(w, r)
+	cam := h.homeAssistantCamera(w, r)
 	if cam == nil {
 		return
 	}

@@ -958,6 +958,7 @@ func (h *Handler) handleGB28181TalkWS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer conn.Close()
+	conn.SetReadLimit(65536)
 	defer func() { _ = tm.StopTalk(deviceID, channelID) }()
 	if err := conn.WriteJSON(map[string]any{
 		"status":     "connected",
