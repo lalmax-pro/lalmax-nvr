@@ -12,9 +12,9 @@ HACS installs the HA integration only; run the NVR separately.
 
 If the repository is not yet visible in your HACS catalog, use **⋮ → Custom repositories** to add `https://github.com/lalmax-pro/lalmax-nvr` with type **Integration** as a fallback, then download it and restart HA.
 
-Live video, snapshots, availability, detection events and automation triggers are supported. Existing MP4 recordings appear in HA Media. Streams bound to ONVIF or GB28181 cameras can expose PTZ controls; movement requires an NVR super administrator.
+Live video, snapshots, availability, detection events and automation triggers are supported. Existing MP4 recordings appear in HA Media. With integration 0.7.0 and the matching NVR, administrators can grant PTZ access per stream. Recording control, recording diagnostics, event playback and a talk card for compatible cameras are also available.
 
-H.264/AAC works with HLS. Optional low-latency WebRTC currently carries H.264 video; use HLS for AAC audio. HEVC playback depends on your device/browser. No automatic transcoding is started. Publishing a stream does not start recording.
+H.264/AAC works with HLS. Optional low-latency WebRTC supports H.264 and H.265 video; use HLS for AAC audio. HEVC playback depends on your device/browser. No automatic transcoding is started. Publishing a stream does not start recording.
 
 See the [English setup and troubleshooting guide](https://github.com/lalmax-pro/lalmax-nvr/blob/main/docs/en/home-assistant.md).
 
@@ -24,6 +24,6 @@ See the [English setup and troubleshooting guide](https://github.com/lalmax-pro/
 
 如果 HACS 目录中暂时搜索不到，可通过 **⋮ → Custom repositories** 添加 `https://github.com/lalmax-pro/lalmax-nvr`，类型选择 **Integration**，作为备用安装方式。
 
-支持实时视频、缩略图、在线状态、检测事件、自动化、已有录像浏览及绑定设备的云台控制。H.264/AAC 可通过 HLS 播放；可选 WebRTC 当前提供 H.264 视频，AAC 声音请用 HLS。H.265 取决于终端支持，不会自动转码。发布流不会启动录像。
+支持实时视频、缩略图、在线状态、检测事件、自动化、已有录像浏览及绑定设备的云台控制。H.264/AAC 可通过 HLS 播放；集成 0.7.0 配合对应的 NVR 还支持按流授权云台、录像控制与诊断、事件回放和兼容设备的对讲卡片。可选 WebRTC 支持 H.264 和 H.265 视频，AAC 声音请用 HLS。H.265 取决于终端支持，不会自动转码。发布流不会启动录像。
 
 [中文安装与排障指南](https://github.com/lalmax-pro/lalmax-nvr/blob/main/docs/zh/home-assistant.md)

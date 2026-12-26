@@ -53,7 +53,7 @@ HACS packaging and installation notes are below. Track implementation and valida
 
 Each published stream has an Activity event entity and Motion, Person and Vehicle binary sensors. Events arrive over an authenticated SSE connection. The NVR checks the current publication list for every event, including camera-to-stream bindings. Only normalized event types and detection labels are forwarded; arbitrary metadata, messages and filesystem paths are excluded.
 
-The AI webhook/browser detector supplies `ai_detection` labels. `motion` labels and MQTT trigger action `motion` drive the Motion sensor; people and vehicles drive their respective sensors. The integration consumes existing detections; it does not perform inference. Configure the detector or MQTT ingress in the NVR first. Detection sensors reset 60 seconds after the last matching detection and clear on disconnection or unpublication. A sensor indicates a recent detection, not continuous occupancy.
+Use **Reconfigure** to add up to 32 extra AI labels per NVR, each at most 64 UTF-8 bytes. HA trims, lowercases and deduplicates the labels. For example, `car` can trigger both the custom sensor and the built-in vehicle sensor. Each match resets the hold timer. Set it to 1 through 3600 whole seconds. The default is 60. A disconnect or unpublication clears detection states.
 
 Use HA event-entity triggers or the `lalmax_nvr_event` bus event. For example:
 
@@ -73,25 +73,58 @@ actions:
       entity_id: light.entrance
 ```
 
-Events include `instance_id`, `config_entry_id`, `stream_id`, `id`, `type`, `source`, `started_at` and `labels`. Filter by instance or config entry when multiple NVRs use the same stream ID. Types are `ai_detection`, `motion`, `mqtt_trigger`, `recorder_reconnected` and `health`. The connection reconnects with bounded backoff; event entities become unavailable during interruptions. This is a live feed with duplicate suppression, not durable delivery: events during disconnections are not replayed. Historical events remain in the NVR event timeline. Reverse proxies must forward `/api/integrations/home-assistant/events` without response buffering and permit long-lived connections.
+Use `instance_id` or `config_entry_id` to distinguish streams with the same name. Events include `stream_id`, `id`, `type`, `source`, `started_at` and `labels`. Types include `ai_detection`, `ai_intrusion`, `motion`, `mqtt_trigger`, `recorder_reconnected` and `health`.
+
+Use `playback_url` for a [notification tap action](../zh/ha-notification.md) and `snapshot_url` for the image if the NVR saved a JPEG. The signed links grant access for one hour. Keep them private. Opening a link looks up the completed MP4 that covers the event and seeks up to ten seconds before it, within that segment. If the segment is still open, try again later.
+
+Disable response buffering for `/api/integrations/home-assistant/events` on reverse proxies. The first connection only delivers new events. On reconnect, the NVR checks the latest 512 stored events for missed records within the current publication scope. HA sends them separately as `lalmax_nvr_event_replayed` with `replayed: true` to avoid triggering live automations or detection sensors. Check the NVR timeline for older history.
 
 
 ## Recordings in the media browser
 
-Open **Media → lalmax-nvr recordings → NVR instance → published stream** in Home Assistant. Recordings are listed newest first, 100 per page. Only completed MP4 clips are offered; the NVR needs an enabled recording plan to create them. Publishing a stream alone never starts recording. Offline streams can still have playable historical clips.
+Open **Media → lalmax-nvr recordings → NVR instance → published stream** in HA. Browse completed MP4 recordings newest first, 100 per page, even if the camera is offline. Open **Timeline** to browse in the HA time zone by date and hour, or choose **Events** for a day or hour. The calendar shows 30 days per page, including empty periods. Seeking requires a player that supports `#t=`.
 
 HA proxies playback using a temporary signed HA URL; NVR account credentials and filesystem paths are never placed in the playback URL. The proxy streams chunks and forwards byte ranges and HEAD requests for seeking. Each new read rechecks publication and recorded-stream ownership at the NVR, so unpublishing immediately blocks new reads through a previously signed URL. A transfer already in progress may finish. Deleting/archiving clips makes them unavailable. Old records without a stream ID are recognized only when their camera ID equals the published stream ID.
 
 H.264/AAC MP4 is tested. H.265 MP4 still depends on the playback device; MJPEG directories and raw recordings are not exposed as video clips. This feature browses existing recordings and does not request transcoding. Play a media-source identifier in HA automations using the media browser's selected clip.
 
 
+## Recording control and diagnostics
+
+Use integration 0.7.0 with the matching NVR. Publishing alone does not start recording. With an NVR operator account, run this action on an online camera.
+
+```yaml
+action: lalmax_nvr.recording
+target:
+  entity_id: camera.front_door
+data:
+  command: start
+```
+
+- `start` requests continuous recording. Local pauses still apply.
+- `stop` releases the manual request. Scheduled recording continues when due. Unpublishing, disabling HA publication or restarting the NVR clears manual requests.
+- `enable_plan` and `disable_plan` preserve the existing schedule and mode. For an offline camera, manage plans on the NVR or send `{"command":"stop"}` to `POST /api/integrations/home-assistant/streams/{stream_id}/recording` to cancel manual recording.
+
+The NVR device shows free space. Each stream reports recording activity, recording problems and plan status. Errors, reconnects and missing expected recording raise a problem. A deliberate pause does not. Missing data appears as unknown or unavailable. These diagnostics reflect runtime state and cannot verify file integrity.
+
+## Talk to a camera
+
+Use an HA administrator and an NVR account with operation permission. Open HA over HTTPS or localhost. Allow WebSocket upgrades on proxies. Add `/lalmax_nvr/talk-card.js` as a dashboard JavaScript module resource and add a card for a published GB28181 or Xiaomi camera.
+
+```yaml
+type: custom:lalmax-talk-card
+entity: camera.front_door
+```
+
+Unmute the preview to hear the camera. Select **Start talking** and grant microphone access. Select **Stop talking** or hide the page to stop. Each session ends after five minutes. GB28181 uses PCMA over UDP. Xiaomi devices can use PCM, PCMA or Opus. Opus requires WebCodecs. A PTZ grant alone does not enable talk.
+
 ## PTZ controls
 
-A published stream bound to an ONVIF or GB28181 camera exposes seven native HA buttons (left/right/up/down, zoom in/out, stop). The NVR HTTP account must be a super administrator for movement; a read-only account can still use video, events and recordings. Use HA Reconfigure to change the account when control is needed. Lack of control permission produces an action error, not a reauthentication flow.
+In **NVR Settings → Home Assistant**, open PTZ access for a selected stream, choose enabled regular users and save. Only super administrators have access by default. A grant allows movement and preset lookup on this publication. Revocation takes effect on the next request. ONVIF, GB28181 and Xiaomi cameras expose direction, zoom and stop buttons. Supported commands depend on the device.
 
 The `lalmax_nvr.ptz` action targets a camera entity, with `mode` (`continuous`, `relative`, `absolute`, `stop`, `goto_preset`), normalized `pan`, `tilt`, `zoom`, optional `preset_token`, and `duration` (0.1–5 seconds, default 0.5). Absolute zoom is 0–1. `lalmax_nvr.ptz_presets` returns the ONVIF preset list and requires an action response. GB28181 supports single-axis continuous pulses and stop; relative/absolute/preset actions are rejected.
 
-NVR performs the automatic stop for continuous movement, including caller disconnection and publication revocation during the pulse. A failed move or stop returns an error; network/device failures can prevent physical stopping. New commands check current publication and camera binding. The integration advertises protocol support, not a guarantee that every ONVIF camera implements PTZ. Real HA testing uses loopback ONVIF SOAP and authenticated GB28181 SIP protocol simulators. A physical ONVIF camera also acknowledged preset reads, a short continuous zoom pulse and stop commands. It rejected absolute movement, and physical displacement was not confirmed; full hardware PTZ validation remains open.
+The NVR stops continuous movement automatically, even if the caller disconnects or the stream is unpublished. Device or network failures may prevent a physical stop. See the [TP-Link hardware test](https://github.com/lalmax-pro/lalmax-nvr/issues/46#issuecomment-7270666903).
 
 
 ## Optional low-latency WebRTC
