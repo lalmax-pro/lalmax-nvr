@@ -1,5 +1,6 @@
 <script lang="ts">
   import { login, isAuthenticated } from '$lib/api';
+  import { navigateAfterLogin } from '$lib/navigation';
   import ThemeToggle from '../components/ThemeToggle.svelte';
   import LanguageSwitcher from '../components/LanguageSwitcher.svelte';
   import { t, i18nState } from '$lib/i18n';
@@ -13,7 +14,7 @@
   let loading = $state(false);
   // Redirect if already logged in
   if (isAuthenticated()) {
-    window.location.hash = '#/dashboard';
+    navigateAfterLogin(window.location);
   }
 
   function validateUsername() {
@@ -45,8 +46,7 @@
 
     try {
       await login(username, password);
-      // Redirect to dashboard on success
-      window.location.hash = '#/dashboard';
+      navigateAfterLogin(window.location);
     } catch (e) {
       if (e instanceof Error && e.message === 'setup_required') {
         window.location.hash = '#/setup';

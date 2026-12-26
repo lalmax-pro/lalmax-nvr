@@ -20,6 +20,17 @@ export interface NavigationSelection {
   groupId: string | null;
 }
 
+const SFU_MEET_PATH = '/sfu-meet/';
+export const SFU_LOGIN_HASH = '#/login?next=sfu-meet';
+
+export function navigateAfterLogin(location: Pick<Location, 'hash' | 'replace'>): void {
+  if (location.hash === SFU_LOGIN_HASH) {
+    location.replace(SFU_MEET_PATH);
+  } else {
+    location.hash = '#/dashboard';
+  }
+}
+
 export const NAV_OVERVIEW: NavigationItem = {
   id: 'overview',
   labelKey: 'nav.v1.overview',
@@ -35,7 +46,7 @@ export const NAV_GROUPS: NavigationGroup[] = [
     children: [
       { id: 'dashboard', labelKey: 'nav.v1.monitor', icon: 'monitor', href: '#/dashboard' },
       { id: 'map', labelKey: 'nav.v1.map', icon: 'map', href: '#/map' },
-      { id: 'sfu', labelKey: 'nav.v1.sfu', icon: 'sfu', href: '/sfu-meet/' },
+      { id: 'sfu', labelKey: 'nav.v1.sfu', icon: 'sfu', href: SFU_MEET_PATH },
     ],
   },
   {

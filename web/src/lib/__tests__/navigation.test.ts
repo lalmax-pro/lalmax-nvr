@@ -1,5 +1,5 @@
-import { describe, expect, it } from 'vitest';
-import { NAV_OVERVIEW, NAV_GROUPS, findNavigationSelection, navigationPath } from '$lib/navigation';
+import { describe, expect, it, vi } from 'vitest';
+import { NAV_OVERVIEW, NAV_GROUPS, findNavigationSelection, navigateAfterLogin, navigationPath } from '$lib/navigation';
 
 describe('navigation v1 information architecture', () => {
   it('retains all 18 existing destinations in seven top-level entries', () => {
@@ -52,4 +52,22 @@ describe('navigation v1 information architecture', () => {
     expect(navigationPath('#/streams/app%2Fname?foo=bar')).toBe('/streams/app%2Fname');
     expect(findNavigationSelection('#/not-a-page')).toBeNull();
   });
+});
+
+describe('login destination', () => {
+  it('returns to the same-origin meeting page for the fixed SFU login link', () => {
+    const location = { hash: '#/login?next=sfu-meet', replace: vi.fn() };
+    navigateAfterLogin(location);
+    expect(location.replace).toHaveBeenCalledWith('/sfu-meet/');
+  });
+
+  it.each(['', '#/login', '#/login?next=//example.org', '#/login?next=sfu-meet&next=other'])(
+    'keeps the dashboard destination for %s',
+    (hash) => {
+      const location = { hash, replace: vi.fn() };
+      navigateAfterLogin(location);
+      expect(location.hash).toBe('#/dashboard');
+      expect(location.replace).not.toHaveBeenCalled();
+    },
+  );
 });
