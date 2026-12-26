@@ -131,6 +131,25 @@
     "ptz_presets": {
       "name": "Read PTZ presets",
       "description": "Return the bound camera preset list."
+    },
+    "recording": {
+      "name": "Control NVR recording",
+      "description": "Stopping manual recording leaves scheduled recording active. Enable or disable an existing plan without changing its schedule.",
+      "fields": {
+        "command": {
+          "name": "Command"
+        }
+      }
+    }
+  },
+  "selector": {
+    "recording_command": {
+      "options": {
+        "start": "Start manual recording",
+        "stop": "Stop manual recording",
+        "enable_plan": "Enable recording plan",
+        "disable_plan": "Disable recording plan"
+      }
     }
   }
 }

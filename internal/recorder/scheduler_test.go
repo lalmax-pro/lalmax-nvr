@@ -244,3 +244,34 @@ func TestIssue259RTSPMode(t *testing.T) {
 		require.Same(t, rec, tasks.Recorder("cam"))
 	}
 }
+
+func TestSchedulerManualRecording(t *testing.T) {
+	db := newSchedulerTestDB(t)
+	ctx := context.Background()
+	planner := NewRecordingPlanner(db)
+	engine := &stubTaskEngine{byID: map[string]*media.StreamInfo{
+		"door": {StreamID: "door", VideoCodec: "h264", Active: true},
+	}}
+	tasks := NewTaskManager(engine, nil, nil, nil, nil, time.Second)
+	t.Cleanup(tasks.StopAll)
+	s := NewRecordingScheduler(db)
+	s.SetPlanner(planner)
+	s.SetTasks(tasks)
+	s.SetAliveStreams(func(context.Context) ([]string, error) { return []string{"door"}, nil })
+
+	s.check(ctx)
+	require.False(t, tasks.Running("door"))
+	planner.SetManualRecording("door", true)
+	s.check(ctx)
+	require.True(t, tasks.Running("door"))
+	planner.SetManualRecording("door", false)
+	s.check(ctx)
+	require.False(t, tasks.Running("door"))
+
+	planner.SetManualRecording("door", true)
+	s.check(ctx)
+	require.NoError(t, db.UpsertRecordingPlan(ctx, &storage.RecordingPlan{StreamID: "door", Mode: storage.RecordingModeContinuous, Enabled: true}))
+	planner.SetManualRecording("door", false)
+	s.check(ctx)
+	require.True(t, tasks.Running("door"))
+}

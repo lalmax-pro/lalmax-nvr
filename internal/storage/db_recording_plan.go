@@ -151,6 +151,22 @@ func (d *DB) GetRecordingPlanByStream(ctx context.Context, streamID string) (*Re
 	return d.GetRecordingPlan(ctx, id)
 }
 
+// SetRecordingPlanEnabled changes only the enable flag, preserving concurrent schedule edits.
+func (d *DB) SetRecordingPlanEnabled(ctx context.Context, streamID string, enabled bool) error {
+	value := boolToInt(enabled)
+	res, err := d.execContext(ctx, `UPDATE recording_plans SET enabled=?, updated_at=CURRENT_TIMESTAMP WHERE stream_id=? AND enabled<>?`, value, streamID, value)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil || n > 0 {
+		return err
+	}
+	// A retry with the same value also affects zero rows.
+	var id string
+	return d.queryRowContext(ctx, `SELECT id FROM recording_plans WHERE stream_id=?`, streamID).Scan(&id)
+}
+
 // UpsertRecordingPlan creates or replaces the plan for a stream, including its windows.
 func (d *DB) UpsertRecordingPlan(ctx context.Context, p *RecordingPlan) error {
 	if p == nil {

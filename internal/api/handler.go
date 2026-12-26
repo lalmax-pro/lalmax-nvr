@@ -628,6 +628,7 @@ func (h *Handler) Routes() http.Handler {
 		r.With(middleware.RequireReadPermission()).Get("/api/integrations/home-assistant/streams/{stream_id}/recordings/{recording_id}", h.handleHomeAssistantRecording)
 		r.With(middleware.RequireReadPermission()).Get("/api/integrations/home-assistant/streams/{stream_id}/recordings/{recording_id}/file", h.handleHomeAssistantRecordingFile)
 		r.With(middleware.RequireReadPermission()).Head("/api/integrations/home-assistant/streams/{stream_id}/recordings/{recording_id}/file", h.handleHomeAssistantRecordingFile)
+		r.With(middleware.RequireOperatePermission()).Post("/api/integrations/home-assistant/streams/{stream_id}/recording", h.handleHomeAssistantRecordingControl)
 		r.With(middleware.RequireOperatePermission()).Put("/api/integrations/home-assistant/streams/{stream_id}", h.handleHomeAssistantPublication)
 		r.With(middleware.RequireReadPermission()).Get("/api/integrations/home-assistant/streams/{stream_id}/snapshot", h.handleHomeAssistantSnapshot)
 		r.With(middleware.RequireOperatePermission()).Post("/api/streams", h.handleCreateStream)

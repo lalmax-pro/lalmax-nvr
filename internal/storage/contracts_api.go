@@ -185,6 +185,7 @@ type RecordingPlanManagementRepository interface {
 	GetRecordingPlan(ctx context.Context, id string) (*RecordingPlan, error)
 	GetRecordingPlanByStream(ctx context.Context, streamID string) (*RecordingPlan, error)
 	ListRecordingPlans(ctx context.Context) ([]RecordingPlan, error)
+	SetRecordingPlanEnabled(ctx context.Context, streamID string, enabled bool) error
 	UpsertRecordingPlan(ctx context.Context, p *RecordingPlan) error
 }
 

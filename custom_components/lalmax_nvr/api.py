@@ -1,4 +1,4 @@
-"""Authenticated, read-only client for the NVR's publication catalog."""
+"""Authenticated client for published NVR streams."""
 
 import ipaddress
 import json
@@ -264,3 +264,34 @@ class NVRClient:
                             raise CannotConnect("NVR event exceeds maximum size")
         except (ClientError, TimeoutError, ValueError) as err:
             raise CannotConnect("NVR event connection interrupted") from err
+
+    async def recording(self, stream_id: str, command: str) -> None:
+        """Request recording or change the existing plan for one publication."""
+        endpoint = (
+            f"{self.url}/{CATALOG_PATH}/streams/{quote(stream_id, safe='')}/recording"
+        )
+        body = {"command": command}
+        try:
+            async with self.session.post(
+                endpoint,
+                json=body,
+                auth=self.auth,
+                allow_redirects=False,
+                timeout=ClientTimeout(total=15),
+            ) as response:
+                if response.status == 401:
+                    raise InvalidAuth
+                if response.status == 403:
+                    raise PermissionDenied
+                if response.status == 404:
+                    raise CannotConnect(
+                        "NVR recording action, publication or plan not found"
+                    )
+                if response.status == 409:
+                    raise CannotConnect(
+                        "NVR recording is paused or unsupported for this stream"
+                    )
+                if response.status != 200 or await response.json() != body:
+                    raise CannotConnect("NVR recording action unavailable")
+        except (ClientError, TimeoutError, ValueError) as err:
+            raise CannotConnect("NVR recording request failed") from err

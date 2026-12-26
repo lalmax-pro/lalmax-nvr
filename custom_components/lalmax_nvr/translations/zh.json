@@ -131,6 +131,25 @@
     "ptz_presets": {
       "name": "读取云台预置位",
       "description": "返回摄像头的预置位列表。"
+    },
+    "recording": {
+      "name": "控制 NVR 录像",
+      "description": "停止手动录像后仍按原计划录像。启停已有计划不会修改时间段。",
+      "fields": {
+        "command": {
+          "name": "操作"
+        }
+      }
+    }
+  },
+  "selector": {
+    "recording_command": {
+      "options": {
+        "start": "开始手动录像",
+        "stop": "停止手动录像",
+        "enable_plan": "启用录像计划",
+        "disable_plan": "禁用录像计划"
+      }
     }
   }
 }

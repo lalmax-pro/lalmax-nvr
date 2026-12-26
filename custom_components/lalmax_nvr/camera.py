@@ -4,6 +4,7 @@ import probatio as vol
 from homeassistant.components.camera import Camera, CameraEntityFeature
 from homeassistant.const import CONF_URL
 from homeassistant.core import SupportsResponse, callback
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_platform
@@ -12,6 +13,7 @@ from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from yarl import URL
 
+from .api import CannotConnect, InvalidAuth, PermissionDenied
 from .const import CONF_LOW_LATENCY, CONF_RTSP_PASSWORD, CONF_RTSP_USERNAME, DOMAIN
 from .control import async_ptz
 
@@ -40,6 +42,15 @@ async def async_setup_entry(hass, entry, async_add_entities) -> None:
     )
     platform.async_register_entity_service(
         "ptz_presets", {}, "async_ptz_presets", supports_response=SupportsResponse.ONLY
+    )
+    platform.async_register_entity_service(
+        "recording",
+        {
+            vol.Required("command"): vol.In(
+                ["start", "stop", "enable_plan", "disable_plan"]
+            )
+        },
+        "async_recording",
     )
     coordinator = entry.runtime_data
     known = set()
@@ -119,6 +130,21 @@ class NVRCamera(CoordinatorEntity, Camera):
 
     async def async_ptz_presets(self):
         return await async_ptz(self.coordinator, self.stream_id)
+
+    async def async_recording(self, command: str) -> None:
+        if self.stream_id not in self.coordinator.data["streams"]:
+            raise HomeAssistantError("Stream is no longer published")
+        try:
+            await self.coordinator.client.recording(self.stream_id, command)
+        except PermissionDenied as err:
+            raise HomeAssistantError(
+                "Recording requires NVR operation permission"
+            ) from err
+        except InvalidAuth as err:
+            raise HomeAssistantError("NVR credentials were rejected") from err
+        except CannotConnect as err:
+            raise HomeAssistantError(str(err)) from err
+        await self.coordinator.async_request_refresh()
 
     async def stream_source(self) -> str | None:
         if not self.available:

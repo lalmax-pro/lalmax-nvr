@@ -161,6 +161,11 @@ func (h *Handler) handleUpdateHomeAssistantSettings(w http.ResponseWriter, r *ht
 		writeError(w, 500, "failed to save Home Assistant settings")
 		return
 	}
+	for id := range old {
+		if !cfg.Enabled || !seen[id] {
+			h.setHomeAssistantManualRecording(r.Context(), id, false)
+		}
+	}
 	writeJSON(w, 200, cfg)
 }
 
@@ -210,6 +215,9 @@ func (h *Handler) handleHomeAssistantPublication(w http.ResponseWriter, r *http.
 	if err := h.db.SaveHomeAssistantSettings(r.Context(), cfg); err != nil {
 		writeError(w, 500, "failed to save publication")
 		return
+	}
+	if !*body.Enabled {
+		h.setHomeAssistantManualRecording(r.Context(), id, false)
 	}
 	writeJSON(w, 200, cfg)
 }
