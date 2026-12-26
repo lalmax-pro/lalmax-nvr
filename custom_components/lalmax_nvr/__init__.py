@@ -15,9 +15,11 @@ PLATFORMS = [Platform.CAMERA, Platform.EVENT, Platform.BINARY_SENSOR, Platform.B
 
 
 async def async_setup(hass, config):
-    """Register a single authenticated recording view for all NVR instances."""
+    """Register authenticated media views for all NVR instances."""
+    from .event_media import NVREventMediaView
     from .media_source import NVRRecordingView
 
+    hass.http.register_view(NVREventMediaView())
     hass.http.register_view(NVRRecordingView())
     return True
 

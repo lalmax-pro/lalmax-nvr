@@ -10,6 +10,7 @@ from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, Upda
 
 from .api import CannotConnect, InvalidAuth, NVRClient
 from .const import DOMAIN, EVENT_TYPES
+from .event_media import notification_urls
 
 
 class NVRCoordinator(DataUpdateCoordinator):
@@ -62,7 +63,11 @@ class NVRCoordinator(DataUpdateCoordinator):
         self._seen_events.append(key)
         # Own identifiers let automations distinguish multiple NVR instances.
         event = {**event, "config_entry_id": self.config_entry.entry_id}
-        self.hass.bus.async_fire("lalmax_nvr_event", event)
+        event.pop("snapshot_url", None)
+        event.pop("playback_url", None)
+        self.hass.bus.async_fire(
+            "lalmax_nvr_event", {**event, **notification_urls(self.hass, event)}
+        )
         self._notify_event(event)
 
     async def _listen_events(self):

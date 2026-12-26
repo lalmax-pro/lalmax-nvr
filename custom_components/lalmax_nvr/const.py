@@ -8,6 +8,7 @@ CATALOG_PATH = "api/integrations/home-assistant"
 
 EVENT_TYPES = [
     "ai_detection",
+    "ai_intrusion",
     "motion",
     "mqtt_trigger",
     "recorder_reconnected",

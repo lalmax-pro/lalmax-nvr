@@ -58,6 +58,7 @@
           "event_type": {
             "state": {
               "ai_detection": "AI 检测",
+              "ai_intrusion": "AI 入侵告警",
               "motion": "移动检测",
               "mqtt_trigger": "MQTT 触发",
               "recorder_reconnected": "录制重连",

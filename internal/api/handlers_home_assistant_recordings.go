@@ -86,6 +86,11 @@ func (h *Handler) handleHomeAssistantRecordings(w http.ResponseWriter, r *http.R
 	writeJSON(w, 200, map[string]any{"recordings": result, "total": total, "offset": offset, "limit": limit})
 }
 
+func homeAssistantRecordingMatches(rec *model.Recording, sid string) bool {
+	return rec != nil && !rec.Archived && (rec.StreamID == sid || rec.StreamID == "" && rec.CameraID == sid) &&
+		strings.EqualFold(filepath.Ext(rec.FilePath), ".mp4")
+}
+
 func (h *Handler) getHomeAssistantRecording(w http.ResponseWriter, r *http.Request) *model.Recording {
 	if !h.requireHomeAssistantPublication(w, r) {
 		return nil
@@ -96,7 +101,7 @@ func (h *Handler) getHomeAssistantRecording(w http.ResponseWriter, r *http.Reque
 		return nil
 	}
 	sid := streamIDFromRequest(r)
-	if rec == nil || rec.Archived || (rec.StreamID != sid && (rec.StreamID != "" || rec.CameraID != sid)) || !strings.EqualFold(filepath.Ext(rec.FilePath), ".mp4") {
+	if !homeAssistantRecordingMatches(rec, sid) {
 		writeError(w, 404, "recording not found for this publication")
 		return nil
 	}

@@ -15,13 +15,14 @@ import (
 // homeAssistantEvent deliberately excludes event messages, arbitrary metadata,
 // filesystem paths and upstream addresses from the integration feed.
 type homeAssistantEvent struct {
-	ID         int64     `json:"id"`
-	InstanceID string    `json:"instance_id"`
-	StreamID   string    `json:"stream_id"`
-	Type       string    `json:"type"`
-	Source     string    `json:"source"`
-	StartedAt  time.Time `json:"started_at"`
-	Labels     []string  `json:"labels"`
+	ID          int64     `json:"id"`
+	InstanceID  string    `json:"instance_id"`
+	StreamID    string    `json:"stream_id"`
+	Type        string    `json:"type"`
+	Source      string    `json:"source"`
+	StartedAt   time.Time `json:"started_at"`
+	Labels      []string  `json:"labels"`
+	HasSnapshot bool      `json:"has_snapshot"`
 }
 
 func (h *Handler) homeAssistantEvents(ctx context.Context, ev model.Event) ([]homeAssistantEvent, error) {
@@ -58,6 +59,14 @@ func (h *Handler) homeAssistantEvents(ctx context.Context, ev model.Event) ([]ho
 				}
 			}
 		}
+	case ev.Source == model.EventSourceAI && ev.Type == aiIntrusionType:
+		kind = aiIntrusionType
+		var metadata aiAlarmMetadata
+		if json.Unmarshal([]byte(ev.Metadata), &metadata) == nil {
+			if label := strings.ToLower(strings.TrimSpace(metadata.Label)); label != "" && len(label) <= 64 {
+				labels = append(labels, label)
+			}
+		}
 	case ev.Source == model.EventSourceMQTT && ev.Type == "mqtt_trigger":
 		kind = "mqtt_trigger"
 		var metadata struct {
@@ -81,7 +90,11 @@ func (h *Handler) homeAssistantEvents(ctx context.Context, ev model.Event) ([]ho
 			owner = p.StreamID
 		}
 		if owner == ev.CameraID {
-			result = append(result, homeAssistantEvent{ID: ev.ID, InstanceID: cfg.InstanceID, StreamID: p.StreamID, Type: kind, Source: ev.Source, StartedAt: ev.StartedAt, Labels: labels})
+			result = append(result, homeAssistantEvent{
+				ID: ev.ID, InstanceID: cfg.InstanceID, StreamID: p.StreamID,
+				Type: kind, Source: ev.Source, StartedAt: ev.StartedAt,
+				Labels: labels, HasSnapshot: ev.HasSnapshot,
+			})
 		}
 	}
 	return result, nil

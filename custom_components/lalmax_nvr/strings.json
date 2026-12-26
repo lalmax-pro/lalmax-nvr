@@ -58,6 +58,7 @@
           "event_type": {
             "state": {
               "ai_detection": "AI detection",
+              "ai_intrusion": "AI intrusion",
               "motion": "Motion",
               "mqtt_trigger": "MQTT trigger",
               "recorder_reconnected": "Recorder reconnected",

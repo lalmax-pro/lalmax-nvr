@@ -69,7 +69,7 @@ class NVRDetection(NVRPushEntity, BinarySensorEntity):
             and (
                 event["type"] == "motion"
                 and self.kind == "motion"
-                or event["type"] == "ai_detection"
+                or event["type"] in ("ai_detection", "ai_intrusion")
                 and LABELS[self.kind].intersection(event["labels"])
             )
         ):
