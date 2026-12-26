@@ -1454,12 +1454,12 @@ for (const scenario of ['video-ended','audio-ended','during-create','temporarily
   element('leave').listeners.click();
 });
 
-function meetLobby({ auth, fetch, mediaDevices, schedule = setTimeout, socket, peer } = {}) {
+function meetLobby({ auth, fetch, mediaDevices, schedule = setTimeout, socket, peer, hash = '', storage = new Map() } = {}) {
   const elements = new Map(), events = {};
   const element = id => {
     if (!elements.has(id)) elements.set(id, {
       id, value: '', checked: false, hidden: false, textContent: '', dataset: {}, listeners: {},
-      classList: { toggle() {} }, setAttribute() {}, append() {}, focus() {},
+      classList: { toggle() {} }, setAttribute() {}, removeAttribute() {}, children: [], append(...nodes) { this.children.push(...nodes); }, focus() {},
       addEventListener(type, fn) { this.listeners[type] = fn; },
       querySelector() { return element(id + '-span'); },
       replaceChildren(...nodes) { this.children = nodes; }
@@ -1467,19 +1467,22 @@ function meetLobby({ auth, fetch, mediaDevices, schedule = setTimeout, socket, p
     return elements.get(id);
   };
   const root = { dataset: { mode: 'nvr' } };
+  const location = {protocol:'https:',host:'nvr.test',origin:'https://nvr.test',pathname:'/sfu-meet/',hash};
   const context = {
-    document: { documentElement:root, getElementById:element, createElement:()=>({}) },
+    history: {replaceState(_state, _title, url) { assert.equal(url, location.pathname); location.hash=''; }},
+    crypto:require('node:crypto').webcrypto, URL,
+    document: { documentElement:root, getElementById:element, createElement:()=>element(Symbol()) },
     window: { addEventListener(type, fn) { events[type] = fn; } },
     sessionStorage: {
-      getItem(key) { assert.equal(key, 'nvr_auth'); return auth; },
-      removeItem(key) { assert.equal(key,'nvr_auth'); auth = null; },
-      setItem() { assert.fail('Meet must leave credential storage to the NVR login flow'); }
+      getItem(key) { return key==='nvr_auth' ? auth : storage.get(key); },
+      removeItem(key) { if (key==='nvr_auth') auth = null; else storage.delete(key); },
+      setItem(key, value) { assert.equal(key,'sfu_pending_invite'); storage.set(key,value); }
     },
     navigator:{ mediaDevices }, fetch, atob, AbortController, setTimeout:schedule, clearTimeout,
-    location:{protocol:'https:',host:'nvr.test'}, WebSocket:socket, RTCPeerConnection:peer
+    location, WebSocket:socket, RTCPeerConnection:peer
   };
   vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../../../internal/sfumeetui/web/app.js'),'utf8'),context);
-  return { element, events, root, credentials:()=>auth };
+  return { element, events, root, location, credentials:()=>auth };
 }
 
 test('Meet uses the NVR session to load rooms and never requests media on load', async () => {
@@ -1659,12 +1662,11 @@ for (const stage of ['rooms','ticket']) test(`${stage} request timeout includes 
   assert.match(element(stage==='rooms'?'nvr-room-status':'error').textContent,/超时/);
 });
 
-for (const code of [401,403,404]) test(`ticket ${code} ends recovery without repeated attempts`, async () => {
-  let socket,retry,tickets=0;
+function meetingTransport(onSocket = () => {}) {
   class Socket {
     static OPEN=1;
     constructor(){
-      socket=this;
+      onSocket(this);
       this.readyState=1;
       setImmediate(()=>this.onmessage({data:JSON.stringify({type:'snapshot',snapshot:{Generation:'gen',Participants:[],Publications:[]}})}));
     }
@@ -1681,6 +1683,12 @@ for (const code of [401,403,404]) test(`ticket ${code} ends recovery without rep
     async setLocalDescription(desc){this.localDescription=desc;}
     async setRemoteDescription(){}
   }
+  return {Socket,Peer};
+}
+
+for (const code of [401,403,404]) test(`ticket ${code} ends recovery without repeated attempts`, async () => {
+  let socket,retry,tickets=0;
+  const {Socket,Peer} = meetingTransport(value => { socket = value; });
   const {events,root,element,credentials}=meetLobby({
     auth:btoa('operator:test'),socket:Socket,peer:Peer,
     schedule(fn,ms){if([1000,2000,4000].includes(ms)){retry=fn;return;}return setTimeout(fn,ms);},
@@ -1713,4 +1721,213 @@ for (const code of [401,403,404]) test(`ticket ${code} ends recovery without rep
     assert.equal(root.dataset.auth,'required');
     assert.equal(!!credentials(),code===403);
   }
+});
+
+const inviteToken = 'a'.repeat(64);
+const inviteHash = '#invite=' + inviteToken;
+const inviteRoom = {room_id:'huddle',generation:'gen',title:'例会 <b>',host_name:'林青'};
+const inviteAuth = btoa('operator:test');
+const jsonResponse = data => ({ok:true,json:async()=>data});
+const tick = () => new Promise(resolve=>setImmediate(resolve));
+
+test('invitation clears the fragment, survives same-tab login once and never fetches the room list', async () => {
+  const storage = new Map();
+  const loggedOut = meetLobby({storage,hash:inviteHash});
+  assert.equal(loggedOut.location.hash,'');
+  await loggedOut.events.pageshow();
+  assert.equal(loggedOut.root.dataset.auth,'required');
+  assert.equal(storage.size,0);
+  loggedOut.element('nvr-login-link').listeners.click();
+  assert.deepEqual([...storage.values()],[inviteToken]);
+  const calls = [];
+  const {events,element,root} = meetLobby({auth:inviteAuth,storage,fetch:async(path,options)=>{
+    calls.push([path,options.headers.Authorization,JSON.parse(options.body)]);
+    return jsonResponse(inviteRoom);
+  }});
+  assert.equal(storage.size,0);
+  await events.pageshow();
+  assert.deepEqual(calls,[['/api/sfu/admission/preview','Basic '+inviteAuth,{token:inviteToken}]]);
+  assert.equal(element('admission-title').textContent,inviteRoom.title);
+  assert.match(element('admission-host').textContent,/林青/);
+  assert.equal(root.dataset.admission,'ready');
+  assert.equal(element('join').disabled,true);
+  assert.equal(element('nvr-room-create').listeners.click,undefined);
+});
+
+test('expired invite cannot join the default room or capture', async () => {
+  let requests=0,captures=0;
+  const {events,element,root}=meetLobby({auth:inviteAuth,hash:inviteHash,
+    mediaDevices:{getUserMedia(){captures++;}},
+    fetch:async()=>{requests++;return {ok:false,status:410,json:async()=>({})};}});
+  await events.pageshow();
+  element('join-form').listeners.submit({preventDefault(){}});
+  element('camera').checked=true;
+  await element('camera').listeners.change();
+  assert.equal(root.dataset.admission,'expired');
+  assert.equal(requests,1);
+  assert.equal(captures,0);
+  assert.equal(element('join').disabled,true);
+  assert.match(element('admission-status').textContent,/失效/);
+});
+
+test('a revoked invitation retires the pending request and offers no retry', async () => {
+  let poll;
+  const {events,element,root}=meetLobby({auth:inviteAuth,hash:inviteHash,
+    schedule(fn,ms){if(ms===3000)poll=fn;},
+    fetch:async path=>{
+      if (path.endsWith('/preview')) return jsonResponse(inviteRoom);
+      if (path.endsWith('/apply')) return jsonResponse({id:'123456abcdef',status:'pending'});
+      if (path.endsWith('/status')) return jsonResponse({id:'123456abcdef',status:'cancelled'});
+      throw new Error('unexpected '+path);
+    }});
+  await events.pageshow();
+  await element('admission-apply').listeners.click();
+  assert.match(element('admission-status').textContent,/123456/);
+  await poll();
+  assert.equal(root.dataset.admission,'expired');
+  assert.equal(element('admission-apply').hidden,true);
+  assert.equal(element('join').disabled,true);
+});
+
+test('a cancelled request ignores an approval that arrives after cancellation', async () => {
+  let poll,resolveStatus;
+  const {events,element,root}=meetLobby({auth:inviteAuth,hash:inviteHash,
+    schedule(fn,ms){if(ms===3000)poll=fn;},
+    fetch:async path=>{
+      if (path.endsWith('/preview')) return jsonResponse(inviteRoom);
+      if (path.endsWith('/apply')) return jsonResponse({id:'app',status:'pending'});
+      if (path.endsWith('/status')) return new Promise(resolve=>{resolveStatus=resolve;});
+      if (path.endsWith('/cancel')) return {ok:true,status:204};
+      throw new Error('unexpected '+path);
+    }});
+  await events.pageshow();
+  await element('admission-apply').listeners.click();
+  const pending=poll();
+  await element('admission-cancel').listeners.click();
+  resolveStatus(jsonResponse({id:'app',status:'approved',role:'member'}));
+  await pending;
+  assert.equal(root.dataset.admission,'ready');
+  assert.equal(element('join').disabled,true);
+  assert.equal(element('admission-apply').hidden,false);
+});
+
+for (const role of ['member','viewer']) test('invited '+role+' confirms joining, reconnects with its grant and cancels on leave', async () => {
+  let poll, socket, reconnect, captures=0;
+  const calls=[];
+  const {Socket,Peer}=meetingTransport(value=>{socket=value;});
+  const {events,element,root}=meetLobby({auth:inviteAuth,hash:inviteHash,socket:Socket,peer:Peer,
+    mediaDevices:{getUserMedia(){captures++;},getDisplayMedia(){captures++;}},
+    schedule(fn,ms){if(ms===3000)poll=fn; if(ms===1000)reconnect=fn;},
+    fetch:async (path,options)=>{
+      const action=path.split('/').pop();
+      calls.push([path,JSON.parse(options.body)]);
+      if(action==='preview')return jsonResponse(inviteRoom);
+      if(action==='apply')return jsonResponse({id:'app',status:'pending'});
+      if(action==='status')return jsonResponse({id:'app',status:'approved',role});
+      if(action==='ticket')return jsonResponse({ticket:'access'});
+      if(action==='cancel')return {ok:true,status:204};
+      throw new Error('unexpected '+path);
+    }});
+  await events.pageshow();
+  await element('admission-apply').listeners.click();
+  const client=calls[1][1].client;
+  assert.match(client,/^[a-f0-9]{64}$/);
+  assert.equal(root.dataset.admission,'pending');
+  assert.equal(element('join').disabled,true);
+  element('microphone').checked=true;
+  await element('microphone').listeners.change();
+  await poll();
+  assert.equal(root.dataset.admission,'approved');
+  assert.equal(root.dataset.role,role);
+  assert.equal(element('join').disabled,false);
+  assert.equal(element('microphone').checked,false);
+  assert.equal(calls.length,3);
+  element('join-form').listeners.submit({preventDefault(){}});
+  for(let i=0;i<6;i++) await tick();
+  assert.equal(root.dataset.phase,'call');
+  assert.equal(element('mute').disabled,role==='viewer');
+  assert.equal(element('share').disabled,true);
+  if(role==='viewer') await element('mute').listeners.click();
+  await element('share').listeners.click();
+  element('open-bridges').listeners.click();
+  assert.equal(captures,0);
+  socket.close();
+  socket.onclose();
+  reconnect();
+  for(let i=0;i<6;i++) await tick();
+  assert.equal(root.dataset.phase,'call');
+  element('leave').listeners.click();
+  await tick();
+  assert.deepEqual(calls.slice(2),['status','ticket','ticket','cancel'].map(action=>['/api/sfu/admission/'+action,{id:'app',client}]));
+  assert.equal(element('join').disabled,true);
+  assert.equal(root.dataset.admission,'ready');
+});
+
+test('temporary room creator issues an invite, handles applications and clears the link on revoke', async () => {
+  const requests=[];
+  const rooms=[{id:'default',generation:'main',participants:0}];
+  const room={id:'huddle',title:'夜班例会',generation:'gen',participants:0,host:true};
+  let expires_at, pending=[], socket, reconnect;
+  const {Socket,Peer}=meetingTransport(value=>{socket=value;});
+  const {events,element}=meetLobby({auth:inviteAuth,socket:Socket,peer:Peer,
+    schedule(fn,ms){if(ms===1000)reconnect=fn;},
+    fetch:async(path,options)=>{
+      const body=options.body && JSON.parse(options.body);
+      if(path==='/api/sfu/rooms/' && !body) return jsonResponse(rooms);
+      requests.push([path,body]);
+      if(path==='/api/sfu/rooms/'){rooms.push(room);return jsonResponse(room);}
+      if(path==='/api/sfu/ticket')return jsonResponse({ticket:'access'});
+      if(path.endsWith('/queue'))return jsonResponse({expires_at,pending});
+      if(path.endsWith('/issue')){
+        expires_at='2030-01-01T10:30:00Z';
+        pending=[{id:'app',name:'<b>陈昕</b>'}];
+        return jsonResponse({expires_at,token:inviteToken});
+      }
+      if(path.endsWith('/qr'))return {ok:true,blob:async()=>new Blob()};
+      if(path.endsWith('/decide'))pending=[];
+      if(path.endsWith('/revoke'))expires_at=undefined;
+      return {ok:true,status:204};
+    }});
+  await events.pageshow();
+  element('nvr-room-title').value=room.title;
+  element('nvr-room-create').listeners.click();
+  await tick();
+  assert.equal(element('nvr-room').value,room.id);
+  assert.deepEqual(requests[0],['/api/sfu/rooms/',{title:room.title}]);
+  element('join-form').listeners.submit({preventDefault(){}});
+  for(let i=0;i<6;i++)await tick();
+  assert.equal(element('room-description').textContent,'主持人');
+  assert.equal(element('open-invites').hidden,false);
+  element('open-invites').listeners.click();
+  element('invite-minutes').value='15';
+  await element('invite-issue').listeners.click();
+  await tick();
+  const key={room_id:room.id,generation:room.generation};
+  assert.equal(element('invite-qr').hidden,false);
+  assert.equal(element('invite-link').value,'https://nvr.test/sfu-meet/'+inviteHash);
+  assert.equal(element('invite-count').textContent,'1');
+  const [name,actions]=element('invite-pending').children[0].children;
+  assert.match(name.textContent,/<b>陈昕<\/b>/);
+  assert.deepEqual(Array.from(actions.children,b=>b.dataset.decision),['member','viewer','deny']);
+  await actions.children[1].listeners.click();
+  await tick();
+  assert.equal(element('invite-count').hidden,true);
+  socket.close();
+  socket.onclose();
+  assert.equal(element('invite-link').value,'');
+  reconnect();
+  for(let i=0;i<6;i++)await tick();
+  assert.equal(element('invite-link').value,'https://nvr.test/sfu-meet/'+inviteHash);
+  await element('invite-revoke').listeners.click();
+  await tick();
+  assert.equal(element('invite-link').value,'');
+  assert.equal(element('invite-qr').hidden,true);
+  assert.deepEqual(requests.filter(([url])=>url.includes('/invites/')&&!url.endsWith('/queue')),[
+    ['/api/sfu/invites/issue',{...key,minutes:15}],
+    ['/api/sfu/invites/qr',{...key,origin:'https://nvr.test',token:inviteToken}],
+    ['/api/sfu/invites/decide',{...key,id:'app',decision:'viewer'}],
+    ['/api/sfu/invites/revoke',key]
+  ]);
+  element('leave').listeners.click();
+  assert.equal(element('open-invites').hidden,true);
 });

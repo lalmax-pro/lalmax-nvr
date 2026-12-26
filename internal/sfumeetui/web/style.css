@@ -386,3 +386,50 @@ h1 svg { color: var(--color-primary); }
   .topbar button { min-height: 44px; }
   .heading h2 { font-size: 19px; }
 }
+
+/* Invited accounts have a single destination and no room management. */
+html:not([data-admission]) #admission,
+[data-admission] :is(#room-actions, #nvr-room-controls, #open-bridges, #bridge-panel, #share, .check),
+[data-admission]:not([data-admission="approved"]) #join,
+[data-admission]:not([data-role="member"]) :is(.preview-stage, #device-home, #open-devices, #mute, #camera-toggle) {
+  display: none !important;
+}
+[data-admission]:not([data-role="member"]) #join-form {
+  grid-template-columns: minmax(0, 400px);
+  justify-content: center;
+  padding-block: 24px;
+}
+[data-admission]:not([data-role="member"]):not([data-phase="call"]) .workspace {
+  max-width: 400px;
+  margin-inline: auto;
+}
+#admission h3 { font-size: 20px; }
+#admission-host, #panel-invites p { margin-top: 6px; }
+#nvr-room-title { margin-bottom: 12px; }
+#invite-count {
+  min-width: 20px;
+  padding: 1px 5px;
+  border-radius: 10px;
+  background: var(--color-primary);
+  color: white;
+  font-size: 12px;
+}
+#invite-pending > div { padding-block: 10px; border-bottom: 1px solid var(--border); }
+#invite-pending .field-row { margin-top: 6px; flex-wrap: wrap; }
+#invite-pending button { padding-inline: 8px; }
+#invite-qr { width: 192px; max-width: 100%; place-self: center; border-radius: var(--radius-md); }
+#invite-revoke { color: var(--color-danger); width: 100%; margin-top: 8px; }
+@media (max-width: 680px) {
+  #drawer:has(#panel-invites:not([hidden])) {
+    bottom: calc(76px + env(safe-area-inset-bottom));
+    max-height: min(64svh, 100svh - var(--header-height) - 86px - env(safe-area-inset-bottom));
+  }
+}
+@media (max-width: 620px) {
+  #open-bridges span { display: none; }
+  #open-bridges { min-width: 40px; padding-inline: 6px; }
+}
+@media (max-width: 420px) {
+  .topbar:has(#open-invites:not([hidden])) h1 svg { display: none; }
+  #open-invites { padding-inline: 6px; }
+}

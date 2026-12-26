@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/lalmax-pro/lalmax-nvr/internal/model"
+	"github.com/lalmax-pro/lalmax-nvr/internal/sfuinvite"
 	"github.com/q191201771/lalmax/sfu"
 	"github.com/q191201771/lalmax/sfu/signaling"
 )
@@ -65,8 +66,35 @@ func (t *nvrSFUTickets) IssueForRoomGeneration(ctx context.Context, user *model.
 	if expected != "" && expected != identity.RoomGeneration {
 		return "", sfu.ErrRoomNotFound
 	}
+	return t.issue(ctx, identity)
+}
+
+func (t *nvrSFUTickets) IssueForGuest(ctx context.Context, grant sfuinvite.Grant) (string, error) {
+	if ctx == nil || t.resolveRoom == nil {
+		return "", sfuinvite.ErrDenied
+	}
+	room, generation, ok := t.resolveRoom(grant.RoomID)
+	if !ok || generation != grant.Generation {
+		return "", sfuinvite.ErrGone
+	}
+	current, err := t.policy.guest(ctx, grant.ID, grant.Key)
+	if err != nil {
+		return "", err
+	}
+	if current != grant {
+		return "", sfuinvite.ErrDenied
+	}
+	// A stable participant ID lets the room reject concurrent joins for one
+	// grant while permitting a new ticket after the previous session leaves.
+	return t.issue(ctx, signaling.Identity{
+		Principal: nvrSFUGuestPrefix + grant.ID, Room: room, RoomGeneration: generation,
+		Participant: sfu.Participant{ID: grant.ID, Name: grant.Name},
+	})
+}
+
+func (t *nvrSFUTickets) issue(ctx context.Context, identity signaling.Identity) (string, error) {
 	var value [32]byte
-	if _, err = rand.Read(value[:]); err != nil {
+	if _, err := rand.Read(value[:]); err != nil {
 		return "", err
 	}
 	ticket := hex.EncodeToString(value[:])
@@ -76,7 +104,7 @@ func (t *nvrSFUTickets) IssueForRoomGeneration(ctx context.Context, user *model.
 	if t.closed {
 		return "", errors.New("SFU closed")
 	}
-	if err = ctx.Err(); err != nil {
+	if err := ctx.Err(); err != nil {
 		return "", err
 	}
 	for key, entry := range t.tickets {
@@ -102,7 +130,7 @@ func (t *nvrSFUTickets) consume(ctx context.Context, value string) (signaling.Id
 	if !ok || closed || !entry.expires.After(time.Now()) {
 		return signaling.Identity{}, errors.New("invalid ticket")
 	}
-	if err := t.policy.check(ctx, entry.identity.Principal); err != nil {
+	if err := t.policy.checkIdentity(ctx, entry.identity); err != nil {
 		return signaling.Identity{}, err
 	}
 	return entry.identity, nil

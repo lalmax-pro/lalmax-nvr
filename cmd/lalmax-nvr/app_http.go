@@ -33,6 +33,7 @@ func (a *App) buildRouter() http.Handler {
 		handler.SetSFURoomManager(a.sfuRuntime.roomAdmin)
 		handler.SetSFUSignaling(a.sfuRuntime.signal)
 		handler.SetSFUTicketIssuer(a.sfuRuntime.tickets)
+		handler.SetSFUInvitations(a.sfuRuntime.policy.invites, a.sfuRuntime.tickets)
 	}
 	if a.transcodeService != nil {
 		handler.SetTranscodeProbeService(a.transcodeProbe)

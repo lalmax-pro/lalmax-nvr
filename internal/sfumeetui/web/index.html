@@ -28,9 +28,12 @@
       <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="2"/><path d="M7.76 7.76a6 6 0 0 0 0 8.48m8.48 0a6 6 0 0 0 0-8.48M5 5a10 10 0 0 0 0 14m14 0a10 10 0 0 0 0-14"/></svg>
       SFU 会议
     </h1>
-    <button id="open-bridges" type="button" class="nvr ghost" aria-expanded="false" aria-controls="panel-bridges">
+    <button id="open-invites" type="button" class="nvr ghost" aria-expanded="false" aria-controls="panel-invites" hidden>
+      邀请<span id="invite-count" aria-live="polite" hidden></span>
+    </button>
+    <button id="open-bridges" aria-label="我的桥接" type="button" class="nvr ghost" aria-expanded="false" aria-controls="panel-bridges">
       <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="17" r="3"/><circle cx="12" cy="5" r="3"/><circle cx="19" cy="17" r="3"/><path d="m6.5 14.4 4-6.8m3 0 4 6.8M8 17h8"/></svg>
-      我的桥接
+      <span>我的桥接</span>
     </button>
     <button id="theme-toggle" type="button" class="ghost icon" aria-label="切换主题" title="切换主题">
       <svg class="system" viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8m-4-4v4"/></svg>
@@ -59,7 +62,9 @@
               房间管理
             </summary>
             <div class="room-menu">
-              <label for="nvr-room-new">新房间 ID</label>
+              <label for="nvr-room-title">会议标题</label>
+              <input id="nvr-room-title" type="text" maxlength="64" autocomplete="off" placeholder="例如 园区巡检例会">
+              <label for="nvr-room-new">房间 ID（留空自动生成）</label>
               <div class="field-row">
                 <input id="nvr-room-new" type="text" maxlength="64" autocomplete="off" placeholder="字母、数字、_ 或 -">
                 <button id="nvr-room-create" type="button">创建</button>
@@ -105,6 +110,15 @@
             <div class="local">
               <label id="token-label" for="token">访问口令</label>
               <input id="token" type="password" autocomplete="off" placeholder="输入服务启动时的口令" required>
+            </div>
+            <div id="admission" class="fields">
+              <div>
+                <h3 id="admission-title"></h3>
+                <p id="admission-host"></p>
+              </div>
+              <p id="admission-status" role="status"></p>
+              <button id="admission-apply" class="primary" type="button" hidden>申请加入</button>
+              <button id="admission-cancel" type="button" hidden>取消申请</button>
             </div>
             <div class="nvr" id="nvr-room-controls">
               <label for="nvr-room">会议房间</label>
@@ -180,6 +194,38 @@
           <button id="drawer-close" class="ghost icon" type="button" aria-label="关闭面板">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M6 18 18 6"/></svg>
           </button>
+        </div>
+        <div id="panel-invites" class="fields" hidden>
+          <section>
+            <h3>入会申请</h3>
+            <p id="invite-queue-status" role="status"></p>
+            <div id="invite-pending"></div>
+          </section>
+          <section>
+            <label for="invite-minutes">邀请有效期</label>
+            <div class="field-row">
+              <select id="invite-minutes">
+                <option value="15">15 分钟</option>
+                <option value="30" selected>30 分钟</option>
+                <option value="60">60 分钟</option>
+              </select>
+              <button id="invite-issue" type="button" class="primary" disabled>生成邀请</button>
+            </div>
+            <p>受邀者需登录 NVR，经你批准后才能入会。</p>
+          </section>
+          <div id="invite-result" class="fields" hidden>
+            <div class="field-row">
+              <input id="invite-link" aria-label="邀请链接" readonly autocomplete="off">
+              <button id="invite-copy" type="button">复制</button>
+            </div>
+            <img id="invite-qr" alt="扫码申请入会" hidden>
+          </div>
+          <div id="invite-active" hidden>
+            <p id="invite-expiry"></p>
+            <p>撤销会取消待审批的申请，已批准的授权保持有效。</p>
+            <button id="invite-revoke" type="button">撤销邀请</button>
+          </div>
+          <p id="invite-status" role="status"></p>
         </div>
         <div id="panel-devices" hidden><div id="call-devices"></div></div>
         <div id="panel-network" hidden>
