@@ -3,6 +3,7 @@
   import { getHomeAssistantSettings, saveHomeAssistantSettings } from '$lib/api/home-assistant';
   import type { HomeAssistantSettings } from '$lib/api/home-assistant';
   import { getStreamStatus, listStreams } from '$lib/api/streams';
+  import { listUsers, type User } from '$lib/api/users';
   import { listTranscodeJobs } from '$lib/api/transcoding';
   import type { TranscodeJob } from '$lib/api/transcoding';
   import type { StreamInfo } from '$lib/api/streams';
@@ -33,13 +34,39 @@
     if (!settings) return;
     settings.streams = settings.streams.map(p => p.stream_id === id ? { ...p, preload_transcode: enabled } : p);
   }
+  let ptzStream = $state('');
+  let ptzUsers = $state<User[] | null>(null);
+  let loadingUsers = $state(false);
+
+  async function togglePtzUsers(id: string) {
+    if (ptzStream === id) { ptzStream = ''; return; }
+    if (!ptzUsers) {
+      error = '';
+      loadingUsers = true;
+      try { ptzUsers = (await listUsers()).filter(user => user.enabled && user.role === 'user'); }
+      catch { error = t('ha.ptzLoadFailed'); return; }
+      finally { loadingUsers = false; }
+    }
+    ptzStream = id;
+  }
+
+  function setPtzGrant(streamID: string, userID: number, enabled: boolean) {
+    const publication = settings?.streams.find(p => p.stream_id === streamID);
+    if (!publication) return;
+    const ids = new Set(publication.ptz_user_ids);
+    if (enabled) ids.add(userID);
+    else ids.delete(userID);
+    if (ids.size) publication.ptz_user_ids = [...ids];
+    else delete publication.ptz_user_ids;
+  }
+
   let loading = $state(true);
   let saving = $state(false);
   let error = $state('');
   let query = $state('');
   let original = $state('');
   const controller = new AbortController();
-  let selected = $derived(new Set(settings?.streams.map(s => s.stream_id) ?? []));
+  let selected = $derived(new Map(settings?.streams.map(s => [s.stream_id, s])));
   type StreamRow = StreamInfo & { missingFromCatalog?: boolean };
   let rows = $derived.by(() => {
     const byID = new Map<string, StreamRow>(streams.map(s => [s.stream_id, s]));
@@ -137,6 +164,33 @@
               <span class="badge" class:badge-success={status === 'online'} class:badge-error={status === 'offline'} class:badge-neutral={status === 'waiting' || !status}>{t(status ? `streams.status.${status}` : 'streams.idle')}</span>
               <span class="th-text-tertiary">{stream.video_codec || ''}</span>
             </label>
+            {#if selected.has(stream.stream_id)}
+              {@const grants = selected.get(stream.stream_id)?.ptz_user_ids ?? []}
+              <div class="px-3 pb-3 space-y-2">
+                <button type="button" class="btn btn-secondary btn-sm" aria-expanded={ptzStream === stream.stream_id}
+                  disabled={loadingUsers} onclick={() => togglePtzUsers(stream.stream_id)}>
+                  {t('ha.ptzAccess', { name: stream.name || stream.stream_id, count: grants.length })}
+                </button>
+                {#if ptzStream === stream.stream_id && ptzUsers}
+                  <p class="text-xs th-text-secondary">{t('ha.ptzHint')}</p>
+                  <div class="flex flex-wrap gap-3 text-sm th-text-primary">
+                    {#each ptzUsers as user (user.id)}
+                      <label class="flex items-center gap-2">
+                        <input type="checkbox" checked={grants.includes(user.id)} onchange={e => setPtzGrant(stream.stream_id, user.id, e.currentTarget.checked)} />
+                        {user.username}
+                      </label>
+                    {:else}
+                      <span>{t('ha.ptzNoUsers')}</span>
+                    {/each}
+                    {#each grants.filter(id => !ptzUsers?.some(user => user.id === id)) as id (id)}
+                      <button type="button" class="btn btn-secondary btn-sm" onclick={() => setPtzGrant(stream.stream_id, id, false)}>
+                        {t('ha.ptzRemove', { id })}
+                      </button>
+                    {/each}
+                  </div>
+                {/if}
+              </div>
+            {/if}
             {#if selected.has(stream.stream_id) && variantsLoaded}
               {@const selectedJob = settings.streams.find(p => p.stream_id === stream.stream_id)?.transcode_job_id}
               <div class="block px-3 pb-3 space-y-1">

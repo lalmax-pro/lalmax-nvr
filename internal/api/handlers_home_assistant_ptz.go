@@ -5,12 +5,66 @@ import (
 	"fmt"
 	"math"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
+	"github.com/lalmax-pro/lalmax-nvr/internal/middleware"
+	"github.com/lalmax-pro/lalmax-nvr/internal/model"
 	"github.com/lalmax-pro/lalmax-nvr/internal/onvif"
 	"github.com/lalmax-pro/lalmax-nvr/internal/storage"
 )
+
+func (h *Handler) validateHomeAssistantPTZUsers(w http.ResponseWriter, r *http.Request, streams []storage.HomeAssistantPublication) bool {
+	if !slices.ContainsFunc(streams, func(p storage.HomeAssistantPublication) bool { return len(p.PTZUserIDs) > 0 }) {
+		return true
+	}
+	users, err := h.db.ListUsers(r.Context())
+	if err != nil {
+		writeError(w, 500, "failed to load PTZ accounts")
+		return false
+	}
+	eligible := make(map[int64]bool)
+	for _, user := range users {
+		if user.Enabled && user.Role == model.RoleUser {
+			eligible[user.ID] = true
+		}
+	}
+	for _, p := range streams {
+		seen := make(map[int64]bool)
+		for _, id := range p.PTZUserIDs {
+			if id <= 0 || !eligible[id] || seen[id] {
+				writeError(w, 400, "PTZ grants must reference distinct enabled regular users")
+				return false
+			}
+			seen[id] = true
+		}
+	}
+	return true
+}
+
+func (h *Handler) requireHomeAssistantPTZ(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		user := middleware.ContextUser(r)
+		if user.Role.CanOperate() {
+			next.ServeHTTP(w, r)
+			return
+		}
+		cfg, err := h.db.GetHomeAssistantSettings(r.Context())
+		if err != nil {
+			writeError(w, 500, "failed to load PTZ permissions")
+			return
+		}
+		sid := streamIDFromRequest(r)
+		if !cfg.Enabled || !slices.ContainsFunc(cfg.Streams, func(p storage.HomeAssistantPublication) bool {
+			return p.StreamID == sid && slices.Contains(p.PTZUserIDs, user.ID)
+		}) {
+			writeError(w, 403, "PTZ access not granted for this stream")
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
 
 func (h *Handler) homeAssistantCamera(w http.ResponseWriter, r *http.Request) *storage.CameraRow {
 	if !h.requireHomeAssistantPublication(w, r) {

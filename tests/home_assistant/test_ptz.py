@@ -28,7 +28,7 @@ async def test_readonly_control_permission_and_unpublished_guard(aiohttp_server)
         coordinator = SimpleNamespace(
             client=client, data={"streams": {"main": {"ptz_supported": True}}}
         )
-        with pytest.raises(HomeAssistantError, match="super administrator"):
+        with pytest.raises(HomeAssistantError, match="grant this account PTZ access"):
             await async_ptz(coordinator, "main", {"mode": "stop"})
         with pytest.raises(HomeAssistantError, match="no supported PTZ"):
             await async_ptz(coordinator, "hidden", {"mode": "stop"})

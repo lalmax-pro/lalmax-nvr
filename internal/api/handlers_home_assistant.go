@@ -101,6 +101,9 @@ func (h *Handler) handleUpdateHomeAssistantSettings(w http.ResponseWriter, r *ht
 		writeError(w, 500, "failed to load Home Assistant settings")
 		return
 	}
+	if !h.validateHomeAssistantPTZUsers(w, r, body.Streams) {
+		return
+	}
 	old := make(map[string]storage.HomeAssistantPublication)
 	for _, p := range cfg.Streams {
 		old[p.StreamID] = p
@@ -354,7 +357,7 @@ func (h *Handler) handleHomeAssistantCatalog(w http.ResponseWriter, r *http.Requ
 			TalkSupported:       protocols[p.StreamID] == "gb28181" || protocols[p.StreamID] == "xiaomi",
 			Recording:           h.homeAssistantRecordingHealth(p.StreamID, statuses[p.StreamID]),
 			WebRTCSupported:     homeAssistantCatalogWebRTCSupported(s, p.TranscodeJobID, webrtcEnabled),
-			PTZSupported:        protocols[p.StreamID] == "onvif" || protocols[p.StreamID] == "gb28181",
+			PTZSupported:        protocols[p.StreamID] == "onvif" || protocols[p.StreamID] == "gb28181" || protocols[p.StreamID] == "xiaomi",
 			PTZPresetsSupported: protocols[p.StreamID] == "onvif",
 			StreamID:            p.StreamID,
 			Name:                name,
