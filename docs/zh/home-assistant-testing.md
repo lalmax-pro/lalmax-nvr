@@ -149,3 +149,35 @@ python tests/home_assistant/live_webrtc.py --runtime <隔离目录> \
 运行官方 `ghcr.io/home-assistant/hassfest` 后补齐 `http` 依赖，并将事件类型翻译调整为 `state_attributes.event_type.state`；校验最终报告 1 个集成、0 个无效集成。添加官方 HACS Action 与 Hassfest 工作流，不设置 `ignore`，也不关闭任何检查。中英文低延迟选项同步说明 H.264/H.265。
 
 从新 ZIP 安装到隔离 HA 2026.10.2 并重启，确认 `icon.png`、`logo.png`、`icon@2x.png` 端点均返回本地 PNG（后两者使用标准回退），与项目 Logo 字节一致；英语、中文事件类型翻译实际返回 Motion / 移动检测，原 36 个实体身份保持不变。23 项 Python 测试、Ruff、actionlint 和 diff 检查通过。满足官方校验及新 Release 要求后，再以个人账号向 `hacs/default` 提交，仅增加一条仓库记录；提交不等于收录。
+
+<a id="issue-236"></a>
+
+## 2026-12-26：跨公网 NAT 的首次播放与 TURN/UDP 中继（#236）
+
+本地 NAT 内运行隔离的 Home Assistant Core 2026.10.2 和由 `5d35b04` 构建的 NVR。FFmpeg 通过 RTMP 提供两路 640×360、15 fps 的合成视频。另一网络的云主机运行 Pion 接收端和 coturn 4.6.1。接收端通过私网地址访问同机 TURN 服务，NVR 通过公网向中继发送媒体。SSH 仅转发测试控制接口和取样请求。云端另用 PyAV 19.0.2 对接收端捕获的完整码流解码。
+
+### 连接条件
+
+- HA 的 `web_rtc.ice_servers` 配置认证 TURN/UDP。coturn 映射公私网地址，仅允许本次 NVR 的公网出口作为对端。接收端设置 `ICETransportPolicyRelay`。直连对照不向接收端提供 ICE 服务器。
+- 内嵌引擎在 `lalmax.rtc_config` 中设置 `ice_tcp_mux_port: 0`，启用 `ice_udp_mux_port`。自动收集的公网地址与中继实测出口不符，测试将 `ice_host_nat_to_ips` 设为实测出口。基线和两次修复后首次播放分别使用未用过的 UDP 端口，防止之前的 NAT 映射掩盖问题。
+- 通过 HA WebSocket 发送无候选的 `camera/webrtc/offer`，拿到会话 ID 后通过 `camera/webrtc/candidate` 补发接收端实际收集到的 relay 候选。0.6.2 接受该事件却未转交候选，H.264 的 ICE 状态为 `failed`，RTP 为 0。0.6.3 将候选并入发给 NVR 的单次 WHEP 请求。
+
+### 实测结果
+
+| 集成 0.6.3 首次播放 | 接收端 / NVR 候选 | 关闭时累计 RTP 包 | 云端解码帧 | RTP 时间戳回退 | 关闭 |
+|---|---|---:|---:|---:|---|
+| H.264 | relay / host | 603 | 112 | 0 | DELETE 204，closed |
+| H.265 | relay / host | 379 | 97 | 0 | DELETE 204，closed |
+
+同一网络条件下，0.6.3 的 H.265 直连对照收到 HA answer 后仍进入 `failed`，RTP 为 0。两路中继在首次收包后继续采样 5 秒，RTP 包数持续增长。coturn 对端接收字节数分别为 314,521 和 352,531，关闭后分配均已释放。HLS 请求仍可用。另测 H.265 重载集成、H.264 撤销发布，两次均进入 `closed`。本次验证的是 HA 原生信令和 Pion 接收解码，未覆盖手机浏览器界面、独立第三张网络或 TURN/TCP、TLS。
+
+### 复测
+
+准备隔离 HA、NVR 和两路合成输入。将另一网络的 `tests/home_assistant/webrtc_peer` 回环控制接口通过 SSH 转发到本机 18084。将 `RUNTIME` 设为本机隔离目录。每次验证首次连接前，请更换隔离 NVR 的 UDP 复用端口并重启测试流。依次执行：
+
+```sh
+python tests/home_assistant/live_webrtc.py --runtime "$RUNTIME" --codec h264 --relay --trickle
+python tests/home_assistant/live_webrtc.py --runtime "$RUNTIME" --codec h265 --relay --trickle
+```
+
+仅使用 `--relay` 时，脚本仍会去掉初始候选且不补发候选，适用于早先的受控环境对照。公网首次连接需要客户端实际发送可用候选。不要用已建立映射后的重连结果替代首次播放。

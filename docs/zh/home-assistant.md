@@ -112,7 +112,9 @@ H.265 WebRTC 增强在 V1.0.2 之后加入，需要包含该改动的 NVR 版本
 
 在 HA 集成的“重新配置”中启用低延迟选项。在线 H.264 和 H.265/HEVC 发布流会同时提供 WebRTC 和 HLS，由 HA 播放器选择路径。默认关闭，可随时重新配置关闭。H.265 WebRTC 需要终端支持 HEVC 协商和解码；不包含源编码的 offer 会被明确拒绝，可关闭低延迟选项使用 HLS，或改用 H.264 子码流。需要保留 AAC 时使用 HLS。WHEP 无法原样发送 AAC。内嵌 NVR 开启[音频兼容转码](configuration.md#63-音频兼容转码)且客户端提供 Opus 时可输出 Opus，实际表现需用目标 HA 客户端验证。
 
-HA 通过 NVR 鉴权接口完成 WHEP 协商，不直接访问媒体引擎的 HTTP 地址。媒体通过 ICE 在终端与引擎之间传输，请确保终端可访问引擎公布的 UDP 地址与端口；已验证 H.264/H.265 直连，以及 HA `web_rtc` 配置下强制走认证 TURN/UDP 中继的真实收包与解码，初始 offer 不带 candidate 也能连接。TURN 服务需另行提供，本地中继验证不等于真实公网 NAT 验证。
+HA 通过 NVR 鉴权接口完成 WHEP 协商。视频通过 ICE 直连或 TURN 中继传输。集成 0.6.3 起，如果 HA 配置了 TURN，初始 offer 尚未结束候选收集且不含中继候选，集成会等待最多 2 秒，将客户端随后发来的首个有效 UDP 中继候选写入对应的媒体段，再向 NVR 提交一次 offer。超时则按原 offer 协商。未配置 TURN 时不增加等待。
+
+[公网测试](home-assistant-testing.md#issue-236)使用本地 NAT 和云端接收器，已验证 H.264、H.265 收包及解码。测试在内嵌引擎的 `lalmax.conf.json` 中启用 `lalmax.rtc_config.ice_udp_mux_port`，将 `ice_tcp_mux_port` 设为 `0`，并在 `ice_host_nat_to_ips` 中填写中继实际看到的 NVR 公网出口。请核对部署环境的 UDP 可达性。关闭 TCP 复用会影响依赖 ICE/TCP 的客户端。
 
 如已有 TURN 服务，可在 HA 的 `configuration.yaml` 中配置并重启 HA（替换地址和凭据，不要把凭据提交到仓库）：
 
