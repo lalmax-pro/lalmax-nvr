@@ -30,6 +30,7 @@ type nvrRoomBridgeEntry struct {
 	registry nvrRoomBridge
 }
 type nvrSFUBridgeRouter struct {
+	history   *meetAttendance
 	mu        sync.Mutex
 	entries   map[*sfu.Room]*nvrRoomBridgeEntry
 	retiring  map[*nvrRoomBridgeEntry]struct{}
@@ -226,9 +227,12 @@ func (r *nvrSFUBridgeRouter) create(ctx context.Context, principal, pub, audio s
 		return sfubridge.Status{}, sfubridge.ErrDenied
 	}
 	var match *nvrRoomBridgeEntry
+	var generation, source string
 	for _, entry := range r.snapshot() {
-		for _, p := range entry.room.Snapshot().Publications {
+		snap := entry.room.Snapshot()
+		for _, p := range snap.Publications {
 			if p.ID == pub {
+				generation, source = snap.Generation, p.Source
 				if match != nil {
 					return sfubridge.Status{}, sfubridge.ErrInvalid
 				}
@@ -254,6 +258,7 @@ func (r *nvrSFUBridgeRouter) create(ctx context.Context, principal, pub, audio s
 			return sfubridge.Status{}, reserveErr
 		}
 		status, err = registry.CreateRecording(ctx, principal, pub, audio, func(id string) func() {
+			r.history.record(generation, id, source)
 			release := r.record(id, ready)
 			return func() { release(); end() }
 		})

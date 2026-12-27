@@ -229,6 +229,7 @@
   if (nvrMode && !admission) {
       panels.invites = '邀请与审批';
       panels.recording = '会议录制';
+      panels.center = '会议中心';
     }
   let opened = '';
   function setDrawer(name) {
@@ -238,7 +239,14 @@
       $(name === 'tracks' ? 'member-queue' : 'invitation-queue').append($('approval-queue'));
     }
     const previous = opened;
-    if (previous === 'recording' && name !== previous) clearRecordingFiles();
+    if (['center','recording'].includes(previous) && name !== previous) {
+      clearRecordingFiles();
+      if (previous === 'center') {
+        centerVersion++;
+        $('panel-recording').append($('record-list'));
+        $('center-history').replaceChildren();
+      }
+    }
     opened = name;
     for (const id of Object.keys(panels)) {
       $('panel-' + id).hidden = name !== id;
@@ -249,6 +257,7 @@
     if (name) {
       $('drawer-title').textContent = panels[name];
       $('drawer-close').focus();
+      if (name === 'center') void loadCenter();
       if (name === 'recording' && current) {
         if (!current.snapshot?.Recording) $('record-source').value = '';
         updateRecording(current);
@@ -397,6 +406,7 @@
       ? '当前账号没有会议权限，请返回 NVR 并切换到超级管理员账号。'
       : '使用 NVR 账号登录后会自动返回会议。';
     $('nvr-login-link').hidden = forbidden;
+    $('guest-code').hidden = !forbidden;
     if (current || recovery) leaveMeeting();
     else stopPreview();
   }
@@ -1219,6 +1229,82 @@
     });
   }
 
+  let centerVersion = 0;
+  if (nvrMode && !admission) {
+    for (const id of ['center-code','guest-code']) {
+      $(id).addEventListener('submit',event=>{
+        event.preventDefault();
+        const input=$(id).querySelector('input');
+        const token=input.value.trim().split('#invite=').pop();
+        if (!/^[a-f0-9]{64}$/.test(token)) {
+          input.setCustomValidity('请检查邀请链接或邀请码');
+          input.reportValidity();
+          return;
+        }
+        // Never follow the host embedded in pasted text.
+        location.hash='invite='+token;
+      });
+      $(id).querySelector('input')?.addEventListener?.('input',event=>event.target.setCustomValidity(''));
+    }
+    $('center-create').addEventListener('click',()=>{
+      setDrawer('');
+      $('room-actions').open=true;
+      $('nvr-room-title').focus();
+    });
+  }
+
+  async function loadCenter() {
+    const version=++centerVersion;
+    const live=$('center-live'), history=$('center-history');
+    live.textContent=history.textContent='正在加载…';
+    await roomAction('refresh');
+    if (version!==centerVersion) return;
+    live.replaceChildren();
+    for (const room of roomInfo.values()) {
+      if (!room.participants || roomsUnavailable) continue;
+      const button=document.createElement('button');
+      button.type='button';
+      button.textContent=(room.title || room.id)+' · '+room.participants+' 人'+(room.host?' · 我主持':'');
+      button.addEventListener('click',()=>{
+        if (roomInfo.get(room.id)?.generation!==room.generation) return;
+        $('nvr-room').value=room.id;
+        $('nvr-room-status').textContent='';
+        updateRoomControls();
+        setDrawer('');
+        join.focus();
+      });
+      live.append(button);
+    }
+    if (!live.children.length) live.textContent=roomsUnavailable?'暂时无法获取房间。':'暂无进行中的会议。';
+    try {
+      const rows=await roomRequest('/api/sfu/history');
+      if(version!==centerVersion) return;
+      history.replaceChildren();
+      if(!rows.length)history.textContent='还没有结束的会议。';
+      for(const row of rows) {
+        const card=document.createElement('article');
+        const title=document.createElement('strong'),meta=document.createElement('p');
+        title.textContent=row.title || row.room_id;
+        const duration=Math.max(1,Math.ceil((row.ended_at-row.started_at)/60000));
+        meta.textContent=new Date(row.started_at).toLocaleString()+' · '+duration+' 分钟 · 峰值 '+row.peak+' 人';
+        card.append(title,meta);
+        for(const [i,record] of (row.recordings || []).entries()) {
+          const play=document.createElement('button');
+          play.type='button';
+          play.textContent=(record.source==='screen'?'屏幕共享':'摄像头')+' · 查看录像 '+(i+1);
+          play.addEventListener('click',()=>{
+            card.append($('record-list'));
+            void showFiles(record.stream_id);
+          });
+          card.append(play);
+        }
+        history.append(card);
+      }
+    } catch {
+      if(version===centerVersion) history.textContent='会议历史暂不可用，请稍后重试。';
+    }
+  }
+
   function roomBlocked() {
     if (admission) return admission.status !== 'approved';
     return roomBusy || roomsUnavailable || (roomInfo.size > 0 && !roomInfo.has($('nvr-room').value));
@@ -1412,7 +1498,10 @@
       player.controls = true;
       player.playsInline = true;
       player.hidden = true;
-      list.append(player);
+      const download=document.createElement('a');
+      download.hidden=true;
+      download.textContent='下载当前片段';
+      list.append(player,download);
       for (const row of rows) {
         const button = document.createElement('button');
         button.type='button';
@@ -1428,6 +1517,9 @@
             recordURL=URL.createObjectURL(blob);
             player.hidden=false;
             player.src=recordURL;
+            download.download=row.id+'.mp4';
+            download.href=recordURL;
+            download.hidden=false;
             void player.play().catch(()=>{});
           } catch {
             if (controller===recordFetch) list.textContent='无法读取录像，请检查权限和文件是否仍存在。';

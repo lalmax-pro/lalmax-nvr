@@ -65,6 +65,7 @@ type nvrSFURuntime struct {
 }
 
 type nvrSFUPolicy struct {
+	history    *meetAttendance
 	app        *App
 	generation string
 	rooms      *sfu.Manager
@@ -339,7 +340,7 @@ func newNVRSFURuntime(a *App) (*nvrSFURuntime, error) {
 	if err != nil {
 		return nil, err
 	}
-	policy := &nvrSFUPolicy{app: a, generation: room.Snapshot().Generation, rooms: rooms, invites: sfuinvite.New()}
+	policy := &nvrSFUPolicy{history: &meetAttendance{db: a.db}, app: a, generation: room.Snapshot().Generation, rooms: rooms, invites: sfuinvite.New()}
 	roomAdmin := newNVRSFURoomAdmin(rooms, room, policy)
 	server := embedded.Server()
 	newRegistry := func(ctx context.Context, target *sfu.Room) (nvrRoomBridge, error) {
@@ -360,6 +361,7 @@ func newNVRSFURuntime(a *App) (*nvrSFURuntime, error) {
 		return registry, nil
 	}
 	registry := newNVRSFUBridgeRouter(policy.check)
+	registry.history = policy.history
 	if a.recPlanner != nil {
 		registry.record = func(id string, ready func()) func() {
 			a.meetRecordings.Store(id, true)
@@ -555,7 +557,21 @@ func newNVRSFUSignaling(policy *nvrSFUPolicy, tickets *nvrSFUTickets, negotiate 
 			Authenticate:         func(*http.Request) (signaling.Identity, error) { return identity, nil },
 			NewSessionNegotiator: negotiate,
 			EnableDevices:        true,
-			OnConnect: func(session *access.Session) (func(), error) {
+			OnConnect: func(session *access.Session) (detach func(), err error) {
+				defer func() {
+					if err != nil || policy.history == nil {
+						return
+					}
+					title, _ := policy.invites.Describe(key, identity.Principal)
+					leave := policy.history.join(key, title)
+					cleanup := detach
+					detach = func() {
+						if cleanup != nil {
+							cleanup()
+						}
+						leave()
+					}
+				}()
 				if guest {
 					return policy.invites.Attach(key, guestID, func(grant sfuinvite.Grant) {
 						permissions := sfu.ParticipantAccess{

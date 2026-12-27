@@ -47,6 +47,10 @@
       <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="10" width="16" height="12" rx="2"/><path d="M7 10V7a5 5 0 0 1 10 0v3m-5 5v2"/></svg>
       <h2 id="login-title">SFU 会议</h2>
       <p id="nvr-login-message" role="status">请先登录 NVR。</p>
+      <form id="guest-code" class="field-row" hidden>
+        <input aria-label="邀请链接或邀请码" autocomplete="off" placeholder="粘贴邀请链接或邀请码" required>
+        <button type="submit">核对邀请</button>
+      </form>
       <a id="nvr-login-link" href="/#/login?next=sfu-meet" class="primary">登录 NVR</a>
     </section>
     <div class="layout">
@@ -145,6 +149,7 @@
                   <svg viewBox="0 0 24 24" aria-hidden="true"><use href="#reload-icon"/></svg>
                 </button>
               </div>
+              <button id="open-center" type="button" aria-controls="panel-center" aria-expanded="false">会议中心 · 最近会议与录像</button>
               <p id="nvr-room-status" role="status"></p>
             </div>
             <div id="device-home">
@@ -266,6 +271,18 @@
             </dl>
           </details>
         </div>
+        <section id="panel-center" class="fields" hidden>
+          <form id="center-code" class="field-row">
+            <input aria-label="邀请链接或邀请码" autocomplete="off" placeholder="邀请链接或邀请码" required>
+            <button type="submit">核对邀请</button>
+          </form>
+          <button id="center-create" type="button" class="primary">创建会议</button>
+          <h3>正在进行</h3>
+          <div id="center-live"></div>
+          <h3>最近会议</h3>
+          <p>最近 50 场已结束会议。录像保留时间沿用 NVR 存储设置。</p>
+          <div id="center-history"></div>
+        </section>
         <section id="panel-recording" class="fields" hidden>
           <label for="record-source">录制来源</label>
           <select id="record-source"></select>

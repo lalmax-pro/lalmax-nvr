@@ -660,3 +660,9 @@ html:is([data-view="fullscreen"], [data-view="focus"]) .heading { margin-bottom:
 @media (max-width: 440px) {
   .controls { overflow-x: auto; justify-content: safe center; }
 }
+
+#open-center { width: 100%; margin-top: 8px; color: var(--accent); }
+#panel-center article { border-top: 1px solid var(--border); padding: 12px 0; overflow-wrap: anywhere; }
+#panel-center article p { margin: 5px 0; }
+#panel-center article button, #center-live button { margin: 4px 4px 4px 0; max-width: 100%; }
+#record-list a { color: var(--accent); }
