@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"net/http"
+	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -67,18 +68,51 @@ func (h *Handler) listMeetHistory(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	reader, ok := h.sfuRooms.(interface {
-		RecentMeetings(context.Context, string) ([]storage.MeetHistory, error)
+		MeetHistoryPage(context.Context, string, int) ([]storage.MeetHistory, error)
 	})
 	if !ok {
 		writeError(w, 503, "meeting history unavailable")
 		return
 	}
-	history, err := reader.RecentMeetings(r.Context(), principal)
+	offset := 0
+	if raw := r.URL.Query().Get("offset"); raw != "" {
+		value, err := strconv.ParseUint(raw, 10, 31)
+		if err != nil {
+			writeError(w, 400, "invalid offset")
+			return
+		}
+		offset = int(value)
+	}
+	history, err := reader.MeetHistoryPage(r.Context(), principal, offset)
 	if err != nil {
 		sfuRoomError(w, err)
 		return
 	}
 	writeJSON(w, 200, history)
+}
+
+func (h *Handler) deleteMeetHistory(w http.ResponseWriter, r *http.Request) {
+	principal, ok := h.sfuRoomRequest(w, r)
+	if !ok {
+		return
+	}
+	writer, ok := h.sfuRooms.(interface {
+		DeleteMeetHistory(context.Context, string, string) error
+	})
+	if !ok {
+		writeError(w, 503, "meeting history unavailable")
+		return
+	}
+	id := chi.URLParam(r, "id")
+	if id == "" || len(id) > 64 {
+		writeError(w, 400, "invalid history id")
+		return
+	}
+	if err := writer.DeleteMeetHistory(r.Context(), principal, id); err != nil {
+		sfuRoomError(w, err)
+		return
+	}
+	writeJSON(w, 200, map[string]bool{"ok": true})
 }
 
 func sfuRoomError(w http.ResponseWriter, err error) {

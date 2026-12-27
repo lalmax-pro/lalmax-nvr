@@ -679,3 +679,24 @@ html:is([data-view="fullscreen"], [data-view="focus"]) .heading { margin-bottom:
 @media (min-width: 760px) {
   #drawer:has(#panel-center:not([hidden]) #record-list video) { width: min(760px, 88vw); }
 }
+
+/* The signed-in home and the preflight form share a single replay owner. */
+html[data-home="true"] .workspace { display: none; }
+html[data-home="true"] #drawer {
+  position: static;
+  margin: 0 auto;
+  width: min(100%, 960px);
+  min-width: 0;
+  max-height: none;
+  overflow: visible;
+  box-shadow: none;
+}
+#panel-center .home-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+#panel-center h3 { margin-top: 10px; }
+#panel-center .field-row input, #panel-center .home-actions input[type="search"] { flex: 1; min-width: 0; }
+#panel-center .home-actions input[type="search"] { flex-basis: 240px; }
+#center-history article { padding: 14px 0; border-top: 1px solid var(--border); overflow-wrap: anywhere; }
+#center-history article p { margin: 6px 0; }
+#center-live button { white-space: normal; overflow-wrap: anywhere; }
+#review-pending { margin: 0 0 8px; color: var(--color-primary); }
+#invite-pending .field-row { flex-wrap: wrap; }

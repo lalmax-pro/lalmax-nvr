@@ -2890,3 +2890,38 @@ test('a capacity denial retries automatically with a bounded delay',async t=>{
   await waitFor(()=>button(1).textContent==='取消订阅');
   assert.equal(requests('subscribe').length,3);
 });
+
+test('home filters and pages summaries without requesting media or intercepting invites',async()=>{
+  for(const hash of ['',inviteHash]){
+    const calls=[];
+    const {element,events,root}=meetLobby({auth:inviteAuth,hash,fetch:async url=>{
+      calls.push(url);
+      if(url.endsWith('/preview'))return jsonResponse(inviteRoom);
+      if(url.endsWith('/rooms/'))return jsonResponse([{id:'default',generation:'daily'}]);
+      if(url.endsWith('offset=50'))return jsonResponse([{id:'before',title:'Older',interrupted:true}]);
+      return jsonResponse(Array.from({length:50},(_,i)=>({title:'Weekly '+i,id:String(i)})));
+    }});
+    element('panel-center').dataset.entry='home';
+    await events.pageshow();
+    await tick();
+    if(hash){
+      assert.equal(calls.length,1);
+      assert.match(calls[0],/preview$/);
+      assert.equal(root.dataset.admission,'ready');
+      continue;
+    }
+    assert.deepEqual(calls,['/api/sfu/rooms/','/api/sfu/history']);
+    assert.equal(root.dataset.home,'true');
+    element('history-filter').value='weekly 41';
+    element('history-filter').listeners.input();
+    assert.equal(element('center-history').children.length,1);
+    element('history-filter').value='';
+    element('history-next').listeners.click();
+    await tick();
+    assert.match(element('center-history').children[0].children[1].textContent,/中断/);
+    assert.equal(element('history-next').disabled,true);
+    element('center-prepare').listeners.click();
+    assert.equal(root.dataset.home,'false');
+    assert.equal(calls.length,3);
+  }
+});
