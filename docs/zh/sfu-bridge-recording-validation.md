@@ -26,6 +26,36 @@ SFU_NVR_RECORDING_TEST=1 SFU_NVR_SOURCE_END_TEST=1 go test -race ./cmd/lalmax-nv
 
 这些测试不能代替真实设备、真实网络、其他播放器、人工听感和更长时间同步验收。不同 FFmpeg 构建需要提供上述编码器。
 
+## 长时分段与跨日时钟
+
+可以在仓库根目录运行单发布端的分段验证。测试使用临时 NVR 和本机回环网络，发送每秒 25 帧的 H.264 视频、20 毫秒一包的 Opus 音频和持续更新的 RTCP Sender Report。
+
+```sh
+SFU_NVR_RECORDING_TEST=1 SFU_NVR_RECORDING_DURATION=5m5s \
+  go test -race -timeout 15m ./cmd/lalmax-nvr -run '^TestNVRSFUBridgeRecordingPlanEndToEnd$' -count=1 -v
+
+SFU_NVR_RECORDING_TEST=1 SFU_NVR_RECORDING_DURATION=65s \
+  SFU_NVR_SCREEN_AUDIO_TEST=1 SFU_NVR_SOURCE_END_TEST=1 \
+  go test -race -timeout 5m ./cmd/lalmax-nvr -run '^TestNVRSFUBridgeRecordingPlanEndToEnd$' -count=1 -v
+
+go -C third/lalmax test -race ./sfu/bridge -run '^TestAVClockAcrossDaysAndRTPWraps$' -count=1
+```
+
+- `SFU_NVR_RECORDING_DURATION` 至少为 `1m`，启用每秒一次的音画标记和 30 秒分段，关闭测试实例的自动合并。更长的测试需要相应增大 `-timeout`，预留启动、收尾和逐段解码时间。可将 `SFU_NVR_RECORDING_DIR` 指向已存在的空目录，保留从录像接口下载的分段。测试不会覆盖同名文件。
+- 第 40 秒通过录像 API 检查首段是否可见。停止计划或撤销视频发布后，检查每段的文件、下载内容、索引时间、写入会话、音视频包数和时长。FFmpeg 逐段独立解码，比较闪屏和音频信号的时间，容差为一帧（40 毫秒）。相邻索引边界容差为 50 毫秒。
+- 合成源特意让音视频 RTP 时间戳在约第 45 秒回绕。跨日用例另以模拟时钟推进 72 小时，检查滚动基准、音频相对视频提前 20 毫秒和异常时钟跳变。该用例不生成三天的真实录像。
+
+### 本机单发布端结果（2026-12-27）
+
+| 合成源 | 停止方式 | 分段结果 | 音视频轨起始偏差 |
+| --- | --- | --- | --- |
+| 摄像头和麦克风，运行 305 秒 | 删除录像计划 | 10 段各 30 秒，尾段 3.800 秒，共 303.800 秒 | 0–20 毫秒 |
+| 屏幕和屏幕音频，运行 65 秒 | 撤销视频发布 | 3 段，共 63.879 秒 | 20–21 毫秒 |
+
+两组分段的索引边界、下载内容和独立解码检查均通过。摄像头组比对了 304 组音画标记，屏幕组比对了 64 组，均在 40 毫秒容差内。录像器等待首个可解码关键帧，因此录像时长比运行时间短。屏幕组在录制进行到第 40 秒时查到了首段。撤销发布后，桥接播放接口返回 404，录像任务停止。
+
+模拟时钟在修复前推进到 24 小时 1 分钟时触发了时钟参考无效错误。修复后，桥接每小时更新音视频共用基准并保留已经累计的媒体时间，72 小时模拟通过。实际设备首段偏差仍需单独复测。
+
 ## 真实设备本机验收（2026-11-10）
 
 在本机 NVR 的 Meet 页面以 Chrome 真实摄像头和麦克风入会，通过受保护的 GroupBridge/WHEP 播放，并启动后删除一条临时录像计划。录像生成五段 MP4，每段均包含 H.264 视频和 Opus 音频；四段完整片长约 32 秒，最后一段约 10.3 秒。FFprobe 检查到音视频包时间戳各自严格递增；使用 `ffmpeg -v error -xerror -i <片段.mp4> -fps_mode vfr -f null -` 对五段逐一全轨解码，全部返回成功。FFmpeg 默认 null 输出的同步方式曾打印非递增 DTS 告警；改为 VFR 离线解码后无告警，且输入包 DTS 本身严格递增。

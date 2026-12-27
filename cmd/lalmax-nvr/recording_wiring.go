@@ -52,6 +52,19 @@ func (a *App) deviceEventActive(streamID, cameraID string) bool {
 	return a.eventMgr != nil && a.eventMgr.IsActive(cameraID)
 }
 
+func (a *App) plannedSFURecording(streamID string) bool {
+	if enabled, _ := a.recPlanner.PlanEnabled(streamID); !enabled {
+		return false
+	}
+	if wanted, _ := a.recPlanner.ShouldRecord(streamID); !wanted || !a.mediaAuth.ActiveInternalPublisher(streamID) {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	registered, err := a.sfuRecordingSourceTime(ctx, streamID)
+	return err == nil && registered
+}
+
 // wireRecordTasks makes record tasks the writer for lalmax H264/H265 streams.
 func (a *App) wireRecordTasks() {
 	if a.mediaEngine == nil || a.camMgr == nil {
@@ -111,8 +124,7 @@ func (a *App) wireRecordTasks() {
 		return cam.Adaptive.TimelapseIntervalDuration()
 	})
 	tasks.SetSkip(func(streamID string) bool {
-		// Internal derived streams must never start default/event/plan recording.
-		if a.mediaAuth != nil && a.mediaAuth.InternalPlaybackRequired(streamID) {
+		if a.mediaAuth.InternalPlaybackRequired(streamID) && !a.plannedSFURecording(streamID) {
 			return true
 		}
 		if media.IsSubStreamID(streamID) {

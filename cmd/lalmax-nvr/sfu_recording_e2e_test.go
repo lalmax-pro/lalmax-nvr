@@ -7,8 +7,10 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"math"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -22,6 +24,7 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+	"github.com/lalmax-pro/lalmax-nvr/internal/model"
 	"github.com/pion/interceptor"
 	"github.com/pion/rtcp"
 	"github.com/pion/rtp"
@@ -42,7 +45,19 @@ func TestNVRSFUBridgeRecordingPlanEndToEnd(t *testing.T) {
 	dir := t.TempDir()
 	videoPath := filepath.Join(dir, "source.h264")
 	videoFilter := "testsrc2=size=160x96:rate=25:duration=1"
-	markers := os.Getenv("SFU_NVR_RECORDING_MARKERS_TEST") == "1"
+	recordFor := 3 * time.Second
+	if os.Getenv("SFU_NVR_RECORDING_LONG_TEST") == "1" {
+		recordFor = time.Minute
+	}
+	duration := os.Getenv("SFU_NVR_RECORDING_DURATION")
+	segmented := duration != ""
+	if segmented {
+		parsed, err := time.ParseDuration(duration)
+		require.NoError(t, err)
+		require.GreaterOrEqual(t, parsed, time.Minute)
+		recordFor = parsed
+	}
+	markers := segmented || os.Getenv("SFU_NVR_RECORDING_MARKERS_TEST") == "1"
 	if markers {
 		videoFilter = `color=c=black:s=160x96:r=25:d=1,drawbox=x=0:y=0:w=iw:h=ih:color=white:t=fill:enable='between(t,0.48,0.52)'`
 	}
@@ -109,7 +124,10 @@ func TestNVRSFUBridgeRecordingPlanEndToEnd(t *testing.T) {
 	cfg.Auth.Username = "admin"
 	cfg.Auth.Password = "local-test-password"
 	cfg.SFU.Enabled = true
-	if os.Getenv("SFU_NVR_RECORDING_LONG_TEST") == "1" {
+	if segmented {
+		cfg.Storage.SegmentDuration = "30s"
+		cfg.Merge.Enabled = false
+	} else if recordFor == time.Minute {
 		cfg.Storage.SegmentDuration = "2m"
 	}
 	cfg.JT808.Enabled = false
@@ -179,6 +197,7 @@ func TestNVRSFUBridgeRecordingPlanEndToEnd(t *testing.T) {
 	require.NotNil(t, audioPub.Publication)
 	settings := webrtc.SettingEngine{}
 	settings.SetIncludeLoopbackCandidate(true)
+	settings.SetIPFilter(func(ip net.IP) bool { return ip.IsLoopback() })
 	pc, err := webrtc.NewAPI(webrtc.WithSettingEngine(settings), webrtc.WithInterceptorRegistry(&interceptor.Registry{})).NewPeerConnection(webrtc.Configuration{})
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = pc.Close() })
@@ -216,6 +235,12 @@ func TestNVRSFUBridgeRecordingPlanEndToEnd(t *testing.T) {
 		defer ticker.Stop()
 		payloader := &codecs.H264Payloader{}
 		var vSeq, aSeq uint16
+		vBase, aBase := uint32(90000), uint32(48000)
+		if segmented {
+			// Exercise both sequence and timestamp rollovers during the recording.
+			vBase, aBase = math.MaxUint32-45*90000, math.MaxUint32-45*48000
+			vSeq, aSeq = 64000, 64000
+		}
 		var i uint32
 		for {
 			select {
@@ -235,7 +260,7 @@ func TestNVRSFUBridgeRecordingPlanEndToEnd(t *testing.T) {
 					payloads := payloader.Payload(1200, frame)
 					for j, payload := range payloads {
 						vSeq++
-						if err := video.WriteRTP(&rtp.Packet{Header: rtp.Header{Version: 2, SequenceNumber: vSeq, Timestamp: 90000 + i*1800, Marker: j == len(payloads)-1}, Payload: payload}); err != nil {
+						if err := video.WriteRTP(&rtp.Packet{Header: rtp.Header{Version: 2, SequenceNumber: vSeq, Timestamp: vBase + i*1800, Marker: j == len(payloads)-1}, Payload: payload}); err != nil {
 							mediaErrors <- err
 							return
 						}
@@ -246,12 +271,13 @@ func TestNVRSFUBridgeRecordingPlanEndToEnd(t *testing.T) {
 				if markers {
 					audioPayload = audioPayloads[i%uint32(len(audioPayloads))]
 				}
-				if err := audio.WriteRTP(&rtp.Packet{Header: rtp.Header{Version: 2, SequenceNumber: aSeq, Timestamp: 48000 + i*960, Marker: true}, Payload: audioPayload}); err != nil {
+				if err := audio.WriteRTP(&rtp.Packet{Header: rtp.Header{Version: 2, SequenceNumber: aSeq, Timestamp: aBase + i*960, Marker: true}, Payload: audioPayload}); err != nil {
 					mediaErrors <- err
 					return
 				}
 				if i%10 == 0 {
-					if err := pc.WriteRTCP([]rtcp.Packet{&rtcp.SenderReport{SSRC: uint32(vParams.Encodings[0].SSRC), NTPTime: 100 << 32, RTPTime: 90000}, &rtcp.SenderReport{SSRC: uint32(aParams.Encodings[0].SSRC), NTPTime: 100 << 32, RTPTime: 48000}}); err != nil {
+					ntp := uint64(100+i/50)<<32 + (uint64(i%50)<<32)/50
+					if err := pc.WriteRTCP([]rtcp.Packet{&rtcp.SenderReport{SSRC: uint32(vParams.Encodings[0].SSRC), NTPTime: ntp, RTPTime: vBase + i*1800}, &rtcp.SenderReport{SSRC: uint32(aParams.Encodings[0].SSRC), NTPTime: ntp, RTPTime: aBase + i*960}}); err != nil {
 						mediaErrors <- err
 						return
 					}
@@ -343,11 +369,36 @@ func TestNVRSFUBridgeRecordingPlanEndToEnd(t *testing.T) {
 		}
 		return false
 	}, 8*time.Second, 30*time.Millisecond, "plan did not start recorder")
-	recordFor := 3 * time.Second
-	if os.Getenv("SFU_NVR_RECORDING_LONG_TEST") == "1" {
-		recordFor = 60 * time.Second
+	t.Logf("recording for %s with %s segments", recordFor, cfg.Storage.SegmentDuration)
+	listSegments := func() []model.Recording {
+		t.Helper()
+		var list struct {
+			Rows  []model.Recording `json:"recordings"`
+			Total int               `json:"total"`
+		}
+		data := request(http.MethodGet, "/api/recordings/?stream_id="+bridge.StreamID+"&order=asc", "", http.StatusOK)
+		require.NoError(t, json.Unmarshal(data, &list))
+		require.Len(t, list.Rows, list.Total)
+		return list.Rows
 	}
-	time.Sleep(recordFor)
+	finish := time.After(recordFor)
+	var firstID string
+	if segmented {
+		select {
+		case <-time.After(40 * time.Second):
+			rows := listSegments()
+			require.NotEmpty(t, rows, "first segment not indexed while the bridge was live")
+			firstID = rows[0].ID
+			t.Logf("first segment available during recording: %.3fs", rows[0].Duration)
+		case err := <-mediaErrors:
+			t.Fatal(err)
+		}
+	}
+	select {
+	case <-finish:
+	case err := <-mediaErrors:
+		t.Fatal(err)
+	}
 	var status struct {
 		State string `json:"state"`
 	}
@@ -376,6 +427,12 @@ func TestNVRSFUBridgeRecordingPlanEndToEnd(t *testing.T) {
 	}, 8*time.Second, 30*time.Millisecond, "source or plan removal did not stop recorder")
 	if sourceEnd {
 		request(http.MethodDelete, "/api/recording-plans/"+plan.ID, "", http.StatusOK)
+	} else {
+		request(http.MethodPost, "/api/sfu/bridges/"+bridge.ID+"/stop", "{}", http.StatusNoContent)
+		require.Eventually(t, func() bool {
+			err := json.Unmarshal(request(http.MethodGet, "/api/sfu/bridges/"+bridge.ID, "", http.StatusOK), &status)
+			return err == nil && status.State == "stopped"
+		}, 5*time.Second, 50*time.Millisecond, "bridge did not release its publisher")
 	}
 	select {
 	case err := <-mediaErrors:
@@ -387,6 +444,31 @@ func TestNVRSFUBridgeRecordingPlanEndToEnd(t *testing.T) {
 		files, err = app.store.ListFiles(bridge.StreamID)
 		return err == nil && len(files) > 0
 	}, 5*time.Second, 50*time.Millisecond, "recording file did not appear: %v", err)
+	if segmented {
+		rows := listSegments()
+		require.Len(t, rows, len(files))
+		require.GreaterOrEqual(t, len(rows), 2)
+		require.Equal(t, firstID, rows[0].ID)
+		for i, row := range rows {
+			require.Equal(t, bridge.StreamID, row.StreamID)
+			require.Contains(t, files, row.FilePath)
+			data := request(http.MethodGet, "/api/recordings/"+row.ID+"/download", "", http.StatusOK)
+			require.Equal(t, row.FileSize, int64(len(data)))
+			local, err := os.ReadFile(row.FilePath)
+			require.NoError(t, err)
+			require.True(t, bytes.Equal(local, data), "download mismatch for segment %d", i)
+			if dst := os.Getenv("SFU_NVR_RECORDING_DIR"); dst != "" {
+				f, err := os.OpenFile(filepath.Join(dst, fmt.Sprintf("segment-%04d.mp4", i)), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+				require.NoError(t, err)
+				_, err = f.Write(data)
+				closeErr := f.Close()
+				require.NoError(t, err)
+				require.NoError(t, closeErr)
+			}
+		}
+		checkSFUSegments(t, rows, recordFor)
+		return
+	}
 	cmd = exec.Command("ffprobe", "-v", "error", "-show_entries", "stream=codec_name", "-of", "csv=p=0", files[0])
 	out, err = cmd.CombinedOutput()
 	require.NoError(t, err, "%s", out)
@@ -426,59 +508,122 @@ func TestNVRSFUBridgeRecordingPlanEndToEnd(t *testing.T) {
 	out, err = cmd.CombinedOutput()
 	require.NoError(t, err, "%s", out)
 	if markers {
-		cmd = exec.Command("ffmpeg", "-v", "error", "-xerror", "-i", files[0], "-map", "0:v:0", "-fps_mode", "passthrough", "-pix_fmt", "gray", "-f", "rawvideo", "-")
-		pixels, err := cmd.Output()
-		require.NoError(t, err)
-		const frameSize = 160 * 96
-		require.Zero(t, len(pixels)%frameSize)
-		cmd = exec.Command("ffprobe", "-v", "error", "-select_streams", "v:0", "-show_frames", "-show_entries", "frame=best_effort_timestamp_time", "-of", "json", files[0])
-		out, err = cmd.CombinedOutput()
-		require.NoError(t, err, "%s", out)
-		var videoTimes struct {
-			Frames []struct {
-				Timestamp string `json:"best_effort_timestamp_time"`
-			} `json:"frames"`
-		}
-		require.NoError(t, json.Unmarshal(out, &videoTimes))
-		require.Len(t, videoTimes.Frames, len(pixels)/frameSize)
-		var flashes []float64
-		for i := 0; i < len(pixels)/frameSize; i++ {
-			var sum int
-			for _, value := range pixels[i*frameSize : (i+1)*frameSize] {
-				sum += int(value)
-			}
-			at, err := strconv.ParseFloat(videoTimes.Frames[i].Timestamp, 64)
-			require.NoError(t, err)
-			if sum/frameSize > 200 && (len(flashes) == 0 || at-flashes[len(flashes)-1] > 0.2) {
-				flashes = append(flashes, at)
-			}
-		}
-		cmd = exec.Command("ffmpeg", "-v", "error", "-xerror", "-i", files[0], "-map", "0:a:0", "-af", "aresample=async=1:first_pts=0", "-ac", "1", "-f", "f32le", "-")
-		pcm, err := cmd.Output()
-		require.NoError(t, err)
-		const sampleRate, window = 48000, 480
-		var signals []float64
-		for start := 0; start+window*4 <= len(pcm); start += window * 4 {
-			var power float64
-			for j := start; j < start+window*4; j += 4 {
-				x := float64(math.Float32frombits(binary.LittleEndian.Uint32(pcm[j:])))
-				power += x * x
-			}
-			at := float64(start/4) / sampleRate
-			if math.Sqrt(power/window) > 0.03 && (len(signals) == 0 || at-signals[len(signals)-1] > 0.2) {
-				signals = append(signals, at)
-			}
-		}
-		t.Logf("decoded markers: video=%v audio=%v", flashes, signals)
-		require.GreaterOrEqual(t, len(flashes), 2)
-		require.Equal(t, len(flashes), len(signals))
-		for i := range flashes {
-			require.InDelta(t, flashes[i], signals[i], 0.04, "decoded marker alignment")
-		}
+		checkSFUMarkers(t, files[0], 2)
 	}
 	if artifact := os.Getenv("SFU_NVR_RECORDING_MP4"); artifact != "" {
 		data, err := os.ReadFile(files[0])
 		require.NoError(t, err)
 		require.NoError(t, os.WriteFile(artifact, data, 0600))
 	}
+}
+
+func checkSFUMarkers(t *testing.T, path string, minimum int) int {
+	t.Helper()
+	cmd := exec.Command("ffmpeg", "-v", "error", "-xerror", "-i", path, "-map", "0:v:0", "-fps_mode", "passthrough", "-pix_fmt", "gray", "-f", "rawvideo", "-")
+	pixels, err := cmd.Output()
+	require.NoError(t, err)
+	const frameSize = 160 * 96
+	require.Zero(t, len(pixels)%frameSize)
+	cmd = exec.Command("ffprobe", "-v", "error", "-select_streams", "v:0", "-show_frames", "-show_entries", "frame=best_effort_timestamp_time", "-of", "json", path)
+	out, err := cmd.CombinedOutput()
+	require.NoError(t, err, "%s", out)
+	var videoTimes struct {
+		Frames []struct {
+			Timestamp string `json:"best_effort_timestamp_time"`
+		} `json:"frames"`
+	}
+	require.NoError(t, json.Unmarshal(out, &videoTimes))
+	require.Len(t, videoTimes.Frames, len(pixels)/frameSize)
+	var flashes []float64
+	for i := 0; i < len(pixels)/frameSize; i++ {
+		var sum int
+		for _, value := range pixels[i*frameSize : (i+1)*frameSize] {
+			sum += int(value)
+		}
+		at, err := strconv.ParseFloat(videoTimes.Frames[i].Timestamp, 64)
+		require.NoError(t, err)
+		if sum/frameSize > 200 && (len(flashes) == 0 || at-flashes[len(flashes)-1] > 0.2) {
+			flashes = append(flashes, at)
+		}
+	}
+	cmd = exec.Command("ffmpeg", "-v", "error", "-xerror", "-i", path, "-map", "0:a:0", "-af", "aresample=async=1:first_pts=0", "-ac", "1", "-f", "f32le", "-")
+	pcm, err := cmd.Output()
+	require.NoError(t, err)
+	const sampleRate, window = 48000, 480
+	var signals []float64
+	for start := 0; start+window*4 <= len(pcm); start += window * 4 {
+		var power float64
+		for j := start; j < start+window*4; j += 4 {
+			x := float64(math.Float32frombits(binary.LittleEndian.Uint32(pcm[j:])))
+			power += x * x
+		}
+		at := float64(start/4) / sampleRate
+		if math.Sqrt(power/window) > 0.03 && (len(signals) == 0 || at-signals[len(signals)-1] > 0.2) {
+			signals = append(signals, at)
+		}
+	}
+	if len(flashes) <= 4 {
+		t.Logf("decoded markers: video=%v audio=%v", flashes, signals)
+	}
+	require.GreaterOrEqual(t, len(flashes), minimum)
+	require.Equal(t, len(flashes), len(signals))
+	for i := range flashes {
+		require.InDelta(t, flashes[i], signals[i], 0.04, "decoded marker alignment")
+		if i > 0 {
+			require.InDelta(t, 1.0, flashes[i]-flashes[i-1], 0.04, "marker cadence")
+		}
+	}
+	return len(flashes)
+}
+
+func checkSFUSegments(t *testing.T, rows []model.Recording, target time.Duration) {
+	t.Helper()
+	total := 0.0
+	for i, row := range rows {
+		require.NotNil(t, row.Source)
+		require.Equal(t, "mapped_dts", row.Source.Clock)
+		require.NotEmpty(t, row.Source.SessionID)
+		require.Equal(t, rows[0].Source.SessionID, row.Source.SessionID)
+		require.Equal(t, rows[0].Source.WriterGeneration, row.Source.WriterGeneration)
+		require.True(t, row.Source.VideoClock.Valid && row.Source.AudioClock.Valid)
+		if i < len(rows)-1 {
+			require.InDelta(t, 30.0, row.Duration, 0.1)
+		}
+		require.Empty(t, row.GapReason)
+		if i > 0 {
+			require.WithinDuration(t, rows[i-1].EndedAt, row.StartedAt, 50*time.Millisecond)
+		}
+		cmd := exec.Command("ffprobe", "-v", "error", "-count_packets", "-show_entries", "stream=codec_name,start_time,duration,nb_read_packets", "-of", "json", row.FilePath)
+		out, err := cmd.CombinedOutput()
+		require.NoError(t, err, "%s", out)
+		var probe struct {
+			Streams []struct {
+				Codec    string  `json:"codec_name"`
+				Start    float64 `json:"start_time,string"`
+				Duration float64 `json:"duration,string"`
+				Packets  int     `json:"nb_read_packets,string"`
+			} `json:"streams"`
+		}
+		require.NoError(t, json.Unmarshal(out, &probe))
+		require.Len(t, probe.Streams, 2)
+		video, audio := probe.Streams[0], probe.Streams[1]
+		if video.Codec == "opus" {
+			video, audio = audio, video
+		}
+		require.Equal(t, "h264", video.Codec)
+		require.Equal(t, "opus", audio.Codec)
+		require.Equal(t, row.FrameCount, video.Packets)
+		require.InDelta(t, row.Duration, video.Duration, 0.05)
+		require.InDelta(t, video.Start, audio.Start, 0.05)
+		require.InDelta(t, video.Duration, audio.Duration, 0.08)
+		require.InDelta(t, video.Duration*25, float64(video.Packets), 1)
+		require.InDelta(t, video.Duration*50, float64(audio.Packets), 4)
+		out, err = exec.Command("ffmpeg", "-v", "error", "-xerror", "-i", row.FilePath, "-map", "0:v:0", "-map", "0:a:0", "-f", "null", "-").CombinedOutput()
+		require.NoError(t, err, "%s", out)
+		count := checkSFUMarkers(t, row.FilePath, int(video.Duration))
+		t.Logf("segment %d: video %.3fs, audio %.3fs, start delta %.3fs, markers %d", i, video.Duration, audio.Duration, audio.Start-video.Start, count)
+		total += video.Duration
+	}
+	require.InDelta(t, target.Seconds(), total, max(3.0, target.Seconds()*0.01))
+	t.Logf("%d segments, %.3fs decoded video timeline", len(rows), total)
 }

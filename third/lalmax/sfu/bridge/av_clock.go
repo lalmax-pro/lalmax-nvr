@@ -11,11 +11,12 @@ var ErrAVClockRegression = errors.New("bridge: synchronized timestamp regressed"
 // validates the SSRCs, report freshness, shared sender clock and publication
 // lifetime before supplying each report. It is used from one goroutine only.
 type avClock struct {
-	anchor    ClockReference
-	anchorRTP uint32
-	lastVideo time.Duration
-	lastAudio time.Duration
-	audioSet  bool
+	anchor     ClockReference
+	anchorRTP  uint32
+	anchorTime time.Duration
+	lastVideo  time.Duration
+	lastAudio  time.Duration
+	audioSet   bool
 }
 
 func newAVClock(video ClockReference, rtp uint32) *avClock {
@@ -27,11 +28,17 @@ func (c *avClock) video(ref ClockReference, rtp uint32) (time.Duration, error) {
 	if err != nil {
 		return 0, err
 	}
-	if delta < c.lastVideo {
+	mapped := c.anchorTime + delta
+	if mapped < c.lastVideo {
 		return 0, ErrAVClockRegression
 	}
-	c.lastVideo = delta
-	return delta, nil
+	// Keep both tracks on the same timeline without comparing a fresh
+	// sender report to the start of a multi-day recording.
+	if delta >= time.Hour {
+		c.anchor, c.anchorRTP, c.anchorTime = ref, rtp, mapped
+	}
+	c.lastVideo = mapped
+	return mapped, nil
 }
 
 func (c *avClock) audio(ref ClockReference, rtp uint32) (time.Duration, error) {
@@ -39,10 +46,11 @@ func (c *avClock) audio(ref ClockReference, rtp uint32) (time.Duration, error) {
 	if err != nil {
 		return 0, err
 	}
-	if c.audioSet && delta < c.lastAudio {
+	mapped := c.anchorTime + delta
+	if c.audioSet && mapped < c.lastAudio {
 		return 0, ErrAVClockRegression
 	}
 	c.audioSet = true
-	c.lastAudio = delta
-	return delta, nil
+	c.lastAudio = mapped
+	return mapped, nil
 }
