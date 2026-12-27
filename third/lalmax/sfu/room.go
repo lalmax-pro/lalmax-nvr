@@ -52,15 +52,16 @@ type Participant struct {
 
 // Snapshot is an independent copy of room membership at one instant.
 type Snapshot struct {
-	Recording         *RecordingInfo `json:",omitempty"`
-	Key               Key
-	Generation        string
-	Sequence          uint64
-	Participants      []Participant
-	Closed            bool
-	Publications      []Publication
-	Subscriptions     []Subscription
-	SubscriptionLimit int `json:",omitempty"`
+	Recording              *RecordingInfo `json:",omitempty"`
+	Key                    Key
+	Generation             string
+	Sequence               uint64
+	Participants           []Participant
+	Closed                 bool
+	Publications           []Publication
+	Subscriptions          []Subscription
+	SubscriptionLimit      int `json:",omitempty"`
+	VideoSubscriptionLimit int `json:",omitempty"`
 }
 
 // Manager owns room instances. Authentication is the caller's responsibility.
@@ -76,6 +77,7 @@ type RoomLimits struct {
 	MaxParticipants               int
 	MaxPublicationsPerParticipant int
 	MaxSubscriptions              int
+	MaxVideoSubscriptions         int
 	MaxWatchers                   int
 	SingleScreen                  bool
 }
@@ -105,7 +107,7 @@ func (m *Manager) getOrCreate(key Key, limits RoomLimits, allowExisting bool) (*
 	if key.Namespace == "" || key.ID == "" {
 		return nil, false, ErrInvalidID
 	}
-	if limits.MaxParticipants < 0 || limits.MaxPublicationsPerParticipant < 0 || limits.MaxSubscriptions < 0 || limits.MaxWatchers < 0 {
+	if limits.MaxParticipants < 0 || limits.MaxPublicationsPerParticipant < 0 || limits.MaxVideoSubscriptions < 0 || limits.MaxSubscriptions < 0 || limits.MaxWatchers < 0 {
 		return nil, false, ErrInvalidLimits
 	}
 	m.mu.Lock()
@@ -266,7 +268,7 @@ type Room struct {
 	publications     map[string]Publication
 	subscriptions    map[subscriptionKey]Subscription
 	sequence         uint64
-	watchers         map[chan Event]struct{}
+	watchers         map[chan Event]bool
 	rtpPublications  map[string]*rtpforward.LayeredFanout
 	videoFocus       map[string]string
 	lowData          map[string]bool
@@ -419,7 +421,7 @@ func (r *Room) Snapshot() Snapshot {
 }
 
 func (r *Room) snapshotLocked() Snapshot {
-	s := Snapshot{Key: r.key, SubscriptionLimit: r.limits.MaxSubscriptions, Generation: r.generation, Sequence: r.sequence, Closed: r.closed, Participants: make([]Participant, 0, len(r.participants))}
+	s := Snapshot{Key: r.key, SubscriptionLimit: r.limits.MaxSubscriptions, VideoSubscriptionLimit: r.limits.MaxVideoSubscriptions, Generation: r.generation, Sequence: r.sequence, Closed: r.closed, Participants: make([]Participant, 0, len(r.participants))}
 	if r.recording != nil {
 		info := *r.recording
 		s.Recording = &info

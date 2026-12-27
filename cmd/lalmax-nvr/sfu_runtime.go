@@ -590,6 +590,7 @@ func newNVRSFUSignaling(policy *nvrSFUPolicy, tickets *nvrSFUTickets, negotiate 
 			Rooms: policy.rooms, Policy: policy, CheckOrigin: nvrSFUOrigin,
 			Authenticate:         func(*http.Request) (signaling.Identity, error) { return identity, nil },
 			NewSessionNegotiator: negotiate,
+			CompactSnapshots:     true,
 			EnableDevices:        true,
 			OnConnect: func(session *access.Session) (detach func(), err error) {
 				defer func() {

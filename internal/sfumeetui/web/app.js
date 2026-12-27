@@ -725,6 +725,7 @@
       clearRecordingFiles();
       stopActivity(c);
       c.observer?.disconnect();
+      clearTimeout(c.subscriptionRetry);
       clearTimeout(c.visibilityTimer);
       clearError('capacity');
     }
@@ -2144,6 +2145,17 @@
       if (!isMediaRejection(err) && err.code !== 'subscription_limit') throw err;
       if (!c.snapshot.Publications?.some(p => p.ID === id)) return action === 'unsubscribe';
       c.failedSubscriptions.set(id, err.code);
+      if (err.code==='subscription_limit' && !c.subscriptionRetry && (c.capacityRetries||0)<2) {
+        c.capacityRetries=(c.capacityRetries||0)+1;
+        c.subscriptionRetry=setTimeout(()=>{
+          c.subscriptionRetry=null;
+          if (current!==c) return;
+          for (const [key,code] of c.failedSubscriptions) {
+            if (code==='subscription_limit') c.failedSubscriptions.delete(key);
+          }
+          refreshDemand(c);
+        },c.capacityRetries===1?2000:6000);
+      }
       return false;
     }
   }
@@ -2171,14 +2183,30 @@
       changed = true;
     }
     if (changed) await negotiate(c);
-    for (const [id,p] of c.desired) {
-      if (!c.desired.has(id) || c.subscribed.has(id)) continue;
-      if (p.Kind === 'video' && h264Codecs(true)?.length === 0) {
-        c.failedSubscriptions.set(id, 'codec');
-        showError(videoUnsupported,'codec');
-        continue;
+    const pending=[...c.desired].filter(([id])=>!c.subscribed.has(id));
+    const granted=[];
+    // Keep audio priority and independent error responses. Bound the number
+    // of commands in flight, then bind the batch with one SDP exchange.
+    for (let i=0;i<pending.length;i+=6) {
+      if (current!==c) return;
+      await Promise.all(pending.slice(i,i+6).map(async ([id,p])=>{
+        if (!c.desired.has(id)) return;
+        if (p.Kind==='video' && h264Codecs(true)?.length===0) {
+          c.failedSubscriptions.set(id,'codec');
+          showError(videoUnsupported,'codec');
+          return;
+        }
+        if (await requestSubscription(c,'subscribe',id)) granted.push([id,p]);
+      }));
+    }
+    if (current!==c) return;
+    // Order matches Session.SubscribedPublications, regardless of response order.
+    let added=false;
+    for (const [id,p] of granted.sort(([a],[b])=>a<b?-1:a>b?1:0)) {
+      if (!c.snapshot.Publications?.some(pub=>pub.ID===id)) continue;
+      if (!c.desired.has(id)) {
+        if (await requestSubscription(c,'unsubscribe',id)) continue;
       }
-      if (!await requestSubscription(c, 'subscribe', id)) continue;
       const transceiver = c.pc.addTransceiver(p.Kind,{direction:'recvonly'});
       if (p.Kind === 'video') {
         try { preferH264(transceiver, true); }
@@ -2191,9 +2219,11 @@
         }
       }
       c.subscribed.set(id,{transceiver});
-      await negotiate(c);
+      added=true;
     }
+    if (added) await negotiate(c);
     if (current !== c) return;
+    if (![...c.failedSubscriptions.values()].includes('subscription_limit') && !c.subscriptionRetry) c.capacityRetries=0;
     const focus = c.subscribed.has(c.mainVideo) ? c.mainVideo : '';
     if (focus !== (c.sentFocus || '')) {
       try {

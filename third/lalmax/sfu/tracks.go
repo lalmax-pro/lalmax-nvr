@@ -160,6 +160,16 @@ func (r *Room) subscribe(participantID, session, publicationID string, check boo
 	if r.limits.MaxSubscriptions > 0 && len(r.subscriptions) >= r.limits.MaxSubscriptions {
 		return ErrSubscriptionLimit
 	}
+	if limit := r.limits.MaxVideoSubscriptions; p.Kind == "video" && limit > 0 {
+		for existing := range r.subscriptions {
+			if r.publications[existing.publicationID].Kind == "video" {
+				limit--
+				if limit == 0 {
+					return ErrSubscriptionLimit
+				}
+			}
+		}
+	}
 	r.subscriptions[key] = Subscription{participantID, publicationID}
 	r.notify("subscription_changed")
 	return nil

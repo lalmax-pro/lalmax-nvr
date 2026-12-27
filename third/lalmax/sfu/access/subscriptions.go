@@ -2,6 +2,7 @@ package access
 
 import (
 	"context"
+	"sort"
 
 	"github.com/q191201771/lalmax/sfu"
 )
@@ -43,5 +44,7 @@ func (s *Session) SubscribedPublications(ctx context.Context) ([]sfu.Publication
 			pubs = append(pubs, p)
 		}
 	}
+	// Match the order of new recvonly transceivers in a batched offer.
+	sort.Slice(pubs, func(i, j int) bool { return pubs[i].ID < pubs[j].ID })
 	return pubs, nil
 }

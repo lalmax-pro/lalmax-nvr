@@ -24,7 +24,9 @@ const MeetMedia = (() => {
     if (mode === 'audio') return desired;
     const maxVideo = mode === 'smooth' ? 2 : mode === 'hd' ? 1 : 8;
     const share = SubscriptionLimit ? Math.floor(SubscriptionLimit / Math.max(1,Participants?.length || 0)) : Infinity;
-    const budget = Math.max(0, Math.min(maxVideo, share - desired.size));
+    const videoShare = c.snapshot.VideoSubscriptionLimit ?
+      Math.floor(c.snapshot.VideoSubscriptionLimit / Math.max(1,Participants?.length || 0)) : Infinity;
+    const budget = Math.max(0, Math.min(maxVideo, videoShare, share - desired.size));
     const visible = new Set();
     for (const view of c.tileViews.values()) {
       if (!c.visible || c.visible.has(view.tile)) visible.add(view.publication);

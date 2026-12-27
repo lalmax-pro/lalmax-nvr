@@ -39,6 +39,7 @@ type NegotiatorFactory func(context.Context, Identity) (Negotiator, error)
 type SessionNegotiatorFactory func(context.Context, Identity, *access.Session) (Negotiator, error)
 
 type Handler struct {
+	CompactSnapshots     bool
 	Rooms                *sfu.Manager
 	Policy               access.Authorizer
 	Authenticate         Authenticate
@@ -109,7 +110,11 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer session.Close()
-	snapshot, events, stop, err := room.Watch(32)
+	watch := room.Watch
+	if h.CompactSnapshots {
+		watch = room.WatchMedia
+	}
+	snapshot, events, stop, err := watch(32)
 	if err != nil {
 		http.Error(w, "room unavailable", http.StatusServiceUnavailable)
 		return
