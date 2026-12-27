@@ -2925,3 +2925,77 @@ test('home filters and pages summaries without requesting media or intercepting 
     assert.equal(calls.length,3);
   }
 });
+
+test('automatic receive changes only on sustained poor and good reports',async()=>{
+  let sample, latency=.5;
+  const commands=[];
+  const {Socket,Peer}=meetingTransport(()=>{},commands);
+  class NetworkPeer extends Peer {
+    async getStats(){return [{id:'p',type:'candidate-pair',selected:true,currentRoundTripTime:latency}];}
+  }
+  const {element,events}=meetLobby({auth:inviteAuth,socket:Socket,peer:NetworkPeer,
+    schedule(fn,ms){if(ms===250)sample=fn;},
+    fetch:async url=>url.endsWith('/rooms/')?jsonResponse([{id:'default',generation:'gen'}]):jsonResponse({ticket:'t'})});
+  element('receive-quality').value='auto';
+  await events.pageshow();
+  element('join-form').listeners.submit({preventDefault(){}});
+  for(let i=0;i<8;i++)await tick();
+  const windows=async n=>{for(let i=0;i<8*n;i++)await sample();for(let i=0;i<5;i++)await tick();};
+  const changes=()=>commands.filter(cmd=>cmd.type==='video_data').map(cmd=>cmd.low_data);
+  await windows(2);
+  assert.deepEqual(changes(),[]);
+  await windows(1);
+  assert.deepEqual(changes(),[true]);
+  assert.equal(element('adaptive-notice').hidden,false);
+  latency=.05;
+  await windows(5);
+  assert.deepEqual(changes(),[true]);
+  latency=.25;
+  await windows(1);
+  latency=.05;
+  await windows(6);
+  assert.deepEqual(changes(),[true,false]);
+  element('receive-quality').value='hd';
+  element('receive-quality').listeners.change();
+  latency=.5;
+  await windows(5);
+  assert.deepEqual(changes(),[true,false]);
+  element('leave').listeners.click();
+});
+
+for(const kind of ['audio','video']) test('explicit default device recovery for '+kind,async()=>{
+  const {element,original,calls}=await deviceCall(kind);
+  original.readyState='ended';
+  original.onended();
+  const button=element('restore-'+kind);
+  assert.equal(button.hidden,false);
+  assert.equal(calls.length,1);
+  await button.listeners.click();
+  assert.equal(calls[1][kind],true);
+  assert.equal(button.hidden,true);
+  element('leave').listeners.click();
+});
+
+test('foreground probe coalesces and times out into reconnect when signaling stalls',async()=>{
+  let probe,requests=0;
+  const {Socket,Peer}=meetingTransport();
+  class Silent extends Socket {
+    send(data){
+      if(JSON.parse(data).type==='ping'){requests++;return;}
+      super.send(data);
+    }
+  }
+  const {element,events}=meetLobby({auth:inviteAuth,socket:Silent,peer:Peer,
+    schedule(fn,ms){if(ms===12000)probe=fn;},
+    fetch:async url=>url.endsWith('/rooms/')?jsonResponse([{id:'default',generation:'gen'}]):jsonResponse({ticket:'t'})});
+  await events.pageshow();
+  element('join-form').listeners.submit({preventDefault(){}});
+  for(let i=0;i<8;i++)await tick();
+  events.online();
+  events.online();
+  assert.equal(requests,1);
+  probe();
+  await tick();
+  assert.match(element('status-text').textContent,/重连/);
+  element('leave').listeners.click();
+});

@@ -700,3 +700,10 @@ html[data-home="true"] #drawer {
 #center-live button { white-space: normal; overflow-wrap: anywhere; }
 #review-pending { margin: 0 0 8px; color: var(--color-primary); }
 #invite-pending .field-row { flex-wrap: wrap; }
+#adaptive-notice { color: var(--text-secondary); margin-block: 6px; font-size: 13px; }
+@media (pointer: coarse) {
+  #restore-audio, #restore-video, #review-pending, #invite-pending button,
+  #panel-center button, .replay-controls button { min-height: 44px; }
+  .controls { overflow-x: auto; overscroll-behavior-x: contain; }
+  .controls button { flex-shrink: 0; min-height: 44px; min-width: 44px; }
+}

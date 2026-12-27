@@ -201,6 +201,8 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			reply.Error = "invalid_request"
 		} else {
 			switch c.Type {
+			case "ping":
+			// A successful reply confirms this signaling loop is responsive.
 			case "devices":
 				if !h.EnableDevices {
 					reply.Error = "unsupported_command"

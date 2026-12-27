@@ -592,7 +592,15 @@
     }
     return tracks.length ? new MediaStream(tracks) : null;
   }
-  navigator.mediaDevices?.addEventListener?.('devicechange',()=>void refreshDevices());
+  function checkDevices() {
+    if (!canCapture()) return;
+    // Some mobile browsers expose an ended track on resume before firing ended.
+    for (const track of current?.stream?.getTracks() || []) {
+      if (track.readyState==='ended') track.onended?.();
+    }
+    void refreshDevices();
+  }
+  navigator.mediaDevices?.addEventListener?.('devicechange',checkDevices);
   void refreshDevices();
 
   function state(text, connected = false) {
@@ -654,18 +662,32 @@
     for (const card of $('member-list').children) mark(card, speaking.has(card.dataset?.id));
   }
 
+  function receiveMode(c) {
+    return quality.value==='auto' && c.adaptive?.low ? 'smooth' : quality.value;
+  }
+  function sampleNetwork(c, stats) {
+    const report=networkStats(stats,c.networkBaseline || new Map());
+    c.networkBaseline=report.next;
+    c.networkSample=report;
+    if (quality.value!=='auto') return;
+    const previous=receiveMode(c);
+    c.adaptive=MeetMedia.adaptReceive(c.adaptive,report);
+    if (previous!==receiveMode(c)) refreshDemand(c);
+  }
   function startActivity(c) {
     if (typeof c.pc.getStats !== 'function') return;
     const interval = 250, threshold = 0.02, holdSamples = 3;
-    const activity = c.activity = {speaking:new Map()};
+    const activity = c.activity = {speaking:new Map(), ticks:0};
     async function sample() {
       if (current !== c || c.activity !== activity) return;
       const tracks = activeMicrophones(c);
       const next = new Map();
-      if (tracks.size && !document.hidden) {
+      const measure=++activity.ticks%8===0;
+      if ((tracks.size || measure) && !document.hidden) {
         try {
           const stats = await c.pc.getStats();
           if (current !== c || c.activity !== activity) return;
+          if (measure && !document.hidden) sampleNetwork(c,stats);
           stats.forEach(item => {
             const key = item.type + ':' + item.trackIdentifier;
             if (!tracks.has(key) || !Number.isFinite(item.audioLevel)) return;
@@ -673,6 +695,7 @@
             if (remaining > 0) next.set(key, remaining);
           });
         } catch {
+          if (measure) c.adaptive=MeetMedia.adaptReceive(c.adaptive);
           next.clear();
         }
       }
@@ -731,6 +754,8 @@
       $('record-notice').hidden = true;
       clearRecordingFiles();
       stopActivity(c);
+      $('adaptive-notice').hidden=true;
+      for (const kind of ['audio','video']) $('restore-'+kind).hidden=true;
       c.observer?.disconnect();
       clearTimeout(c.subscriptionRetry);
       clearTimeout(c.visibilityTimer);
@@ -1930,7 +1955,7 @@
     const localVideo = c.stream?.getTracks().find(t=>t.kind==='video' && t.readyState!=='ended');
     $('flip-camera').hidden = !localVideo?.enabled || !localVideo.getSettings?.().facingMode;
     if (![...c.failedSubscriptions.values()].includes('codec')) clearError('codec');
-    c.desired = desiredSubscriptions(c,quality.value,document.hidden);
+    c.desired = desiredSubscriptions(c,receiveMode(c),document.hidden);
     renderTracks(snapshot,c,members);
     renderDemand(c);
     if(nvrMode && !admission) renderBridgeTracks(snapshot,c);
@@ -1992,6 +2017,8 @@
     if (!nvrMode || !member) return;
     const previous = c.self;
     c.self = member;
+    if (member.CameraBlocked || member.Role==='viewer') $('restore-video').hidden=true;
+    if (member.MicBlocked || member.Role==='viewer') $('restore-audio').hidden=true;
     if (!admission && c.negotiated && member.Role) updateHost(c,member.Role==='host');
     if (admission) {
       if (!!member.CoHost !== !!previous?.CoHost) {
@@ -2220,6 +2247,15 @@
       return;
     }
     if (c.pc.connectionState === 'disconnected') c.pc.onconnectionstatechange();
+    if (current!==c) return;
+    checkDevices();
+    if (!c.probing) {
+      c.probing=true;
+      request(c,'ping').catch(err=>{
+        // A rejection from older servers still proves the socket is responsive.
+        if (current===c && !err.commandRejected && !document.hidden) fail(c,err,true);
+      }).finally(()=>{c.probing=false;});
+    }
     for (const player of c.media.values()) {
       if (player.paused && !player.muted) player.play().catch(() => {
         if (current === c && player.isConnected !== false) $('enable-audio').hidden=false;
@@ -2228,13 +2264,22 @@
   }
   window.addEventListener('online',resumeMedia);
   document.addEventListener?.('visibilitychange', () => {
+    if (document.hidden && current) {
+      current.networkBaseline=null;
+      current.adaptive=MeetMedia.adaptReceive(current.adaptive);
+    }
     resumeMedia();
     if (current) refreshDemand(current);
   });
   const quality = $('receive-quality');
-  quality.addEventListener('change', () => { if (current) refreshDemand(current); });
+  quality.addEventListener('change', () => {
+    if (!current) return;
+    current.adaptive=undefined;
+    refreshDemand(current);
+  });
 
   function renderDemand(c) {
+    $('adaptive-notice').hidden=!(quality.value==='auto' && c.adaptive?.low);
     const paused = new Set();
     for (const p of c.snapshot.Publications || []) {
       if (p.Kind === 'video' && p.RTPReady && !c.own.has(p.ID) && !c.disabledTracks.has(p.ID) &&
@@ -2281,7 +2326,7 @@
     }
   }
   async function syncSubscriptions(c) {
-    const low = quality.value === 'smooth';
+    const low = receiveMode(c) === 'smooth';
     if (low !== !!c.lowData && !c.noLayerControl) {
       try {
         await request(c,'video_data',{low_data:low});
@@ -2607,6 +2652,7 @@
     reflectDevice(kind, track);
     reportDevices(c);
     if (!track) return;
+    $('restore-'+kind).hidden=true;
     track.onended = () => {
       if (current !== c || !c.stream.getTracks().includes(track)) return;
       track.onended = null;
@@ -2615,6 +2661,7 @@
       inputs[kind].select.disabled = false;
       void refreshDevices();
       reflectDevice(kind, null);
+      $('restore-'+kind).hidden=false;
       showError(kind === 'audio' ? '麦克风已断开，请重新开启。' : '摄像头已断开，请重新开启。', kind);
       const publication = [...c.own].find(([, entry]) => entry.track === track);
       if (publication) void enqueue(c, () => removeTrack(c, publication[0])).catch(() => {});
@@ -2680,6 +2727,16 @@
         input.select.disabled = false;
       }
     }
+  }
+  for (const kind of ['audio','video']) {
+    $('restore-'+kind).addEventListener('click',async()=>{
+      const c=current;
+      const button=kind==='audio'?mute:cameraToggle;
+      if (!c?.negotiated || !canCapture() || button.disabled || c.stream?.getTracks().some(t=>t.kind===kind)) return;
+      inputs[kind].select.value='';
+      c.deviceSelection[kind]='';
+      await toggleDevice(kind);
+    });
   }
   mute.addEventListener('click', () => toggleDevice('audio'));
   cameraToggle.addEventListener('click', () => toggleDevice('video'));

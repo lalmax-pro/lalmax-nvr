@@ -101,8 +101,18 @@ const MeetMedia = (() => {
       : loss >= .05 || rtt >= .4 ? '较差，建议切换流畅或仅接收音频'
       : loss >= .02 || rtt >= .2 ? '一般' : '良好';
     values['network-status']=hasMedia?'每 2 秒更新 · 丢包率为接收方向':'暂无媒体流';
-    return {next,values};
+    return {next,values,loss,rtt,sent:sentKnown?Math.round(sent):undefined,received:receivedKnown?Math.round(received):undefined};
   }
 
-  return Object.freeze({h264Codecs, preferH264, videoUnsupported, desiredSubscriptions, networkStats});
+  // Sample in two-second windows. Unknown and borderline measurements
+  // break the streak, so a single brief improvement cannot restore eight tiles.
+  function adaptReceive(previous={}, {loss,rtt}={}) {
+    const poor = loss >= .05 || rtt >= .4;
+    const good = (loss != null || rtt != null) && !(loss >= .02 || rtt >= .2);
+    const badSamples=poor ? (previous.badSamples || 0)+1 : 0;
+    const goodSamples=good ? (previous.goodSamples || 0)+1 : 0;
+    return {badSamples,goodSamples,low:previous.low ? goodSamples<6 : badSamples>=3};
+  }
+
+  return Object.freeze({adaptReceive, h264Codecs, preferH264, videoUnsupported, desiredSubscriptions, networkStats});
 })();
