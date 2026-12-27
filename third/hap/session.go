@@ -2,16 +2,16 @@
 package hap
 
 import (
-	"time"
-
-	"github.com/brutella/hap/chacha20poly1305"
-	"github.com/brutella/hap/hkdf"
-
+	"bufio"
 	"bytes"
 	"encoding/binary"
 	"fmt"
 	"io"
 	"sync"
+	"time"
+
+	"github.com/brutella/hap/chacha20poly1305"
+	"github.com/brutella/hap/hkdf"
 )
 
 func (s *Server) conns() map[string]*conn {
@@ -90,52 +90,36 @@ func (s *session) Encrypt(r io.Reader) (io.Reader, error) {
 	return &buf, nil
 }
 
-// Decrypt returns the decrypted data
-func (s *session) Decrypt(r io.Reader) (io.Reader, error) {
-	var buf bytes.Buffer
-	for {
-		var length uint16
-		if err := binary.Read(r, binary.LittleEndian, &length); err != nil {
-			if err == io.EOF {
-				break
-			}
-			return nil, err
-		}
-
-		var b = make([]byte, length)
-		if err := binary.Read(r, binary.LittleEndian, &b); err != nil {
-			return nil, err
-		}
-
-		var mac [16]byte
-		if err := binary.Read(r, binary.LittleEndian, &mac); err != nil {
-			return nil, err
-		}
-
-		var nonce [8]byte
-		s.mu.Lock()
-		binary.LittleEndian.PutUint64(nonce[:], s.decryptCount)
-		s.decryptCount++
-		s.mu.Unlock()
-
-		lengthBytes := make([]byte, 2)
-		binary.LittleEndian.PutUint16(lengthBytes, uint16(length))
-
-		decrypted, err := chacha20poly1305.DecryptAndVerify(s.decryptKey[:], nonce[:], b, mac, lengthBytes)
-
-		if err != nil {
-			return nil, fmt.Errorf("Data encryption failed %s", err)
-		}
-
-		buf.Write(decrypted)
-
-		// Finish when all bytes fit in b
-		if length < packetLengthMax {
-			break
-		}
+// decryptFrame leaves partial frames buffered across read timeouts. Each
+// frame is independent, including a full-size frame at the end of a request.
+func (s *session) decryptFrame(r *bufio.Reader) ([]byte, error) {
+	header, err := r.Peek(2)
+	if err != nil {
+		return nil, err
+	}
+	length := int(binary.LittleEndian.Uint16(header))
+	if length > packetLengthMax {
+		return nil, fmt.Errorf("invalid HAP frame length %d", length)
+	}
+	const tagSize = 16
+	end := 2 + length
+	frame, err := r.Peek(end + tagSize)
+	if err != nil {
+		return nil, err
 	}
 
-	return &buf, nil
+	var nonce [8]byte
+	s.mu.Lock()
+	binary.LittleEndian.PutUint64(nonce[:], s.decryptCount)
+	s.decryptCount++
+	s.mu.Unlock()
+
+	plain, err := chacha20poly1305.DecryptAndVerify(s.decryptKey[:], nonce[:], frame[2:end], [tagSize]byte(frame[end:]), frame[:2])
+	if err != nil {
+		return nil, fmt.Errorf("decrypt HAP frame: %w", err)
+	}
+	_, err = r.Discard(len(frame))
+	return plain, err
 }
 
 const (

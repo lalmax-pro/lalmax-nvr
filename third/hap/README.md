@@ -11,6 +11,8 @@ Local changes for the NVR
 - Keep active connections and notifications local to each server.
   Synchronize session upgrades and writes, flush the unpair response before
   closing connections, and read characteristic values through the accessor.
+- Preserve pending HTTP reads across the Pair-Verify switch. Buffer and verify
+  one HAP frame at a time, retaining partial frames across read deadlines.
 - Replace mDNS advertisements when the pairing flag changes. The original
   in-place TXT update races with concurrent queries in dnssd v1.2.14.
 - Preserve assigned service and characteristic IDs when adding services,
