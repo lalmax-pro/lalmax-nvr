@@ -116,7 +116,7 @@ func TestSFUInviteAdmission(t *testing.T) {
 	require.Equal(t, "陈昕（chen）", app.Name)
 	request := `{"id":"` + app.ID + `","client":"` + client + `"}`
 	post("chen", "admission/ticket", request, 403)
-	for _, path := range []string{"admission/status", "admission/cancel", "admission/ticket"} {
+	for _, path := range []string{"admission/status", "admission/hand", "admission/cancel", "admission/ticket"} {
 		post("other", path, request, 403)
 		post("chen", path, strings.Replace(request, client, strings.Repeat("b", 64), 1), 403)
 	}
@@ -137,6 +137,10 @@ func TestSFUInviteAdmission(t *testing.T) {
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &app))
 	require.Equal(t, "approved", app.Status)
 	require.Equal(t, "viewer", app.Role)
+	detach, err := store.Attach(key, app.ID, func(sfuinvite.Grant) {})
+	require.NoError(t, err)
+	post("chen", "admission/hand", request[:len(request)-1]+`,"raised":true}`, 204)
+	detach()
 	post("admin", "invites/revoke", `{`+room+`}`, 403)
 	post("host", "invites/revoke", `{`+room+`}`, 204)
 	post("host", "invites/qr", qr, 410)

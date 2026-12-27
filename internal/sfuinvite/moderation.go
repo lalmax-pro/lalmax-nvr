@@ -6,7 +6,7 @@ import (
 )
 
 func (m *meeting) grantFor(r *request) Grant {
-	return Grant{Key: m.Key, UserID: r.user, ID: r.ID, Role: r.Role, Name: r.Name, CanShare: r.CanShare, CaptureRevision: r.captureRevision}
+	return Grant{HandRaised: r.hand, MicRevision: r.micRevision, MicBlocked: r.micBlocked, Key: m.Key, UserID: r.user, ID: r.ID, Role: r.Role, Name: r.Name, CanShare: r.CanShare, CaptureRevision: r.captureRevision}
 }
 
 func (s *Store) dispatch(key Key, change func(*meeting) ([]func(), error)) error {
@@ -52,6 +52,7 @@ func (s *Store) Attach(key Key, id string, apply func(Grant)) (func(), error) {
 			s.mu.Lock()
 			defer s.mu.Unlock()
 			r.apply = nil
+			r.hand = false
 		})
 		return []func(){r.notification(m.grantFor(r))}, nil
 	})
@@ -67,6 +68,32 @@ func (s *Store) Moderate(key Key, owner, id, action string) error {
 	return s.dispatch(key, func(m *meeting) ([]func(), error) {
 		if m.owner != owner {
 			return nil, ErrDenied
+		}
+		if m.hosts == 0 {
+			return nil, ErrConflict
+		}
+		switch action {
+		case "transfer":
+			return m.transfer(id)
+		case "lock", "unlock":
+			m.locked = action == "lock"
+			return nil, nil
+		case "mute_all", "release_all":
+			m.muted = action == "mute_all"
+			var notify []func()
+			for _, guest := range m.requests {
+				if guest.Status != "approved" || guest.micBlocked == m.muted {
+					continue
+				}
+				guest.micBlocked = m.muted
+				if m.muted {
+					guest.micRevision++
+				}
+				if guest.apply != nil {
+					notify = append(notify, guest.notification(m.grantFor(guest)))
+				}
+			}
+			return notify, nil
 		}
 		r := m.requests[id]
 		if r == nil {
@@ -87,7 +114,11 @@ func (s *Store) Moderate(key Key, owner, id, action string) error {
 			r.Role = "viewer"
 			r.CanShare = false
 		case "member":
+			r.hand = false
+			r.micBlocked = false
 			r.Role = "member"
+		case "lower_hand":
+			r.hand = false
 		case "allow_share", "revoke_share":
 			if r.Role != "member" {
 				return nil, ErrConflict

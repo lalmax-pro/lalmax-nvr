@@ -2739,3 +2739,25 @@ test('meeting center selects a live room without capture and loads only the chos
   assert.equal(element('nvr-room').value,'team');
   assert.ok(!calls.some(path=>path.includes('/ticket')));
 });
+
+test('host microphone restriction preserves camera and release requires manual capture',async()=>{
+  const tracks=[];
+  const {element,snapshot,requests}=await liveMembers({mediaDevices:{getUserMedia:async constraint=>{
+    const track={kind:constraint.audio?'audio':'video',enabled:true,id:'t'+tracks.length,readyState:'live',stop(){this.readyState='ended';}};
+    tracks.push(track);
+    return {getTracks:()=>[track]};
+  }}});
+  await element('camera-toggle').listeners.click();
+  await element('mute').listeners.click();
+  snapshot({MicBlocked:true,MicRevision:1});
+  assert.equal(tracks[0].readyState,'live');
+  assert.equal(tracks[1].readyState,'ended');
+  assert.equal(element('mute').disabled,true);
+  await element('raise-hand').listeners.click();
+  assert.equal(requests.at(-1).path,'/api/sfu/admission/hand');
+  snapshot({MicRevision:1,HandRaised:true});
+  assert.equal(element('raise-hand').textContent,'放下手');
+  assert.equal(element('mute').disabled,false);
+  assert.equal(tracks.length,2);
+  element('leave').listeners.click();
+});

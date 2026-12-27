@@ -52,11 +52,15 @@ type Application struct {
 	CreatedAt  time.Time `json:"created_at"`
 }
 type Queue struct {
+	Locked    bool          `json:"locked,omitempty"`
+	Muted     bool          `json:"muted,omitempty"`
 	ExpiresAt *time.Time    `json:"expires_at,omitempty"`
 	Pending   []Application `json:"pending"`
 	Online    bool          `json:"online"`
 }
 type Grant struct {
+	HandRaised, MicBlocked bool
+	MicRevision            uint64
 	Key
 	UserID          int64
 	Role, Name, ID  string
@@ -65,6 +69,8 @@ type Grant struct {
 }
 
 type meeting struct {
+	locked, muted bool
+	admins        map[string]administrator
 	Room
 	owner    string
 	hosts    int
@@ -75,6 +81,8 @@ type meeting struct {
 	dispatch sync.Mutex
 }
 type request struct {
+	hand, micBlocked bool
+	micRevision      uint64
 	Application
 	user            int64
 	client          [32]byte
@@ -266,7 +274,7 @@ func (s *Store) Queue(key Key, owner string) (Queue, error) {
 	}
 	now := s.now()
 	m.prune(now)
-	q := Queue{Online: m.hosts > 0, Pending: []Application{}}
+	q := Queue{Locked: m.locked, Muted: m.muted, Online: m.hosts > 0, Pending: []Application{}}
 	if m.expiry.After(now) {
 		expires := m.expiry
 		q.ExpiresAt = &expires
@@ -312,6 +320,9 @@ func (s *Store) Apply(token string, userID int64, name, client string) (Applicat
 			return m.application(r.Application), nil
 		}
 	}
+	if m.locked {
+		return Application{}, ErrLocked
+	}
 	if m.hosts == 0 {
 		return Application{}, ErrConflict
 	}
@@ -351,6 +362,7 @@ func (s *Store) Decide(key Key, owner, id, decision string) error {
 	} else {
 		r.Status = "approved"
 		r.Role = decision
+		r.micBlocked = m.muted
 		r.until = now.Add(grantIdleTTL)
 	}
 	return nil
