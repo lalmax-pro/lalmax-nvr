@@ -123,3 +123,14 @@ func (a *MediaAuthorizer) InternalPlaybackRequired(id string) bool {
 	_, ok := a.internal[id]
 	return ok
 }
+
+// ActiveInternalPublisher excludes derived streams and revoked or restored identities.
+func (a *MediaAuthorizer) ActiveInternalPublisher(id string) bool {
+	if a == nil {
+		return false
+	}
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	grant := a.internal[id]
+	return grant.source == "" && grant.publish != "" && grant.playback != ""
+}
