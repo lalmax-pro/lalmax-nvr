@@ -482,6 +482,7 @@ func (h *Handler) Routes() http.Handler {
 		})
 		r.With(middleware.RequireOperatePermission()).Post("/api/sfu/ticket", h.createSFUTicket)
 		r.With(middleware.RequireOperatePermission()).Get("/api/sfu/bridge-requests", h.getSFUBridgeRequest)
+		r.With(middleware.RequireOperatePermission()).Get("/api/sfu/history", h.listMeetHistory)
 		r.Route("/api/sfu/rooms", func(r chi.Router) {
 			r.Use(middleware.RequireOperatePermission())
 			r.Get("/", h.listSFURooms)

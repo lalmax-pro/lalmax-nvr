@@ -2717,3 +2717,25 @@ test('meeting recording binds the selected source and its audio without starting
   assert.equal(element('record-notice').hidden,true);
   element('leave').listeners.click();
 });
+
+test('meeting center selects a live room without capture and loads only the chosen replay',async()=>{
+  const calls=[];
+  const {element,events}=meetLobby({auth:inviteAuth,fetch:async path=>{
+    calls.push(path);
+    if(path.endsWith('/rooms/'))return jsonResponse([{id:'default',generation:'gen'},{id:'team',generation:'a',participants:2}]);
+    if(path.endsWith('/history'))return jsonResponse([{title:'周会',started_at:100,ended_at:1000,peak:3,recordings:[{source:'screen',stream_id:'test'}]}]);
+    return jsonResponse({recordings:[]});
+  }});
+  await events.pageshow();
+  element('open-center').listeners.click();
+  for(let i=0;i<4;i++)await tick();
+  const row=element('center-history').children[0];
+  assert.equal(row.children[0].textContent,'周会');
+  assert.ok(!calls.some(path=>path.includes('/recordings/')));
+  row.children[2].listeners.click();
+  await tick();
+  assert.match(calls.at(-1),/stream_id=test&/);
+  element('center-live').children[0].listeners.click();
+  assert.equal(element('nvr-room').value,'team');
+  assert.ok(!calls.some(path=>path.includes('/ticket')));
+});

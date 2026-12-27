@@ -12,6 +12,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/lalmax-pro/lalmax-nvr/internal/sfubridge"
 	"github.com/lalmax-pro/lalmax-nvr/internal/sfuinvite"
+	"github.com/lalmax-pro/lalmax-nvr/internal/storage"
 	"github.com/q191201771/lalmax/sfu"
 )
 
@@ -60,6 +61,26 @@ func (h *Handler) sfuRoomRequest(w http.ResponseWriter, r *http.Request) (string
 	}
 	return principal, true
 }
+func (h *Handler) listMeetHistory(w http.ResponseWriter, r *http.Request) {
+	principal, ok := h.sfuRoomRequest(w, r)
+	if !ok {
+		return
+	}
+	reader, ok := h.sfuRooms.(interface {
+		RecentMeetings(context.Context, string) ([]storage.MeetHistory, error)
+	})
+	if !ok {
+		writeError(w, 503, "meeting history unavailable")
+		return
+	}
+	history, err := reader.RecentMeetings(r.Context(), principal)
+	if err != nil {
+		sfuRoomError(w, err)
+		return
+	}
+	writeJSON(w, 200, history)
+}
+
 func sfuRoomError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, sfubridge.ErrDenied):

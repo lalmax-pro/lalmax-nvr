@@ -283,6 +283,9 @@ func (d *DB) Init(ctx context.Context) error {
 	if err := d.createTranscodeTable(ctx); err != nil {
 		return err
 	}
+	if err := d.createMeetHistory(ctx); err != nil {
+		return err
+	}
 	if err := d.createSFUBridgeOutputsTable(ctx); err != nil {
 		return err
 	}
