@@ -3,5 +3,5 @@ package sfumeetui
 
 import "embed"
 
-//go:embed web/index.html web/app.js web/media.js web/style.css
+//go:embed web/index.html web/app.js web/media.js web/replay.js web/replay-worker.js web/style.css
 var Assets embed.FS

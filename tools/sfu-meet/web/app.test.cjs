@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const vm = require('node:vm');
 const fs = require('node:fs');
 const path = require('node:path');
-const meetScript = ['media.js','app.js'].map(name =>
+const meetScript = ['media.js','replay.js','app.js'].map(name =>
   fs.readFileSync(path.join(__dirname, '../../../internal/sfumeetui/web', name), 'utf8')
 ).join('\n');
 
@@ -2823,4 +2823,43 @@ test('server diagnostics load only on demand and report unavailable recording se
   assert.equal(calls.at(-1),'/api/sfu/diagnostics');
   assert.match(element('server-summary').textContent,/桥接和录制暂不可用.*3 台设备.*8\/512/);
   assert.equal(element('check-server').disabled,false);
+});
+
+test('replay pages the index, ignores stale failures, seeks and advances across clips',async()=>{
+  let finish;
+  const calls=[];
+  const rows=Array.from({length:101},(_,i)=>({stream_id:'demo',id:String(i+1),duration:10,started_at:i*10000}));
+  const {element,events}=meetLobby({auth:inviteAuth,fetch:async path=>{
+    calls.push(path);
+    if(path.endsWith('/rooms/'))return jsonResponse([{id:'default',generation:'gen'}]);
+    if(path.endsWith('/history'))return jsonResponse([{title:'例会',started_at:100,ended_at:1000,peak:3,recordings:[{source:'screen',stream_id:'demo'}]}]);
+    if(path.endsWith('/1/download'))return new Promise(resolve=>finish=()=>resolve({ok:false}));
+    if(path.endsWith('/download'))return {ok:true,blob:async()=>new Blob(['sample'])};
+    const offset=Number(new URL(path,'https://example.test').searchParams.get('offset'));
+    return jsonResponse({total:rows.length,recordings:rows.slice(offset,offset+100)});
+  }});
+  await events.pageshow();
+  element('open-center').listeners.click();
+  for(let i=0;i<5;i++)await tick();
+  element('center-history').children[0].children[2].listeners.click();
+  for(let i=0;i<5;i++)await tick();
+  const [player,slider,,status,picker,controls,play]=element('record-list').children;
+  assert.equal(picker.children.length,101);
+  assert.equal(slider.max,'1010');
+  assert.equal(calls.filter(p=>p.endsWith('/download')).length,0);
+  player.play=async()=>{};
+  const first=play.listeners.click();
+  await controls.children[1].listeners.click();
+  player.onloadedmetadata();
+  finish();await first;
+  assert.match(status.textContent,/第 2 /);
+  slider.value='995';
+  await slider.listeners.change();
+  player.onloadedmetadata();
+  assert.equal(player.currentTime,5);
+  player.onended();
+  await tick();
+  assert.match(calls.at(-1),/101\/download/);
+  element('drawer-close').listeners.click();
+  assert.equal(element('record-list').children.length,0);
 });

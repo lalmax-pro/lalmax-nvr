@@ -669,3 +669,13 @@ html:is([data-view="fullscreen"], [data-view="focus"]) .heading { margin-bottom:
 
 #receive-quality, #flip-camera { width: 100%; margin-block: 8px; min-height: 44px; }
 #panel-network > p { font-size: 13px; line-height: 1.6; overflow-wrap: anywhere; }
+
+#record-list { min-width: 0; }
+#record-list input[type="range"] { width: 100%; padding: 0; accent-color: var(--color-primary); }
+#record-list output { font-variant-numeric: tabular-nums; font-size: 13px; }
+#record-list select { max-width: 100%; min-width: 0; }
+.replay-controls { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.replay-controls select { width: auto; }
+@media (min-width: 760px) {
+  #drawer:has(#panel-center:not([hidden]) #record-list video) { width: min(760px, 88vw); }
+}

@@ -1513,62 +1513,8 @@
     if(current===c) updateRecording(c);
   });
 
-  function clearRecordingFiles() {
-    $('record-list').replaceChildren();
-    if (recordURL) URL.revokeObjectURL(recordURL);
-    recordURL = null;
-    recordFetch?.abort();
-    recordFetch = null;
-  }
-  let recordURL, recordFetch;
-  async function showFiles(stream) {
-    clearRecordingFiles();
-    const controller = recordFetch = new AbortController();
-    const list = $('record-list');
-    list.textContent = '正在查询录像…';
-    try {
-      const data = await roomRequest('/api/recordings/?stream_id='+encodeURIComponent(stream)+'&order=desc&limit=100',{},controller);
-      if (controller !== recordFetch) return;
-      list.replaceChildren();
-      const rows = data.recordings?.filter(row=>row.stream_id===stream) || [];
-      if (!rows.length) list.textContent = '暂无已封存片段，请稍后刷新。';
-      const player = document.createElement('video');
-      player.controls = true;
-      player.playsInline = true;
-      player.hidden = true;
-      const download=document.createElement('a');
-      download.hidden=true;
-      download.textContent='下载当前片段';
-      list.append(player,download);
-      for (const row of rows) {
-        const button = document.createElement('button');
-        button.type='button';
-        button.textContent = new Date(row.started_at).toLocaleString()+' · '+Math.round(row.duration)+' 秒';
-        button.addEventListener('click',async()=>{
-          const key=controller.selected=Symbol();
-          try {
-            const res=await fetch('/api/recordings/'+encodeURIComponent(row.id)+'/download',{headers:{Authorization:nvrAuth()},signal:controller.signal,cache:'no-store'});
-            if (!res.ok) throw new Error();
-            const blob=await res.blob();
-            if(controller!==recordFetch || controller.selected!==key) return;
-            if(recordURL) URL.revokeObjectURL(recordURL);
-            recordURL=URL.createObjectURL(blob);
-            player.hidden=false;
-            player.src=recordURL;
-            download.download=row.id+'.mp4';
-            download.href=recordURL;
-            download.hidden=false;
-            void player.play().catch(()=>{});
-          } catch {
-            if (controller===recordFetch) list.textContent='无法读取录像，请检查权限和文件是否仍存在。';
-          }
-        });
-        list.append(button);
-      }
-    } catch {
-      if (controller===recordFetch) list.textContent = '无法查询录像，请重试。';
-    }
-  }
+  function clearRecordingFiles() { MeetReplay.clear(); }
+  function showFiles(stream) { return MeetReplay.show($('record-list'),stream,roomRequest,nvrAuth); }
   $('record-files').addEventListener('click',()=>{if(current?.recordStream) void showFiles(current.recordStream);});
 
   function renderBridgeTracks(snapshot,c) {
