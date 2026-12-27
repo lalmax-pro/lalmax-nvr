@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -359,6 +360,39 @@ func newNVRSFURuntime(a *App) (*nvrSFURuntime, error) {
 		return registry, nil
 	}
 	registry := newNVRSFUBridgeRouter(policy.check)
+	if a.recPlanner != nil {
+		registry.record = func(id string, ready func()) func() {
+			a.meetRecordings.Store(id, true)
+			a.recPlanner.SetManualRecording(id, true)
+			if a.recSched != nil {
+				a.recSched.ReconcileNow()
+			}
+			done := make(chan struct{})
+			go func() {
+				ticker := time.NewTicker(250 * time.Millisecond)
+				defer ticker.Stop()
+				for {
+					select {
+					case <-done:
+						return
+					case <-ticker.C:
+						if slices.Contains(a.recTasks.RunningIDs(), id) {
+							ready()
+							return
+						}
+					}
+				}
+			}()
+			return func() {
+				close(done)
+				a.recPlanner.SetManualRecording(id, false)
+				a.meetRecordings.Delete(id)
+				if a.recSched != nil {
+					a.recSched.ReconcileNow()
+				}
+			}
+		}
+	}
 	defaultRegistry, err := newRegistry(context.Background(), room)
 	if err != nil {
 		return nil, err

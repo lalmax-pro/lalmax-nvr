@@ -300,6 +300,11 @@ func TestNVRSFUBridgeRecordingPlanEndToEnd(t *testing.T) {
 		StreamID string `json:"stream_id"`
 	}
 	body, _ := json.Marshal(map[string]string{"publication_id": videoPub.Publication.ID, "audio_publication_id": audioPub.Publication.ID})
+	inCall := os.Getenv("SFU_NVR_IN_CALL_RECORDING_TEST") == "1"
+	plain := body
+	if inCall {
+		body, _ = json.Marshal(map[string]any{"publication_id": videoPub.Publication.ID, "audio_publication_id": audioPub.Publication.ID, "record": true})
+	}
 	key := "nvr-recording-test-request"
 	require.NoError(t, json.Unmarshal(request(http.MethodPost, "/api/sfu/bridges/", string(body), http.StatusAccepted, key), &bridge))
 	require.NotEmpty(t, bridge.ID)
@@ -314,6 +319,13 @@ func TestNVRSFUBridgeRecordingPlanEndToEnd(t *testing.T) {
 	request(http.MethodGet, "/api/sfu/bridge-requests", "", http.StatusNotFound, "unknown-request")
 	// Model a lost create response: recover and stop this request's bridge,
 	// while another bridge for the same publication remains untouched.
+	if inCall {
+		notice := app.sfuRuntime.room.Snapshot().Recording
+		require.NotNil(t, notice)
+		require.Equal(t, videoPub.Publication.ID, notice.PublicationID)
+		require.Zero(t, notice.StartedAt)
+		body = plain
+	}
 	lostKey := "nvr-recording-test-lost-response"
 	request(http.MethodPost, "/api/sfu/bridges/", string(body), http.StatusAccepted, lostKey)
 	var recovered struct {
@@ -351,9 +363,11 @@ func TestNVRSFUBridgeRecordingPlanEndToEnd(t *testing.T) {
 	var plan struct {
 		ID string `json:"id"`
 	}
-	planBody, _ := json.Marshal(map[string]any{"stream_id": bridge.StreamID, "name": "SFU test", "mode": "continuous", "enabled": true})
-	require.NoError(t, json.Unmarshal(request(http.MethodPost, "/api/recording-plans", string(planBody), http.StatusCreated), &plan))
-	require.NotEmpty(t, plan.ID)
+	if !inCall {
+		planBody, _ := json.Marshal(map[string]any{"stream_id": bridge.StreamID, "name": "SFU test", "mode": "continuous", "enabled": true})
+		require.NoError(t, json.Unmarshal(request(http.MethodPost, "/api/recording-plans", string(planBody), http.StatusCreated), &plan))
+		require.NotEmpty(t, plan.ID)
+	}
 	info, err := app.mediaEngine.GetStream(context.Background(), bridge.StreamID)
 	require.NoError(t, err)
 	require.NotNil(t, info)
@@ -369,6 +383,12 @@ func TestNVRSFUBridgeRecordingPlanEndToEnd(t *testing.T) {
 		}
 		return false
 	}, 8*time.Second, 30*time.Millisecond, "plan did not start recorder")
+	if inCall {
+		require.Eventually(t, func() bool {
+			notice := app.sfuRuntime.room.Snapshot().Recording
+			return notice != nil && notice.StartedAt > 0
+		}, 2*time.Second, 20*time.Millisecond)
+	}
 	t.Logf("recording for %s with %s segments", recordFor, cfg.Storage.SegmentDuration)
 	listSegments := func() []model.Recording {
 		t.Helper()
@@ -414,6 +434,8 @@ func TestNVRSFUBridgeRecordingPlanEndToEnd(t *testing.T) {
 			return err == nil && (status.State == "stopped" || status.State == "failed")
 		}, 8*time.Second, 50*time.Millisecond, "source removal did not terminate bridge")
 		request(http.MethodGet, "/api/sfu/bridges/"+bridge.ID+"/playback", "", http.StatusNotFound)
+	} else if inCall {
+		request(http.MethodPost, "/api/sfu/bridges/"+bridge.ID+"/stop", "{}", http.StatusNoContent)
 	} else {
 		request(http.MethodDelete, "/api/recording-plans/"+plan.ID, "", http.StatusOK)
 	}
@@ -425,7 +447,12 @@ func TestNVRSFUBridgeRecordingPlanEndToEnd(t *testing.T) {
 		}
 		return true
 	}, 8*time.Second, 30*time.Millisecond, "source or plan removal did not stop recorder")
-	if sourceEnd {
+	if inCall {
+		require.Eventually(t, func() bool {
+			wanted, _ := app.recPlanner.ShouldRecord(bridge.StreamID)
+			return !wanted && app.sfuRuntime.room.Snapshot().Recording == nil
+		}, 5*time.Second, 30*time.Millisecond)
+	} else if sourceEnd {
 		request(http.MethodDelete, "/api/recording-plans/"+plan.ID, "", http.StatusOK)
 	} else {
 		request(http.MethodPost, "/api/sfu/bridges/"+bridge.ID+"/stop", "{}", http.StatusNoContent)

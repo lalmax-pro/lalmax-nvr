@@ -226,7 +226,10 @@
 
   const drawer = $('drawer');
   const panels = {tracks:'成员与轨道', devices:'设备设置', network:'网络诊断', bridges:'我的桥接'};
-  if (nvrMode && !admission) panels.invites = '邀请与审批';
+  if (nvrMode && !admission) {
+      panels.invites = '邀请与审批';
+      panels.recording = '会议录制';
+    }
   let opened = '';
   function setDrawer(name) {
     if (name === 'invites' && !current?.host) return;
@@ -235,6 +238,7 @@
       $(name === 'tracks' ? 'member-queue' : 'invitation-queue').append($('approval-queue'));
     }
     const previous = opened;
+    if (previous === 'recording' && name !== previous) clearRecordingFiles();
     opened = name;
     for (const id of Object.keys(panels)) {
       $('panel-' + id).hidden = name !== id;
@@ -245,6 +249,10 @@
     if (name) {
       $('drawer-title').textContent = panels[name];
       $('drawer-close').focus();
+      if (name === 'recording' && current) {
+        if (!current.snapshot?.Recording) $('record-source').value = '';
+        updateRecording(current);
+      }
       if (name === 'bridges') void manageBridges();
       if (name === 'invites' && current.link && !current.qr) void showInviteQR(current);
     } else if (previous) {
@@ -730,6 +738,9 @@
   function closeCurrent() {
     const c = current; current = null;clearNetworkStats();
     if (c) {
+      clearTimeout(c.recordTimer);
+      $('record-notice').hidden = true;
+      clearRecordingFiles();
       stopActivity(c);
       c.observer?.disconnect();
       clearTimeout(c.visibilityTimer);
@@ -1312,6 +1323,124 @@
     });
     updateRoomControls();
   }
+  function updateRecording(c) {
+    const snapshot = c.snapshot;
+    if (!nvrMode || !snapshot) return;
+    const rec = snapshot.Recording;
+    $('record-notice').hidden = !rec;
+    $('record-state').textContent = !rec ? '' : rec.StartedAt ? '正在录制' : '正在准备录制';
+    clearTimeout(c.recordTimer);
+    function elapsed() {
+      if (current !== c) return;
+      const seconds = Math.max(0, Math.floor((Date.now()-rec.StartedAt)/1000));
+      $('record-elapsed').textContent = Math.floor(seconds/60)+':'+String(seconds%60).padStart(2,'0');
+      c.recordTimer = setTimeout(elapsed,1000);
+    }
+    $('record-elapsed').textContent = '';
+    if (rec?.StartedAt) elapsed();
+    if (admission) return;
+
+    const select = $('record-source'), button = $('record-toggle');
+    const selected = select.value;
+    const options = [];
+    for (const p of snapshot.Publications || []) {
+      if (p.Kind !== 'video' || !p.RTPReady) continue;
+      const member = snapshot.Participants?.find(m=>m.ID===p.ParticipantID);
+      if (p.Source === 'camera' && member?.Camera === 'muted') continue;
+      const opt = document.createElement('option');
+      opt.value = p.ID;
+      const source = p.Source === 'screen' ? '共享屏幕' : '摄像头';
+      opt.textContent = (member?.Name || '成员') + ' · ' + source + (p.ID===c.mainVideo?'（主画面）':'') + (recordAudio(c,p)?' · 含音频':' · 仅画面');
+      options.push(opt);
+    }
+    select.replaceChildren(...options);
+    select.value = [rec?.PublicationID,selected,c.mainVideo,options[0]?.value].find(id=>options.some(o=>o.value===id)) || '';
+    const local = [...c.bridges.values()].find(b=>b.record);
+    select.disabled = !!rec || !!local || !options.length;
+    button.disabled = !c.negotiated || !!local?.busy || (!local && (!!rec || !options.length || c.bridges.size>0));
+    button.textContent = local ? '停止录制' : '开始录制';
+    $('open-recording').setAttribute('data-running',String(!!rec));
+    button.setAttribute('data-running',String(!!local));
+    $('record-files').hidden = !c.recordStream;
+    $('record-status').textContent = local?.busy ? '正在处理…' : rec
+      ? (local ? '录制来源固定，切换布局不影响录制。' : '本会议已有录制，请联系发起人。')
+      : local ? '录制已中断或正在准备，请检查来源。' : c.bridges.size ? '请先停止本页的预览桥接。'
+      : !options.length ? '等待可录制的摄像头或共享屏幕。' : c.recordStream ? '录制已结束。录像封存后即可查看。' : '';
+  }
+
+  function recordAudio(c,p) {
+    const source = p.Source === 'screen' ? 'screen' : 'microphone';
+    return c.snapshot.Publications.find(a=>a.ParticipantID===p.ParticipantID && a.Kind==='audio' && a.Source===source && a.RTPReady);
+  }
+
+  $('record-toggle').addEventListener('click',async()=>{
+    const c=current;
+    if (!c?.negotiated || admission || !nvrMode || $('record-toggle').disabled) return;
+    const b=[...c.bridges.values()].find(item=>item.record);
+    clearError('record');
+    if (b) {
+      await stopBridge(c,b,false);
+      if(current===c) updateRecording(c);
+      return;
+    }
+    const p=c.snapshot.Publications?.find(p=>p.ID===$('record-source').value && p.RTPReady);
+    if (!p || c.bridges.size || c.snapshot.Recording) return;
+    await startBridge(c,p,recordAudio(c,p),true);
+    if(current===c) updateRecording(c);
+  });
+
+  function clearRecordingFiles() {
+    $('record-list').replaceChildren();
+    if (recordURL) URL.revokeObjectURL(recordURL);
+    recordURL = null;
+    recordFetch?.abort();
+    recordFetch = null;
+  }
+  let recordURL, recordFetch;
+  async function showFiles(stream) {
+    clearRecordingFiles();
+    const controller = recordFetch = new AbortController();
+    const list = $('record-list');
+    list.textContent = '正在查询录像…';
+    try {
+      const data = await roomRequest('/api/recordings/?stream_id='+encodeURIComponent(stream)+'&order=desc&limit=100',{},controller);
+      if (controller !== recordFetch) return;
+      list.replaceChildren();
+      const rows = data.recordings?.filter(row=>row.stream_id===stream) || [];
+      if (!rows.length) list.textContent = '暂无已封存片段，请稍后刷新。';
+      const player = document.createElement('video');
+      player.controls = true;
+      player.playsInline = true;
+      player.hidden = true;
+      list.append(player);
+      for (const row of rows) {
+        const button = document.createElement('button');
+        button.type='button';
+        button.textContent = new Date(row.started_at).toLocaleString()+' · '+Math.round(row.duration)+' 秒';
+        button.addEventListener('click',async()=>{
+          const key=controller.selected=Symbol();
+          try {
+            const res=await fetch('/api/recordings/'+encodeURIComponent(row.id)+'/download',{headers:{Authorization:nvrAuth()},signal:controller.signal,cache:'no-store'});
+            if (!res.ok) throw new Error();
+            const blob=await res.blob();
+            if(controller!==recordFetch || controller.selected!==key) return;
+            if(recordURL) URL.revokeObjectURL(recordURL);
+            recordURL=URL.createObjectURL(blob);
+            player.hidden=false;
+            player.src=recordURL;
+            void player.play().catch(()=>{});
+          } catch {
+            if (controller===recordFetch) list.textContent='无法读取录像，请检查权限和文件是否仍存在。';
+          }
+        });
+        list.append(button);
+      }
+    } catch {
+      if (controller===recordFetch) list.textContent = '无法查询录像，请重试。';
+    }
+  }
+  $('record-files').addEventListener('click',()=>{if(current?.recordStream) void showFiles(current.recordStream);});
+
   function renderBridgeTracks(snapshot,c) {
     const list=$('bridge-list');list.replaceChildren();
     const publications=snapshot.Publications||[],ids=new Set(publications.map(p=>p.ID));
@@ -1322,7 +1451,10 @@
         if(bridge.id&&!bridge.sourceEndedHandled){
           bridge.sourceEndedHandled=true;bridge.abort.abort();bridge.pc?.close();
           if(current===c){$('bridge-video').srcObject=null;$('bridge-video').hidden=true;$('bridge-status').textContent='源已结束，请停止桥接并清理记录。';}
-          void closeBridgePlayer(bridge,true);
+          if (bridge.record) {
+            showError('录制源已结束，正在封存录像。','record');
+            void stopBridge(c,bridge,true);
+          } else void closeBridgePlayer(bridge,true);
         }
       }
     }
@@ -1347,8 +1479,8 @@
     const bytes=new Uint8Array(16);crypto.getRandomValues(bytes);
     return Array.from(bytes,b=>b.toString(16).padStart(2,'0')).join('');
   }
-  async function createBridge(p,audio,key,signal) {
-    const body=JSON.stringify({publication_id:p.ID,...(audio?{audio_publication_id:audio.ID}:{})});
+  async function createBridge(p,audio,key,signal,record=false) {
+    const body=JSON.stringify({publication_id:p.ID,...(record?{record:true}:{}),...(audio?{audio_publication_id:audio.ID}:{})});
     for(let attempt=0;attempt<3;attempt++){
       if(signal.aborted)throw new Error('桥接创建已取消');
       const controller=new AbortController(),abort=()=>controller.abort();
@@ -1383,16 +1515,23 @@
       throw err;
     } finally {clearTimeout(timer);signal.removeEventListener('abort',abort);}
   }
-  async function startBridge(c,p,audio) {
-    const bridge={publication:p.ID,audioPublication:audio?.ID||'',requestKey:'',kind:p.Kind,source:p.Source,label:'正在创建',busy:true,pc:null,location:'',abort:new AbortController()};
+  async function startBridge(c,p,audio,record=false) {
+    const bridge={record,publication:p.ID,audioPublication:audio?.ID||'',requestKey:'',kind:p.Kind,source:p.Source,label:'正在创建',busy:true,pc:null,location:'',abort:new AbortController()};
     c.bridges.set(p.ID,bridge);renderBridgeTracks(c.snapshot,c);
     try {
+      if(record) updateRecording(c);
       bridge.requestKey=bridgeRequestKey();
-      const result=await createBridge(p,audio,bridge.requestKey,bridge.abort.signal);
+      const result=await createBridge(p,audio,bridge.requestKey,bridge.abort.signal,record);
       if(typeof result?.id!=='string'||!result.id)throw new Error('桥接创建响应无效');
       bridge.id=result.id;
       if(current!==c||bridge.closeRequested||bridge.abort.signal.aborted){await stopBridge(c,bridge,true);return;}
       bridge.label='等待媒体';bridge.busy=false;renderBridgeTracks(c.snapshot,c);
+      if (record) {
+        c.recordStream=result.stream_id || result.id;
+        bridge.label='录制桥接';
+        clearRecordingFiles();
+        return;
+      }
       if(bridge.sourceEnded)return;
       const pc=new RTCPeerConnection({iceServers:c.iceServers||[]});bridge.pc=pc;const transceiver=pc.addTransceiver(p.Kind,{direction:'recvonly'});if(p.Kind==='video')preferH264(transceiver,true);if(audio)pc.addTransceiver('audio',{direction:'recvonly'});
       const video=$('bridge-video');video.muted=p.Kind!=='audio'&&!audio;video.controls=p.Kind==='audio'||!!audio;video.hidden=false;video.onplaying=()=>{if(current===c&&!bridge.sourceEnded&&!bridge.closeRequested){clearError('bridge');bridge.label='播放中';$('bridge-status').textContent='WHEP 播放中';renderBridgeTracks(c.snapshot,c);}};
@@ -1416,6 +1555,12 @@
       bridge.label='正在连接播放器';renderBridgeTracks(c.snapshot,c);
     } catch(err) {
       if(bridge.abort.signal.aborted)return;
+      if (record) {
+        if (!err.network && !bridge.id) c.bridges.delete(p.ID);
+        bridge.busy=false;
+        showError('未能确认录制，请检查来源和「我的桥接」。','record');
+        return;
+      }
       bridge.label='播放失败';bridge.busy=false;if(current===c){$('bridge-status').textContent=err.network?'网络连接失败，请在“我的桥接”中检查并停止可能遗留的桥接。':err.message||'桥接失败';renderBridgeTracks(c.snapshot,c);}
     }
   }
@@ -1431,7 +1576,7 @@
         await bridgeControlRequest(`/api/sfu/bridges/${encodeURIComponent(bridge.id)}`,{method:'DELETE',keepalive:quiet});}
       c.bridges.delete(bridge.publication);if(current===c){$('bridge-status').textContent='桥接已停止';renderBridgeTracks(c.snapshot,c);}
     } catch(err){if(err.status===404&&!err.unresolved){c.bridges.delete(bridge.publication);if(current===c){$('bridge-status').textContent='桥接已不存在';renderBridgeTracks(c.snapshot,c);}}else{bridge.busy=false;bridge.label='停止失败，可重试';if(current===c&&!quiet){$('bridge-status').textContent=err.message||'停止失败';renderBridgeTracks(c.snapshot,c);}}}
-    finally {bridge.stopping=false;finishStop();}
+    finally {bridge.stopping=false;finishStop();if(current===c && bridge.record) updateRecording(c);}
   }
   async function resolveBridgeRequest(bridge) {
     let missing=0;
@@ -1605,6 +1750,7 @@
     renderTracks(snapshot,c,members);
     renderDemand(c);
     if(nvrMode && !admission) renderBridgeTracks(snapshot,c);
+    updateRecording(c);
     $('member-count').textContent = `${members.length} 人在线`;
     paintActivity(c);
   }

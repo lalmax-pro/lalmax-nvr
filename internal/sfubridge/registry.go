@@ -79,17 +79,22 @@ func NewRegistry(service *Service, authorize ManagementAuthorizer, maxEntries in
 // Create accepts a trusted authenticated principal. Success means queued;
 // use Get to observe terminal failure or stop. The stream ID is server assigned.
 func (r *Registry) Create(ctx context.Context, principal, publicationID string) (Status, error) {
-	return r.create(ctx, principal, publicationID, "")
+	return r.create(ctx, principal, publicationID, "", nil)
 }
 
 func (r *Registry) CreateAV(ctx context.Context, principal, videoID, audioID string) (Status, error) {
 	if audioID == "" || audioID == videoID {
 		return Status{}, ErrInvalid
 	}
-	return r.create(ctx, principal, videoID, audioID)
+	return r.create(ctx, principal, videoID, audioID, nil)
 }
 
-func (r *Registry) create(ctx context.Context, principal, publicationID, audioID string) (Status, error) {
+// CreateRecording ties a transient recording request to the protected publisher.
+func (r *Registry) CreateRecording(ctx context.Context, principal, video, audio string, start func(string) func()) (Status, error) {
+	return r.create(ctx, principal, video, audio, start)
+}
+
+func (r *Registry) create(ctx context.Context, principal, publicationID, audioID string, start func(string) func()) (Status, error) {
 	if ctx == nil || principal == "" || publicationID == "" {
 		return Status{}, ErrInvalid
 	}
@@ -124,12 +129,19 @@ func (r *Registry) create(ctx context.Context, principal, publicationID, audioID
 	status := Status{ID: handle.StreamID, StreamID: handle.StreamID, PublicationID: publicationID, AudioPublicationID: audioID, State: StatePending}
 	entry := &registryEntry{owner: principal, status: status, handle: handle}
 	r.entries[status.ID] = entry
-	go r.observe(entry)
+	var release func()
+	if start != nil {
+		release = start(handle.StreamID)
+	}
+	go r.observe(entry, release)
 	return status, nil
 }
-func (r *Registry) observe(entry *registryEntry) {
+func (r *Registry) observe(entry *registryEntry, release func()) {
 	streamID := entry.status.StreamID
 	err := <-entry.handle.Done()
+	if release != nil {
+		release()
+	}
 	if err != nil && !errors.Is(err, context.Canceled) {
 		slog.Warn("SFU bridge runner failed", "stream_id", streamID, "error", err)
 	}

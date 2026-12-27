@@ -408,22 +408,23 @@ type App struct {
 	multiUserMW func(http.Handler) http.Handler
 
 	// Managers
-	mergeMgr     *merge.MergeManager
-	camMgr       *camera.CameraManager
-	media        *media.Runtime
-	mediaEngine  media.Engine
-	cleanupMgr   *cleanup.CleanupManager
-	healthMgr    *health.Manager
-	eventBus     *event.EventBus
-	eventArchive *event.Archiver
-	recSched     *recorder.RecordingScheduler
-	recPlanner   *recorder.RecordingPlanner
-	recTasks     *recorder.TaskManager
-	groupWriter  *recorder.GroupWriter
-	eventMgr     *recorder.EventManager
-	autoDiscover *autodiscover.Service
-	startCtx     context.Context
-	apiHandler   *api.Handler
+	mergeMgr       *merge.MergeManager
+	camMgr         *camera.CameraManager
+	media          *media.Runtime
+	mediaEngine    media.Engine
+	cleanupMgr     *cleanup.CleanupManager
+	healthMgr      *health.Manager
+	eventBus       *event.EventBus
+	eventArchive   *event.Archiver
+	recSched       *recorder.RecordingScheduler
+	recPlanner     *recorder.RecordingPlanner
+	meetRecordings sync.Map // active transient plans keyed by server-assigned stream ID
+	recTasks       *recorder.TaskManager
+	groupWriter    *recorder.GroupWriter
+	eventMgr       *recorder.EventManager
+	autoDiscover   *autodiscover.Service
+	startCtx       context.Context
+	apiHandler     *api.Handler
 
 	cameraStartDone      chan struct{}
 	gbRecordingDone      chan struct{}

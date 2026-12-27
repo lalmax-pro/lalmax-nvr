@@ -638,3 +638,25 @@ html:is([data-view="fullscreen"], [data-view="focus"]) .heading { margin-bottom:
     grid-row: auto;
   }
 }
+
+[data-admission] #open-recording { display: none; }
+#record-notice {
+  position: fixed;
+  top: calc(var(--header-height) + 8px);
+  left: var(--gutter);
+  z-index: 4;
+  padding: 5px 11px;
+  border-radius: 16px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  pointer-events: none;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+#record-notice::before { content: '●'; color: var(--color-danger); margin-right: 6px; }
+#open-recording[data-running="true"], #record-toggle[data-running="true"] { color: var(--color-danger); background: var(--bg-tertiary); }
+#panel-recording :is(p, small) { font-size: 13px; color: var(--text-secondary); }
+#record-list video { width: 100%; border-radius: var(--radius-sm); }
+@media (max-width: 440px) {
+  .controls { overflow-x: auto; justify-content: safe center; }
+}

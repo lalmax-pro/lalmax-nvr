@@ -49,6 +49,7 @@ type Participant struct {
 
 // Snapshot is an independent copy of room membership at one instant.
 type Snapshot struct {
+	Recording         *RecordingInfo `json:",omitempty"`
 	Key               Key
 	Generation        string
 	Sequence          uint64
@@ -203,7 +204,49 @@ func (m *Manager) Close(key Key, generation string) error {
 	return nil
 }
 
+// RecordingInfo intentionally omits the private output stream and playback credentials.
+type RecordingInfo struct {
+	PublicationID string
+	StartedAt     int64
+}
+
+// BeginRecording reserves one recording per room generation. Its release
+// function can only clear the reservation it acquired.
+func (r *Room) BeginRecording(publication string) (ready, release func(), err error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	p, ok := r.publications[publication]
+	if !ok || !p.RTPReady || p.Kind != "video" || r.closed {
+		return nil, nil, ErrPublicationNotFound
+	}
+	if r.recording != nil {
+		return nil, nil, ErrPublicationLimit
+	}
+	rec := &RecordingInfo{PublicationID: publication}
+	r.recording = rec
+	r.notify("recording_changed")
+	ready = func() {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		if !r.closed && r.recording == rec && rec.StartedAt == 0 {
+			rec.StartedAt = time.Now().UnixMilli()
+			r.notify("recording_changed")
+		}
+	}
+	return ready, func() {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		if r.recording == rec {
+			r.recording = nil
+			if !r.closed {
+				r.notify("recording_changed")
+			}
+		}
+	}, nil
+}
+
 type Room struct {
+	recording        *RecordingInfo
 	mu               sync.Mutex
 	key              Key
 	generation       string
@@ -362,6 +405,10 @@ func (r *Room) Snapshot() Snapshot {
 
 func (r *Room) snapshotLocked() Snapshot {
 	s := Snapshot{Key: r.key, SubscriptionLimit: r.limits.MaxSubscriptions, Generation: r.generation, Sequence: r.sequence, Closed: r.closed, Participants: make([]Participant, 0, len(r.participants))}
+	if r.recording != nil {
+		info := *r.recording
+		s.Recording = &info
+	}
 	for _, p := range r.participants {
 		s.Participants = append(s.Participants, p)
 	}

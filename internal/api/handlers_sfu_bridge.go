@@ -266,6 +266,7 @@ func (h *Handler) createSFUBridge(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var input struct {
+		Record             bool   `json:"record,omitempty"`
 		PublicationID      string `json:"publication_id"`
 		AudioPublicationID string `json:"audio_publication_id,omitempty"`
 	}
@@ -287,7 +288,20 @@ func (h *Handler) createSFUBridge(w http.ResponseWriter, r *http.Request) {
 	}
 	var status sfubridge.Status
 	var err error
-	if len(keys) == 1 {
+	if input.Record {
+		recorder, ok := registry.(interface {
+			CreateRecording(context.Context, string, string, string, string) (sfubridge.Status, error)
+		})
+		if !ok {
+			writeError(w, http.StatusServiceUnavailable, "recording unavailable")
+			return
+		}
+		if len(keys) != 1 {
+			writeError(w, http.StatusBadRequest, "recording requires an idempotency key")
+			return
+		}
+		status, err = recorder.CreateRecording(r.Context(), principal, input.PublicationID, input.AudioPublicationID, keys[0])
+	} else if len(keys) == 1 {
 		idempotent, ok := registry.(sfuIdempotentBridgeRegistry)
 		if !ok {
 			writeError(w, http.StatusServiceUnavailable, "idempotent bridge creation unavailable")
