@@ -2,45 +2,38 @@
 package hap
 
 import (
-	"sync"
-
-	"github.com/brutella/hap/log"
-
 	"bufio"
 	"bytes"
 	"errors"
-	"io"
 	"io/ioutil"
 	"net"
+	"sync"
+
+	"github.com/brutella/hap/log"
 )
 
 type conn struct {
 	net.Conn
 
-	// s and ss are used to encrypt data. s is used to temporarily store the session.
-	// After the next read, ss becomes s and the session is encrypted from then on.
-	// ------------------------------------------------------------------------------------
-	// 2022-02-17 (mah) This workaround is needed because switching to encryption is done
-	// after sending a response. But Write() on http.ResponseWriter is not immediate.
-	// So therefore we wait until the next read.
-	s       *session
+	// Pair-Verify M4 must still be written in plaintext. Activate the
+	// pending session when data for the next request arrives.
 	smu     sync.Mutex
-	writeMu sync.Mutex
+	pending *session
 	ss      *session
+	writeMu sync.Mutex
 
-	readBuf io.Reader
+	readMu  sync.Mutex
+	wire    *bufio.Reader
+	readBuf []byte
 }
 
 func newConn(c net.Conn) *conn {
-	return &conn{
-		Conn: c,
-		smu:  sync.Mutex{},
-	}
+	return &conn{Conn: c, wire: bufio.NewReader(c)}
 }
 
 func (c *conn) Upgrade(s *session) {
 	c.smu.Lock()
-	c.s = s
+	c.pending = s
 	c.smu.Unlock()
 }
 
@@ -78,47 +71,42 @@ func (c *conn) Write(b []byte) (int, error) {
 	return len(b), nil
 }
 
-const (
-	packetSize = 0x400
-)
-
-// Read reads bytes from the connection.
-// The read bytes are decrypted when possible.
 func (c *conn) Read(b []byte) (int, error) {
-	c.smu.Lock()
-	if c.s != nil {
-		c.ss = c.s
-		c.s = nil
+	if len(b) == 0 {
+		return 0, nil
 	}
-	c.smu.Unlock()
+	c.readMu.Lock()
+	defer c.readMu.Unlock()
 
-	if c.ss == nil {
-		return c.Conn.Read(b)
-	}
+	for len(c.readBuf) == 0 {
+		// net/http can already be waiting for one byte when Upgrade runs.
+		// Decide how to read it only after it arrives, without consuming it.
+		if _, err := c.wire.Peek(1); err != nil {
+			return 0, err
+		}
+		c.smu.Lock()
+		if c.pending != nil {
+			c.ss, c.pending = c.pending, nil
+		}
+		ss := c.ss
+		c.smu.Unlock()
+		if ss == nil {
+			return c.wire.Read(b)
+		}
 
-	if c.readBuf == nil {
-		r := bufio.NewReader(c.Conn)
-		buf, err := c.ss.Decrypt(r)
+		frame, err := ss.decryptFrame(c.wire)
 		if err != nil {
-			if neterr, ok := err.(net.Error); ok && neterr.Timeout() {
-				// Ignore timeout error #77
-			} else if errors.Is(err, net.ErrClosed) {
-				// Ignore close errors
-			} else {
+			// net/http interrupts pending reads with a temporary deadline.
+			var ne net.Error
+			if !errors.Is(err, net.ErrClosed) && !(errors.As(err, &ne) && ne.Timeout()) {
 				log.Debug.Println("decryption failed:", err)
 				c.Conn.Close()
 			}
 			return 0, err
 		}
-
-		c.readBuf = buf
+		c.readBuf = frame
 	}
-
-	n, err := c.readBuf.Read(b)
-
-	if n < len(b) || err == io.EOF {
-		c.readBuf = nil
-	}
-
-	return n, err
+	n := copy(b, c.readBuf)
+	c.readBuf = c.readBuf[n:]
+	return n, nil
 }
