@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/binary"
+	"net"
 	"testing"
 	"time"
 
@@ -34,6 +35,7 @@ func TestNVRSFUPacingWithoutTransportCC(t *testing.T) { testNVRSFUWithoutTWCC(t,
 func TestNVRSFUReportsTransportCCForIncomingPublisher(t *testing.T) {
 	settings := webrtc.SettingEngine{}
 	settings.SetIncludeLoopbackCandidate(true)
+	settings.SetIPFilter(func(ip net.IP) bool { return ip.IsLoopback() })
 	newPeer := nvrSFUNewPeer(nil)
 	server, err := newPeer(context.Background(), signaling.Identity{})
 	require.NoError(t, err)
@@ -152,6 +154,7 @@ func testNVRSFUTWCCFeedback(t *testing.T, observeBandwidth, enablePacing bool) {
 	t.Cleanup(func() { _ = sender.Close() })
 	settings := webrtc.SettingEngine{}
 	settings.SetIncludeLoopbackCandidate(true)
+	settings.SetIPFilter(func(ip net.IP) bool { return ip.IsLoopback() })
 	viewer, err := webrtc.NewAPI(webrtc.WithSettingEngine(settings)).NewPeerConnection(webrtc.Configuration{})
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = viewer.Close() })
@@ -261,6 +264,7 @@ func testNVRSFUWithoutTWCC(t *testing.T, observeBandwidth, enablePacing bool) {
 	require.NoError(t, media.RegisterCodec(webrtc.RTPCodecParameters{RTPCodecCapability: webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeH264, ClockRate: 90000, SDPFmtpLine: "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f"}, PayloadType: 96}, webrtc.RTPCodecTypeVideo))
 	setting := webrtc.SettingEngine{}
 	setting.SetIncludeLoopbackCandidate(true)
+	setting.SetIPFilter(func(ip net.IP) bool { return ip.IsLoopback() })
 	viewer, err := webrtc.NewAPI(webrtc.WithSettingEngine(setting), webrtc.WithMediaEngine(media), webrtc.WithInterceptorRegistry(&interceptor.Registry{})).NewPeerConnection(webrtc.Configuration{})
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = viewer.Close() })
