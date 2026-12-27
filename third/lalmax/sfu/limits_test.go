@@ -100,3 +100,45 @@ func TestLimitsValidationAndRoomIsolation(t *testing.T) {
 		}
 	}
 }
+
+func TestAudioCapacityAndCompactWatch(t *testing.T) {
+	r, err := NewManager().CreateWithLimits(Key{"n", "r"}, RoomLimits{MaxSubscriptions: 3, MaxVideoSubscriptions: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"a", "b", "v"} {
+		if err = r.Join(Participant{ID: id}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	left, _ := r.Publish("a", "video", "camera", "video/H264")
+	right, _ := r.Publish("b", "video", "camera", "video/H264")
+	mic, _ := r.Publish("a", "audio", "microphone", "audio/opus")
+	if err = r.Subscribe("v", left.ID); err != nil {
+		t.Fatal(err)
+	}
+	initial, events, cancel, err := r.WatchMedia(1)
+	if err != nil || len(initial.Subscriptions) != 0 {
+		t.Fatal(err)
+	}
+	defer cancel()
+	if err = r.Subscribe("v", right.ID); !errors.Is(err, ErrSubscriptionLimit) {
+		t.Fatal(err)
+	}
+	if err = r.Subscribe("v", mic.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err = r.Unsubscribe("v", left.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err = r.Subscribe("v", right.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err = r.Join(Participant{ID: "new"}); err != nil {
+		t.Fatal(err)
+	}
+	e, ok := <-events
+	if !ok || len(e.Snapshot.Participants) != 4 || len(e.Snapshot.Subscriptions) != 0 || len(r.Snapshot().Subscriptions) != 2 {
+		t.Fatal("wrong compact event", e)
+	}
+}

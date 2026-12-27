@@ -12,6 +12,15 @@ type Event struct {
 // its local view and reconnect with a new snapshot. Cancel releases the watch.
 // buffer must be between 1 and 256 to limit memory per watcher.
 func (r *Room) Watch(buffer int) (Snapshot, <-chan Event, func(), error) {
+	return r.watch(buffer, false)
+}
+
+// WatchMedia omits private subscriptions and subscription-only updates. The
+// signaling client reconciles its own subscriptions from command results.
+func (r *Room) WatchMedia(buffer int) (Snapshot, <-chan Event, func(), error) {
+	return r.watch(buffer, true)
+}
+func (r *Room) watch(buffer int, compact bool) (Snapshot, <-chan Event, func(), error) {
 	if buffer < 1 || buffer > 256 {
 		return Snapshot{}, nil, nil, ErrInvalidWatchBuffer
 	}
@@ -24,10 +33,10 @@ func (r *Room) Watch(buffer int) (Snapshot, <-chan Event, func(), error) {
 		return Snapshot{}, nil, nil, ErrWatcherLimit
 	}
 	if r.watchers == nil {
-		r.watchers = make(map[chan Event]struct{})
+		r.watchers = make(map[chan Event]bool)
 	}
 	ch := make(chan Event, buffer)
-	r.watchers[ch] = struct{}{}
+	r.watchers[ch] = compact
 	cancel := func() {
 		r.mu.Lock()
 		defer r.mu.Unlock()
@@ -36,7 +45,11 @@ func (r *Room) Watch(buffer int) (Snapshot, <-chan Event, func(), error) {
 			close(ch)
 		}
 	}
-	return r.snapshotLocked(), ch, cancel, nil
+	initial := r.snapshotLocked()
+	if compact {
+		initial.Subscriptions = nil
+	}
+	return initial, ch, cancel, nil
 }
 
 // notify is called under the room lock after a successful mutation.
@@ -45,8 +58,14 @@ func (r *Room) notify(kind string) {
 	if len(r.watchers) == 0 {
 		return
 	}
-	for ch := range r.watchers {
+	for ch, compact := range r.watchers {
+		if compact && kind == "subscription_changed" {
+			continue
+		}
 		event := Event{Type: kind, Snapshot: r.snapshotLocked()}
+		if compact {
+			event.Snapshot.Subscriptions = nil
+		}
 		select {
 		case ch <- event:
 		default:

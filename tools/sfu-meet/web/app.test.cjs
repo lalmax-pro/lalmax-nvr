@@ -150,7 +150,7 @@ for (const action of ['subscribe','unsubscribe']) test(`a rejected ${action} sta
     ? (subscribing?'operation_failed':'forbidden') : undefined;
   socket.snapshot([publication,other]);
   if(!subscribing){
-    await waitFor(()=>commands.filter(c=>c.type==='offer').length===3 && !toggle().disabled);
+    await waitFor(()=>commands.filter(c=>c.type==='offer').length===2 && !toggle().disabled);
     toggle().listeners.click();
   }
   await waitFor(()=>element('leave').disabled || toggle().textContent.includes('重试'));
@@ -2862,4 +2862,23 @@ test('replay pages the index, ignores stale failures, seeks and advances across 
   assert.match(calls.at(-1),/101\/download/);
   element('drawer-close').listeners.click();
   assert.equal(element('record-list').children.length,0);
+});
+
+test('subscriptions negotiate once per audio or visible video batch',async t=>{
+  const {requests,waitFor,visible,active}=await demandCall(t,4);
+  visible('1','2','3');
+  await waitFor(()=>active().length===3);
+  assert.equal(requests('subscribe').length,6);
+  assert.equal(requests('offer').length,3);
+});
+
+test('a capacity denial retries automatically with a bounded delay',async t=>{
+  const {socket,button,visible,waitFor,requests}=await demandCall(t,2);
+  socket.reject=msg=>msg.type==='subscribe'?'subscription_limit':undefined;
+  visible('1');
+  await waitFor(()=>button(1).textContent==='重试订阅');
+  socket.reject=null;
+  await new Promise(resolve=>setTimeout(resolve,2040));
+  await waitFor(()=>button(1).textContent==='取消订阅');
+  assert.equal(requests('subscribe').length,3);
 });
