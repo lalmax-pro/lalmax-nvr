@@ -29,7 +29,8 @@ func (i *testSFUGuestIssuer) IssueForGuest(_ context.Context, grant sfuinvite.Gr
 	return "guest-ticket", i.err
 }
 
-func TestSFUInviteAdmission(t *testing.T) {
+func newSFUInvitePost(t *testing.T, store *sfuinvite.Store, issuer SFUGuestTicketIssuer) func(string, string, string, int) *httptest.ResponseRecorder {
+	t.Helper()
 	hash, err := bcrypt.GenerateFromPassword([]byte("demo"), bcrypt.MinCost)
 	require.NoError(t, err)
 	users := map[string]*model.User{
@@ -46,14 +47,9 @@ func TestSFUInviteAdmission(t *testing.T) {
 		CountUsers:        func(context.Context) (int, error) { return len(users), nil },
 		GetUserByUsername: func(_ context.Context, name string) (*model.User, error) { return users[name], nil },
 	}, noopAuthMW()))
-	store := sfuinvite.New()
-	key := sfuinvite.Key{RoomID: "office", Generation: "first"}
-	store.Register(key, "user:1")
-	require.NoError(t, store.SetTitle(key, "user:1", "例会"))
-	issuer := &testSFUGuestIssuer{}
 	h.SetSFUInvitations(store, issuer)
 	router := h.Routes()
-	post := func(user, path, body string, status int) *httptest.ResponseRecorder {
+	return func(user, path, body string, status int) *httptest.ResponseRecorder {
 		t.Helper()
 		req := httptest.NewRequest(http.MethodPost, "https://nvr.test/api/sfu/"+path, strings.NewReader(body))
 		req.Header.Set("Content-Type", "application/json")
@@ -69,6 +65,15 @@ func TestSFUInviteAdmission(t *testing.T) {
 		}
 		return w
 	}
+}
+
+func TestSFUInviteAdmission(t *testing.T) {
+	store := sfuinvite.New()
+	key := sfuinvite.Key{RoomID: "office", Generation: "first"}
+	store.Register(key, "user:1")
+	require.NoError(t, store.SetTitle(key, "user:1", "例会"))
+	issuer := &testSFUGuestIssuer{}
+	post := newSFUInvitePost(t, store, issuer)
 	const room = `"room_id":"office","generation":"first"`
 	const issue = `{` + room + `,"minutes":30}`
 	post("", "admission/preview", "{}", 401)
@@ -147,6 +152,68 @@ func TestSFUInviteAdmission(t *testing.T) {
 	post("chen", "admission/ticket", request, 403)
 }
 
+func TestSFUInviteModeration(t *testing.T) {
+	const owner = "user:1"
+	const path = "invites/moderate"
+	key := sfuinvite.Key{RoomID: "office", Generation: "first"}
+	issuer := &testSFUGuestIssuer{}
+	store := sfuinvite.New()
+	store.Register(key, owner)
+	post := newSFUInvitePost(t, store, issuer)
+	leave := store.HostJoined(key, owner)
+	invite, err := store.Issue(key, owner, "host", 30)
+	require.NoError(t, err)
+	client := strings.Repeat("a", 64)
+	app, err := store.Apply(invite.Token, 3, "Chen", client)
+	require.NoError(t, err)
+	request := `{"id":"` + app.ID + `","client":"` + client + `"}`
+	moderate := func(action string) string {
+		return `{"room_id":"office","generation":"first","id":"` + app.ID + `","action":"` + action + `"}`
+	}
+	status := func() sfuinvite.Application {
+		t.Helper()
+		var application sfuinvite.Application
+		w := post("chen", "admission/status", request, 200)
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &application))
+		return application
+	}
+	require.True(t, status().HostOnline)
+	post("host", path, moderate("viewer"), 409)
+	leave()
+	require.False(t, status().HostOnline)
+	leave = store.HostJoined(key, owner)
+	require.NoError(t, store.Decide(key, owner, app.ID, "member"))
+	post("host", path, moderate("viewer"), 409)
+	detach, err := store.Attach(key, app.ID, func(sfuinvite.Grant) {})
+	require.NoError(t, err)
+	defer detach()
+
+	post("", path, moderate("remove"), 401)
+	post("chen", path, moderate("remove"), 403)
+	post("admin", path, moderate("remove"), 403)
+	post("host", path, strings.Replace(moderate("remove"), "first", "old", 1), 410)
+	post("host", path, moderate("invalid"), 400)
+	post("host", path, `{"owner":"user:1",`+moderate("remove")[1:], 400)
+	leave()
+	post("host", path, moderate("remove"), 409)
+	defer store.HostJoined(key, owner)()
+
+	post("host", path, moderate("allow_share"), 204)
+	require.True(t, status().CanShare)
+	post("chen", "admission/ticket", request, 201)
+	require.True(t, issuer.grant.CanShare)
+	post("host", path, moderate("revoke_share"), 204)
+	require.False(t, status().CanShare)
+	post("host", path, moderate("viewer"), 204)
+	require.Equal(t, "viewer", status().Role)
+	post("host", path, moderate("member"), 204)
+	require.Equal(t, "member", status().Role)
+	post("host", path, moderate("remove"), 204)
+	require.Equal(t, "removed", status().Status)
+	post("chen", "admission/ticket", request, 403)
+	post("chen", "admission/apply", `{"token":"`+invite.Token+`","client":"`+client+`"}`, 403)
+}
+
 type testInviteRooms struct {
 	testRoomManager
 	store *sfuinvite.Store
@@ -203,7 +270,7 @@ func TestSFUInviteInputValidation(t *testing.T) {
 	require.Equal(t, 503, sfuRequest(router, "POST", base+"rooms/", `{"title":"会议"}`, "application/json").Code)
 	h.SetSFUInvitations(sfuinvite.New(), nil)
 	require.Equal(t, 403, sfuRequest(router, "POST", base+"admission/preview", "{}", "application/json").Code)
-	for _, path := range []string{"invites/issue", "invites/queue", "invites/revoke", "invites/decide", "invites/qr", "admission/preview", "admission/apply", "admission/status", "admission/cancel", "admission/ticket"} {
+	for _, path := range []string{"invites/issue", "invites/queue", "invites/revoke", "invites/decide", "invites/moderate", "invites/qr", "admission/preview", "admission/apply", "admission/status", "admission/cancel", "admission/ticket"} {
 		w := sfuRequest(router, "POST", base+path, "{}{}", "application/json")
 		require.Equal(t, 400, w.Code, path)
 		require.Equal(t, "no-store", w.Header().Get("Cache-Control"))

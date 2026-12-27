@@ -1462,7 +1462,8 @@ function meetLobby({ auth, fetch, mediaDevices, schedule = setTimeout, socket, p
       classList: { toggle() {} }, setAttribute() {}, removeAttribute() {}, children: [], append(...nodes) { this.children.push(...nodes); }, focus() {},
       addEventListener(type, fn) { this.listeners[type] = fn; },
       querySelector() { return element(id + '-span'); },
-      replaceChildren(...nodes) { this.children = nodes; }
+      replaceChildren(...nodes) { this.children = nodes; },
+      showModal() { this.open=true; }, close() { this.open=false; }
     });
     return elements.get(id);
   };
@@ -1479,7 +1480,13 @@ function meetLobby({ auth, fetch, mediaDevices, schedule = setTimeout, socket, p
       setItem(key, value) { assert.equal(key,'sfu_pending_invite'); storage.set(key,value); }
     },
     navigator:{ mediaDevices }, fetch, atob, AbortController, setTimeout:schedule, clearTimeout,
-    location, WebSocket:socket, RTCPeerConnection:peer
+    location, WebSocket:socket, RTCPeerConnection:peer,
+    MediaStream:class {
+      constructor(tracks) { this.tracks=tracks; }
+      addTrack(track){this.tracks.push(track);}
+      removeTrack(track){this.tracks=this.tracks.filter(t=>t!==track);}
+      getTracks(){return [...this.tracks];}
+    }
   };
   vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../../../internal/sfumeetui/web/app.js'),'utf8'),context);
   return { element, events, root, location, credentials:()=>auth };
@@ -1662,23 +1669,27 @@ for (const stage of ['rooms','ticket']) test(`${stage} request timeout includes 
   assert.match(element(stage==='rooms'?'nvr-room-status':'error').textContent,/超时/);
 });
 
-function meetingTransport(onSocket = () => {}) {
+function meetingTransport(onSocket = () => {}, commands=[]) {
   class Socket {
     static OPEN=1;
     constructor(){
       onSocket(this);
       this.readyState=1;
-      setImmediate(()=>this.onmessage({data:JSON.stringify({type:'snapshot',snapshot:{Generation:'gen',Participants:[],Publications:[]}})}));
+      setImmediate(()=>this.onmessage({data:JSON.stringify({type:'snapshot',snapshot:{Generation:'gen',Participants:this.participants||[],Publications:[]}})}));
     }
     send(data){
-      const {id}=JSON.parse(data);
-      setImmediate(()=>this.onmessage({data:JSON.stringify({type:'result',id,sdp:'answer'})}));
+      const command=JSON.parse(data);
+      commands.push(command);
+      const {id}=command;
+      setImmediate(()=>this.onmessage({data:JSON.stringify({type:'result',id,sdp:'answer',publication:{ID:'p'+id}})}));
     }
     close(){this.readyState=3;}
   }
   class Peer {
     iceGatheringState='complete'; connectionState='connected';
     createDataChannel(){} close(){}
+    addTransceiver(){return {sender:{}};}
+    removeTrack(){}
     async createOffer(){return {sdp:'offer'};}
     async setLocalDescription(desc){this.localDescription=desc;}
     async setRemoteDescription(){}
@@ -1858,7 +1869,7 @@ for (const role of ['member','viewer']) test('invited '+role+' confirms joining,
   assert.equal(root.dataset.phase,'call');
   element('leave').listeners.click();
   await tick();
-  assert.deepEqual(calls.slice(2),['status','ticket','ticket','cancel'].map(action=>['/api/sfu/admission/'+action,{id:'app',client}]));
+  assert.deepEqual(calls.slice(2),['status','ticket','status','ticket','cancel'].map(action=>['/api/sfu/admission/'+action,{id:'app',client}]));
   assert.equal(element('join').disabled,true);
   assert.equal(root.dataset.admission,'ready');
 });
@@ -1929,5 +1940,219 @@ test('temporary room creator issues an invite, handles applications and clears t
     ['/api/sfu/invites/revoke',key]
   ]);
   element('leave').listeners.click();
+  assert.equal(element('moderation-dialog').open,true);
+  element('leave-self').listeners.click();
   assert.equal(element('open-invites').hidden,true);
+});
+
+const hostMember={ID:'host123',Name:'林青',Role:'host',CanShare:true};
+const invitedMember={ID:'guest123',Name:'陈昕',Role:'member',Microphone:'muted',Camera:'disconnected'};
+
+async function liveMembers({host=false,mediaDevices,endRoom}={}){
+  const requests=[],commands=[];
+  let socket,poll,removed=false,retry,revision;
+  const {Socket,Peer}=meetingTransport(value=>{
+    socket=value;
+    if(revision!==undefined)socket.participants=[{...invitedMember,Self:true,CaptureRevision:revision}];
+  },commands);
+  const room={id:'room1',generation:'gen',title:'例会',host:true};
+  const {events,root,element}=meetLobby({auth:inviteAuth,hash:host?'':inviteHash,socket:Socket,peer:Peer,mediaDevices,
+    schedule(fn,ms){if(ms===3000)poll=fn;if(ms===1000)retry=fn;},
+    fetch:async (path,options)=>{
+      requests.push({path,method:options.method,body:options.body&&JSON.parse(options.body)});
+      if (options.method === 'DELETE' && endRoom) return endRoom(socket);
+      if(path==='/api/sfu/rooms/')return jsonResponse([{id:'default',generation:'main'},room]);
+      if(path.endsWith('/preview'))return jsonResponse(inviteRoom);
+      if(path.endsWith('/apply'))return jsonResponse({id:'guest123',status:'pending'});
+      if(path.endsWith('/status'))return jsonResponse({id:'guest123',status:removed?'removed':'approved',role:'member'});
+      if(path.endsWith('/ticket'))return jsonResponse({ticket:'ticket'});
+      if(path.endsWith('/queue'))return jsonResponse({pending:[]});
+      return {ok:true,status:204};
+    }});
+  await events.pageshow();
+  if(host)element('nvr-room').value=room.id;
+  else {await element('admission-apply').listeners.click();await poll();}
+  element('join-form').listeners.submit({preventDefault(){}});
+  for(let i=0;i<6;i++)await tick();
+  function snapshot(changes={},Publications=[]){
+    const Participants=[{...hostMember,Self:host},{...invitedMember,Self:!host,...changes}];
+    socket.onmessage({data:JSON.stringify({type:'snapshot',snapshot:{Generation:'gen',Participants,Publications}})});
+  }
+  snapshot({},host ? [{ID:'mic',Kind:'audio',ParticipantID:invitedMember.ID,Source:'microphone',Codec:'audio/opus'}] : []);
+  return {element,root,requests,commands,snapshot,
+    remove(){removed=true;socket.close();socket.onclose();},
+    async reconnect(nextRevision){
+      revision=nextRevision;
+      socket.close();socket.onclose();
+      await retry();
+      for(let i=0;i<8;i++)await tick();
+    }
+  };
+}
+
+test('host targets one participant, confirms account removal and ends only the current room generation',async()=>{
+  const {element,root,requests,snapshot}=await liveMembers({host:true});
+  element('open-tracks').listeners.click();
+  const cards=element('member-list').children;
+  assert.equal(cards.length,2);
+  const guest=cards.find(node=>node.dataset.id===invitedMember.ID);
+  const nodes=node=>[node,...node.children.flatMap(nodes)];
+  const labels=nodes(guest).map(node=>node.textContent).join(' ');
+  assert.match(labels,/陈昕.*guest1/);
+  assert.match(labels,/已静音/);
+  assert.match(labels,/已断开/);
+  const click=action=>nodes(element('member-list')).find(node=>node.dataset.action===action).listeners.click();
+  await click('viewer');
+  snapshot({Role:'viewer'});
+  await click('member');
+  snapshot();
+  await click('allow_share');
+  snapshot({CanShare:true});
+  await click('revoke_share');
+  await click('remove');
+  assert.equal(element('moderation-dialog').open,true);
+  element('moderation-cancel').listeners.click();
+  assert.equal(requests.some(r=>r.body?.action==='remove'),false);
+  await click('remove');
+  await element('moderation-confirm').listeners.click();
+  assert.deepEqual(requests.filter(r=>r.path.endsWith('/moderate')).map(r=>r.body),
+    ['viewer','member','allow_share','revoke_share','remove'].map(action=>({room_id:'room1',generation:'gen',id:'guest123',action})));
+  element('leave').listeners.click();
+  element('end-meeting').listeners.click();
+  element('moderation-cancel').listeners.click();
+  assert.equal(root.dataset.phase,'call');
+  assert.equal(requests.some(r=>r.method==='DELETE'),false);
+  element('leave').listeners.click();
+  element('end-meeting').listeners.click();
+  await element('moderation-confirm').listeners.click();
+  assert.equal(requests.find(r=>r.method==='DELETE').path,'/api/sfu/rooms/room1?generation=gen');
+  assert.equal(root.dataset.phase,'lobby');
+  assert.equal(element('nvr-room').value,'');
+});
+
+test('live downgrade stops camera and screen, ignores late permission and never restores capture automatically',async()=>{
+  let complete;
+  const captures=[];
+  const capture=kind=>{
+    const track={kind,id:String(captures.length),readyState:'live',enabled:true,stop(){this.readyState='ended';}};
+    captures.push(track);
+    return {getTracks:()=>[track],getVideoTracks:()=>[track]};
+  };
+  const {root,element,commands,snapshot,remove,requests}=await liveMembers({mediaDevices:{
+    getUserMedia:({video})=>video?capture('video'):new Promise(resolve=>{complete=()=>resolve(capture('audio'));}),
+    getDisplayMedia:()=>capture('video')
+  }});
+  await element('camera-toggle').listeners.click();
+  await element('camera-toggle').listeners.click();
+  assert.equal(commands.filter(cmd=>cmd.type==='devices').at(-1).camera,'muted');
+  snapshot({CanShare:true},[{ID:'p',ParticipantID:hostMember.ID,Source:'screen',Kind:'video'}]);
+  assert.equal(element('share').disabled,true);
+  snapshot({CanShare:true});
+  assert.equal(element('share').disabled,false);
+  await element('share').listeners.click();
+  snapshot({CanShare:false});
+  assert.equal(captures[1].readyState,'ended');
+  assert.equal(captures[0].readyState,'live');
+  const pending=element('mute').listeners.click();
+  snapshot({Role:'viewer'});
+  assert.equal(captures[0].readyState,'ended');
+  assert.equal(root.dataset.role,'viewer');
+  snapshot({Role:'member'});
+  complete();
+  await pending;
+  assert.equal(captures.length,3);
+  assert.equal(captures[2].readyState,'ended');
+  assert.equal(commands.filter(cmd=>cmd.type==='publish').length,2);
+  assert.equal(element('camera-toggle').disabled,false);
+  assert.equal(element('share').disabled,true);
+  await element('camera-toggle').listeners.click();
+  remove();
+  await tick();
+  assert.equal(captures.at(-1).readyState,'ended');
+  assert.equal(root.dataset.phase,'lobby');
+  assert.match(element('admission-status').textContent,/移出/);
+  assert.equal(requests.filter(r=>r.path.endsWith('/ticket')).length,1);
+});
+
+test('revoking and restoring sharing ignores a pending screen picker',async()=>{
+  let complete;
+  const video={kind:'video',id:'screen',readyState:'live',stop(){this.readyState='ended';}};
+  const stream={getTracks:()=>[video],getVideoTracks:()=>[video]};
+  const {element,snapshot,commands}=await liveMembers({mediaDevices:{
+    getDisplayMedia:()=>new Promise(resolve=>{complete=()=>resolve(stream);})
+  }});
+  snapshot({CanShare:true});
+  const pending=element('share').listeners.click();
+  snapshot({CanShare:false});
+  snapshot({CanShare:true});
+  complete();
+  await pending;
+  assert.equal(video.readyState,'ended');
+  assert.equal(commands.some(cmd=>cmd.type==='publish'),false);
+  assert.equal(element('share').disabled,false);
+  element('leave').listeners.click();
+});
+
+test('pending approval reflects host departure and return without another application',async()=>{
+  let poll,online=false;
+  const {events,element}=meetLobby({auth:inviteAuth,hash:inviteHash,
+    schedule(fn,ms){if(ms===3000)poll=fn;},
+    fetch:async path=>{
+      if(path.endsWith('/preview')) return jsonResponse(inviteRoom);
+      return jsonResponse({id:'app',status:'pending',host_online:online});
+    }});
+  await events.pageshow();
+  await element('admission-apply').listeners.click();
+  assert.match(element('admission-status').textContent,/等待主持人批准/);
+  await poll();
+  assert.match(element('admission-status').textContent,/暂离/);
+  online=true;
+  await poll();
+  assert.match(element('admission-status').textContent,/等待主持人批准/);
+});
+
+for (const disconnected of [true,false]) test('failed meeting close '+(disconnected?'releases capture after socket close':'keeps healthy call available for retry'),async()=>{
+  const video={kind:'video',id:'camera',readyState:'live',enabled:true,stop(){this.readyState='ended';}};
+  const {element,root}=await liveMembers({host:true,mediaDevices:{getUserMedia:()=>({getTracks:()=>[video]})},
+    endRoom(socket){
+      if(disconnected){socket.close();socket.onclose();}
+      return {ok:false,status:503,json:async()=>({})};
+    }});
+  await element('camera-toggle').listeners.click();
+  element('leave').listeners.click();
+  element('end-meeting').listeners.click();
+  await element('moderation-confirm').listeners.click();
+  assert.equal(root.dataset.phase,disconnected?'lobby':'call');
+  assert.equal(video.readyState,disconnected?'ended':'live');
+  assert.match(element('error').textContent,/未能确认会议/);
+  if(!disconnected){
+    assert.equal(element('leave').disabled,false);
+    element('leave').listeners.click();
+    element('leave-self').listeners.click();
+  }
+});
+
+test('device disconnected during publication releases its server track before the next capture',async()=>{
+  const track={kind:'video',id:'camera',readyState:'live',enabled:true,stop(){this.readyState='ended';}};
+  const {element,commands}=await liveMembers({mediaDevices:{getUserMedia:()=>{
+    setImmediate(()=>track.stop());
+    return {getTracks:()=>[track]};
+  }}});
+  await element('camera-toggle').listeners.click();
+  const publish=commands.find(cmd=>cmd.type==='publish');
+  assert.equal(commands.find(cmd=>cmd.type==='unpublish')?.publication_id,'p'+publish.id);
+  assert.equal(element('camera-toggle').disabled,false);
+  element('leave').listeners.click();
+});
+
+for(const changed of [true,false]) test('guest reconnect '+(changed?'discards capture after missed restriction and regrant':'keeps capture when permissions were unchanged'),async()=>{
+  const video={kind:'video',id:'camera',readyState:'live',enabled:true,stop(){this.readyState='ended';}};
+  const {element,root,commands,reconnect}=await liveMembers({mediaDevices:{getUserMedia:()=>({getTracks:()=>[video]})}});
+  await element('camera-toggle').listeners.click();
+  await reconnect(changed?1:0);
+  assert.equal(root.dataset.phase,'call');
+  assert.equal(video.readyState,changed?'ended':'live');
+  assert.equal(commands.filter(c=>c.type==='publish').length,changed?1:2);
+  if(changed)assert.match(element('error').textContent,/权限.*重新开启/);
+  element('leave').listeners.click();
 });

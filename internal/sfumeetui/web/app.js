@@ -158,14 +158,17 @@
       admission.id = result.id;
       if (result.status === 'approved' && ['member','viewer'].includes(result.role)) {
         stopPreview();
+        admission.captureRevision = 0;
         const role = result.role === 'viewer' ? '仅观看' : '成员，可使用麦克风和摄像头';
         showAdmission('approved', '申请已通过 · ' + role, result.role);
         if (canCapture()) void refreshDevices();
         return;
       }
+      if (result.status === 'removed') return showAdmission('removed', '你已被主持人移出本场会议。');
       if (result.status === 'denied') return showAdmission('denied','主持人已拒绝本次申请。');
       if (result.status !== 'pending') return showAdmission('expired', admissionError(410));
-      showAdmission('pending','申请编号 ' + result.id.slice(0,6) + '，等待主持人批准…');
+      const waiting = action === 'status' && result.host_online === false ? '主持人暂离，等待主持人返回…' : '等待主持人批准…';
+      showAdmission('pending','申请编号 ' + result.id.slice(0,6) + '，' + waiting);
     } catch (err) {
       if (version !== admission.version) return;
       if ([400,403,404,410].includes(err.status)) return showAdmission('expired', admissionError(err.status));
@@ -211,6 +214,9 @@
   function setDrawer(name) {
     if (name === 'invites' && !current?.host) return;
     if ((name === 'bridges' && admission) || (name === 'devices' && !canCapture())) return;
+    if (current?.host && (name === 'tracks' || name === 'invites')) {
+      $(name === 'tracks' ? 'member-queue' : 'invitation-queue').append($('approval-queue'));
+    }
     const previous = opened;
     opened = name;
     for (const id of Object.keys(panels)) {
@@ -233,7 +239,7 @@
   }
   $('drawer-close').addEventListener('click', () => setDrawer(''));
   window.addEventListener('keydown', event => {
-    if (event.key !== 'Escape') return;
+    if (event.key !== 'Escape' || $('moderation-dialog').open) return;
     if (opened) setDrawer('');
     $('room-actions').open = false;
   });
@@ -540,7 +546,13 @@
     const c = current; current = null;clearNetworkStats();
     if (c && !c.recovery) showCall(false);
     if (c) {
-      if (c.host) stopInvites(c);
+      if (c.host) {
+        $('invitation-queue').append($('approval-queue'));
+        stopInvites(c);
+      }
+      if ($('moderation-dialog').open) $('moderation-dialog').close();
+      $('member-list').replaceChildren();
+      $('member-status').textContent = '';
       c.ticketRequest?.abort();
       clearTimeout(c.disconnectTimer?.id);c.disconnectTimer=null;
       for (const pending of c.pending.values()) { clearTimeout(pending.timer); pending.reject(new Error('连接已关闭')); }
@@ -559,6 +571,10 @@
     const members = new Map(participants.map((p, index) => [p.ID, p.Name || `成员 ${index + 1}`]));
     const tracks = (snapshot.Publications || []).filter(p => !c.own.has(p.ID));
     trackList.replaceChildren();
+    const roster = nvrMode && participants.some(member => member.Role);
+    $('roster').hidden = !roster;
+    $('tracks-title').hidden = trackList.hidden = roster;
+    const destinations = roster ? renderMembers(c, participants, tracks) : new Map();
     if (!tracks.length) { const empty=document.createElement('p');empty.className='track-empty';empty.textContent='暂无远端轨道。';trackList.append(empty);return; }
     for (const p of tracks) {
       const row=document.createElement('div');row.className='track-row';
@@ -591,8 +607,159 @@
         renderTracks(snapshot,c,participants);
         scheduleSync(c);
       });
-      row.append(info,button);trackList.append(row);
+      row.append(info,button);
+      (destinations.get(p.ParticipantID) || trackList).append(row);
     }
+  }
+  const roleNames = {host:'主持人', admin:'管理员', member:'成员', viewer:'仅观看'};
+  function deviceLabel(member, kind, publications) {
+    const audio = kind === 'microphone';
+    const published = publications.some(p => p.ParticipantID === member.ID && p.Source === kind);
+    const reported = member[audio ? 'Microphone' : 'Camera'];
+    const state = published ? (reported === 'muted' ? 'muted' : 'on') : (reported === 'disconnected' ? 'disconnected' : 'off');
+    const labels = {on:'开启', muted:audio ? '已静音' : '已关闭', off:'未发布', disconnected:'已断开'};
+    return (audio ? '麦克风' : '摄像头') + (labels[state] || labels.off);
+  }
+  function renderMembers(c, participants, tracks) {
+    const publications = c.snapshot.Publications || [];
+    const destinations = new Map();
+    const cards = participants.map(member => {
+      const card = document.createElement('div');
+      card.className = 'member-card';
+      card.dataset.id = member.ID;
+      const identity = document.createElement('div');
+      identity.className = 'member-identity';
+      const avatar = document.createElement('span');
+      avatar.className = 'member-avatar';
+      const name = member.Name || '成员';
+      avatar.textContent = Array.from(name)[0];
+      const heading = document.createElement('div');
+      const label = document.createElement('strong');
+      label.textContent = name + (member.Self ? '（我）' : '');
+      const badge = document.createElement('small');
+      badge.textContent = (roleNames[member.Role] || '成员') + ' · ' + member.ID.slice(0,6);
+      if (member.CanShare && member.Role === 'member') badge.textContent += ' · 可共享';
+      heading.append(label, badge);
+      identity.append(avatar, heading);
+      card.append(identity);
+      const state = document.createElement('p');
+      state.textContent = ['microphone','camera'].map(kind => deviceLabel(member, kind, publications)).join(' · ');
+      if (publications.some(p => p.ParticipantID === member.ID && p.Source === 'screen')) state.textContent += ' · 共享中';
+      card.append(state);
+      if (c.host && !member.Self && ['member','viewer'].includes(member.Role)) {
+        const actions = document.createElement('div');
+        actions.className = 'member-actions';
+        const add = (action, title) => {
+          const button = document.createElement('button');
+          button.type = 'button';
+          button.dataset.action = action;
+          button.textContent = title;
+          button.disabled = !!c.moderating;
+          button.addEventListener('click', () => action === 'remove' ? askModeration(c, member) : moderate(c, member, action));
+          actions.append(button);
+        };
+        if (member.Role === 'viewer') add('member','允许发言');
+        else {
+          add('viewer', '限制发言');
+          if (member.CanShare) add('revoke_share', '撤销共享');
+          else add('allow_share', '允许共享');
+        }
+        add('remove', '移出');
+        card.append(actions);
+      }
+      const count = tracks.filter(p=>p.ParticipantID === member.ID).length;
+      if (count && !member.Self) {
+        const details = document.createElement('details');
+        const summary = document.createElement('summary');
+        summary.textContent = '轨道与订阅 · ' + count;
+        details.open = c.openTracks?.has(member.ID) || false;
+        details.addEventListener('toggle', () => {
+          if (!details.isConnected) return;
+          c.openTracks ??= new Set();
+          if (details.open) c.openTracks.add(member.ID);
+          else c.openTracks.delete(member.ID);
+        });
+        details.append(summary);
+        destinations.set(member.ID, details);
+        card.append(details);
+      }
+      return card;
+    });
+    $('member-list').replaceChildren(...cards);
+    return destinations;
+  }
+
+  async function moderate(c, member, action) {
+    if (!c?.host || current !== c || c.moderating) return;
+    c.moderating = member.ID;
+    $('member-status').textContent = '正在处理…';
+    render(c.snapshot,c);
+    try {
+      await invitePost(c, 'moderate', {id:member.ID, action});
+      if (current === c) $('member-status').textContent = action === 'remove' ? '已移出该账号的所有设备。' : '已更新参会权限。';
+    } catch (err) {
+      if (current === c) $('member-status').textContent = [409,410].includes(err.status) ? '成员或会议状态已变化，请重新选择。' : '操作失败，请稍后重试。';
+    } finally {
+      c.moderating = null;
+      if (current === c) render(c.snapshot,c);
+    }
+  }
+
+  const dialog = $('moderation-dialog');
+  function askModeration(c, member = null, ending = false) {
+    if (!c?.host || current !== c) return;
+    const choosing = !member && !ending;
+    $('moderation-title').textContent = member ? '移出成员？' : ending ? '确认结束会议？' : '离开会议？';
+    $('moderation-message').textContent = member
+      ? '将移出 ' + member.Name + ' 的所有设备，该账号无法使用原邀请再次加入。'
+      : ending ? '所有成员将断开连接，邀请和入会授权将失效，会议桥接将停止。'
+        : '仅自己离开时，其他成员可以继续通话。你返回前将暂停入会申请和审批。';
+    $('leave-self').hidden = $('end-meeting').hidden = !choosing;
+    const confirm = $('moderation-confirm');
+    confirm.hidden = choosing;
+    confirm.textContent = member ? '确认移出' : '确认结束会议';
+    dialog.targetMember = member;
+    if (!dialog.open) dialog.showModal();
+    $('moderation-cancel').focus();
+  }
+  $('end-meeting').addEventListener('click', () => askModeration(current, null, true));
+  $('moderation-confirm').addEventListener('click', () => {
+    const member = dialog.targetMember;
+    dialog.close();
+    return member ? moderate(current, member, 'remove') : endMeeting(current);
+  });
+  $('moderation-cancel').addEventListener('click', () => dialog.close());
+  $('leave-self').addEventListener('click', () => {
+    dialog.close();
+    exitMeeting();
+  });
+
+  async function endMeeting(c) {
+    if (!c?.host || current !== c || c.ending) return;
+    c.ending = true;
+    leave.disabled = true;
+    try {
+      await closeRoom(c.roomID, c.snapshot.Generation);
+    } catch (err) {
+      if (current !== c) return;
+      if (![404,410].includes(err.status)) {
+        c.ending = false;
+        leave.disabled = false;
+        if (c.ws.readyState !== WebSocket.OPEN) {
+          leaveMeeting();
+          await roomAction('refresh');
+        }
+        showError('未能确认会议是否结束，请检查房间列表后重试。');
+        return;
+      }
+    }
+    if (current !== c) return;
+    leaveMeeting();
+    $('nvr-room').value = '';
+    await roomAction('ended');
+  }
+  function closeRoom(id, generation) {
+    return roomRequest('/api/sfu/rooms/' + encodeURIComponent(id) + '?generation=' + encodeURIComponent(generation), {method:'DELETE'});
   }
   function nvrAuth() {
     const value = sessionStorage.getItem('nvr_auth');
@@ -909,13 +1076,14 @@
         message = `已创建房间 ${title || id}`;
       } else if (action === 'close') {
         if (selected === 'default' || !generation) throw new Error('请先刷新房间列表');
-        await roomRequest(`/api/sfu/rooms/${encodeURIComponent(selected)}?generation=${encodeURIComponent(generation)}`,{method:'DELETE'});
+        await closeRoom(selected,generation);
         message = `已关闭房间 ${selected}`;
         selected = '';
       }
       loading = true;
       await loadRooms(selected,generation);
-      if (action === 'close') status.textContent = message + '，请重新选择房间。';
+      if (action === 'ended') status.textContent = '会议已结束，请重新选择房间。';
+      else if (action === 'close') status.textContent = message + '，请重新选择房间。';
       else status.textContent = $('nvr-room').value ? message : '原房间已关闭或重新创建，请重新选择房间。';
       roomsUnavailable = false;
       $('room-actions').open = false;
@@ -1107,14 +1275,15 @@
     tiles.replaceChildren();
     if (!members.length) { const empty=document.createElement('div');empty.className='empty-state';empty.textContent='当前没有成员';tiles.append(empty);return; }
     members.forEach((member, index) => {
+      const initial = nvrMode && member.Name ? Array.from(member.Name)[0] : String(index+1).padStart(2,'0');
       const videoPubs=publications.filter(p=>p.ParticipantID===member.ID && p.Kind==='video');
       if (!videoPubs.length) {
-        const tile=document.createElement('div');tile.className='tile';const avatar=document.createElement('div');avatar.className='avatar';avatar.textContent=String(index+1).padStart(2,'0');
+        const tile=document.createElement('div');tile.className='tile';const avatar=document.createElement('div');avatar.className='avatar';avatar.textContent=initial;
         const label=document.createElement('strong');label.textContent=member.Name||`成员 ${index+1}`;const detail=document.createElement('small');detail.textContent=publications.some(p=>p.ParticipantID===member.ID&&p.Kind==='audio')?'音频已发布':'已加入房间';tile.append(avatar,label,detail);tiles.append(tile);return;
       }
       for (const p of videoPubs) {
         const tile=document.createElement('div');tile.className='tile video-tile';const media=c.media.get(p.ID);const own=c.own.get(p.ID);
-        if (media) tile.append(media); else if (own) {const video=document.createElement('video');video.autoplay=true;video.muted=true;video.playsInline=true;video.srcObject=new MediaStream([own.track]);tile.append(video);} else {const avatar=document.createElement('div');avatar.className='avatar';avatar.textContent=String(index+1).padStart(2,'0');tile.append(avatar);}
+        if (media) tile.append(media); else if (own) {const video=document.createElement('video');video.autoplay=true;video.muted=true;video.playsInline=true;video.srcObject=new MediaStream([own.track]);tile.append(video);} else {const avatar=document.createElement('div');avatar.className='avatar';avatar.textContent=initial;tile.append(avatar);}
         const label = document.createElement('span');
         label.className = 'video-label';
         const name = own ? '我' : member.Name || `成员 ${index+1}`;
@@ -1125,6 +1294,104 @@
       }
     });
   }
+  function canShare(c) {
+    if (admission && (!canCapture() || !c.self?.CanShare)) return false;
+    return !nvrMode || !c.self || !c.snapshot.Publications?.some(p => p.Source === 'screen' && p.ParticipantID !== c.self.ID);
+  }
+  function updateShare(c) {
+    const allowed = canShare(c);
+    if (admission) root.dataset.share = c.self?.CanShare && canCapture() ? 'allowed' : '';
+    share.disabled = !c.negotiated || c.sharing || (!c.screenSession && !allowed);
+    share.title = allowed ? '' : '已有成员正在共享屏幕';
+  }
+  function reportDevices(c, disconnected) {
+    if (current !== c || !c.negotiated || !c.self) return;
+    const status = kind => {
+      const track = c.stream?.getTracks().find(t => t.kind === kind);
+      if (track) return track.enabled ? 'on' : 'muted';
+      const previous = kind === 'audio' ? c.devices?.microphone : c.devices?.camera;
+      return canCapture() && (disconnected === kind || previous === 'disconnected') ? 'disconnected' : 'off';
+    };
+    const microphone = status('audio'), camera = status('video');
+    if (c.devices?.microphone === microphone && c.devices?.camera === camera) return;
+    const devices = c.devices = {microphone, camera};
+    request(c, 'devices', devices).catch(() => {
+      if (c.devices === devices) c.devices = null;
+    });
+  }
+
+  function retireRevokedSenders(c, lostCapture) {
+    for (const [id, entry] of c.own) {
+      if (!lostCapture && entry.source !== 'screen') continue;
+      c.pc.removeTrack(entry.sender);
+      c.own.delete(id);
+    }
+  }
+
+  function applyMemberState(c, member) {
+    if (!nvrMode || !member) return;
+    const previous = c.self;
+    c.self = member;
+    if (admission) {
+      const revision = member.CaptureRevision || 0;
+      const restricted = revision !== admission.captureRevision;
+      admission.captureRevision = revision;
+      const lostCapture = restricted || (canCapture() && member.Role === 'viewer');
+      const lostShare = previous?.CanShare && !member.CanShare;
+      if (member.Role !== admission.role) {
+        const message = member.Role === 'viewer' ? '主持人已将你设为仅观看，麦克风和摄像头已关闭。' : '主持人已允许发言，请自行开启麦克风或摄像头。';
+        showAdmission('approved', message, member.Role);
+        showError(message, 'role');
+      } else if (restricted && canCapture()) {
+        showError('发言权限曾被限制，请重新开启麦克风或摄像头。', 'role');
+      } else if (previous && !!previous.CanShare !== !!member.CanShare) {
+        showError(member.CanShare ? '主持人已允许你共享屏幕。' : '主持人已撤销共享权限。', 'role');
+      }
+      if (lostCapture) {
+        c.captureEpoch = (c.captureEpoch || 0) + 1;
+        if (opened === 'devices') setDrawer('');
+        stopPreview();
+        for (const track of c.stream?.getTracks() || []) {
+          track.onended = null;
+          track.stop();
+          c.stream.removeTrack(track);
+        }
+        reflectDevice('audio', null);
+        reflectDevice('video', null);
+        micDevice.disabled = cameraDevice.disabled = false;
+      }
+      if (lostShare || lostCapture) {
+        c.shareEpoch = (c.shareEpoch || 0) + 1;
+        if (c.screenSession) {
+          c.screenSession.ended = true;
+          c.screen.getTracks().forEach(track => track.stop());
+          c.screenSession = c.screen = null;
+          shareAudio.disabled = false;
+          $('share-label').textContent = '共享屏幕';
+          share.setAttribute('aria-pressed','false');
+        }
+        retireRevokedSenders(c, lostCapture);
+      }
+      if (previous?.Role !== member.Role) mute.disabled = cameraToggle.disabled = !c.negotiated || !canCapture();
+    }
+    updateShare(c);
+    reportDevices(c);
+  }
+
+  async function checkGrant(session) {
+    let result;
+    try {
+      result = await admissionPost('status', admissionKey());
+    } catch (err) {
+      if (![400,403,404,410].includes(err.status)) return true;
+    }
+    if (current !== session && recovery !== session) return false;
+    if (result?.status === 'approved') return true;
+    leaveMeeting();
+    if (result?.status === 'removed') showAdmission('removed','你已被主持人移出本场会议。');
+    else showAdmission('expired', admissionError(410));
+    return false;
+  }
   function openSocket(c) {
     return new Promise((resolve,reject)=>{
       const ws=new WebSocket(`${location.protocol==='https:'?'wss':'ws'}://${location.host}${nvrMode?`/api/sfu/ws?ticket=${encodeURIComponent(c.ticket)}`:'/ws'}`);c.ws=ws;let initialized=false;
@@ -1132,6 +1399,7 @@
       ws.onmessage=event=>{let msg;try{msg=JSON.parse(event.data);}catch{return;}if(current!==c)return;
         if (msg.type === 'snapshot' && msg.snapshot) {
           c.snapshot = msg.snapshot;
+          applyMemberState(c, msg.snapshot.Participants?.find(p=>p.Self));
           const ids = new Set((msg.snapshot.Publications || []).map(p => p.ID));
           for (const tracks of [c.disabledTracks, c.failedSubscriptions]) {
             for (const id of tracks) if (!ids.has(id)) tracks.delete(id);
@@ -1179,7 +1447,7 @@
     const answer=await request(c,'offer',{sdp:c.pc.localDescription.sdp});await c.pc.setRemoteDescription({type:'answer',sdp:answer.sdp});
   }
   function fail(c,err,connectionLost=false) {
-    if(current!==c)return;
+    if(current!==c || c.ending)return;
     if((c.recovery||(c.negotiated&&c.snapshot?.Generation&&(connectionLost||c.ws?.readyState!==WebSocket.OPEN))) && !err.terminal) {
       const r=c.recovery||{stream:c.stream,roomID:c.roomID,generation:c.snapshot.Generation,disabledTracks:new Set(c.disabledTracks),attempt:0,screenStopped:!!c.screen,hadBridge:nvrMode&&c.bridges.size>0,bridgeCleanup:nvrMode?[...c.bridges.values()].map(bridge=>({context:c,bridge})):[]};
       if (c.host) r.invite = c.link;
@@ -1188,7 +1456,13 @@
         const delay=1000*2**r.attempt++;
         state(`正在重连 (${r.attempt}/3)`);showError(`连接已断开，正在重连。${r.screenStopped?'屏幕共享已停止，请重连后重新共享。':''}`);
         join.disabled=true;leave.disabled=false;if(nvrMode)updateRoomControls();
-        r.timer=setTimeout(()=>{r.timer=null;if(recovery===r)void connect(r);},delay);return;
+        const authorized = admission && checkGrant(r);
+        r.timer = setTimeout(async () => {
+          r.timer = null;
+          if (authorized && !await authorized) return;
+          if (recovery === r) void connect(r);
+        }, delay);
+        return;
       }
       cancelRecovery();
     } else { closeCurrent();cancelRecovery(); }
@@ -1246,6 +1520,15 @@
   }
   async function publishTrack(c,track,source) {
     const video=track.kind==='video';const p=await request(c,'publish',{kind:track.kind,source,codec:video?'video/H264':'audio/opus',track_id:track.id});
+    if (current !== c) return null;
+    if (source === 'screen' ? !c.screenSession : !canCapture()) return null;
+    if (source !== 'screen' && track.readyState === 'ended') {
+      c.stream.removeTrack(track);
+      reportDevices(c, track.kind);
+      showError((video ? '摄像头' : '麦克风') + '已断开，请重新开启。', track.kind);
+      await request(c, 'unpublish', {publication_id:p.publication.ID});
+      return null;
+    }
     // ontrack maps each subscription by its recvonly transceiver. A sendrecv
     // publication could receive that media instead, leaving its tile blank.
     const init = {direction:'sendonly', streams:[new MediaStream([track])]};
@@ -1267,6 +1550,7 @@
       return await publishTrack(c, track, audio ? 'microphone' : 'camera');
     } catch (err) {
       if (!isMediaRejection(err) || current !== c) throw err;
+      if (!canCapture()) return null;
       c.stream.removeTrack(track);
       track.stop();
       reflectDevice(track.kind, null);
@@ -1283,7 +1567,7 @@
       await request(c, 'unpublish', {publication_id:id});
     } catch (err) {
       const gone = c.snapshot?.Publications?.every(p => p.ID !== id);
-      if (!gone || !err.commandRejected || err.code !== 'operation_failed') throw err;
+      if (!isMediaRejection(err) || (!gone && c.own.has(id))) throw err;
     }
     c.own.delete(id);
     await negotiate(c);
@@ -1369,12 +1653,16 @@
         event.track.onended=()=>{const media=c.media.get(id);if(media){media.remove();c.media.delete(id);}if(current===c&&c.snapshot)render(c.snapshot,c);};
       };
       for (const track of c.stream?.getTracks() || []) {
-        if (track.readyState !== 'ended') await publishDevice(c, track);
+        if (track.readyState !== 'ended' && canCapture()) await publishDevice(c, track);
       }
       if(!c.stream?.getTracks().length)pc.createDataChannel('control');
-      await negotiate(c);if(current!==c)return;c.negotiated=true;if(c.snapshot)render(c.snapshot,c);leave.disabled=false;
+      await negotiate(c);
+      if (current !== c) return;
+      c.negotiated = true;
+      leave.disabled = false;
       mute.disabled = cameraToggle.disabled = !canCapture();
-      share.disabled = !!admission;
+      updateShare(c);
+      reportDevices(c);
       if (roomInfo.get(c.roomID)?.host && c.roomID !== 'default') {
         c.host = true;
         c.recoveredLink = retry?.invite;
@@ -1382,12 +1670,17 @@
         $('open-invites').hidden = false;
         void refreshInvites(c);
       }
+      if (c.snapshot) render(c.snapshot,c);
       watchDevice(c, 'audio');
       watchDevice(c, 'video');
       if(retry){recovery=null;c.recovery=null;const notices=[];if(retry.screenStopped)notices.push('请重新开启屏幕共享');if(retry.hadBridge)notices.push('正在检查先前桥接的清理状态');if(notices.length)showError(`已重新连接；${notices.join('；')}。`);void cleanupRecoveredBridges(retry,c);}state(pc.connectionState==='connected'?'媒体连接正常':'正在建立媒体连接',pc.connectionState==='connected');scheduleSync(c);
     } catch (err) {
       if (c !== current) return;
+      if (admission && c.ticketRequest && err.status === 403) {
+        if (!await checkGrant(c) || c !== current) return;
+      }
       if (admission && (err.roomChanged || (c.ticketRequest && [400,403,404,410].includes(err.status)))) {
+        stopPreview();
         showAdmission('expired', admissionError(err.status || 410));
         err.terminal = true;
         err.message = '入会授权已失效';
@@ -1415,7 +1708,7 @@
     leaveMeeting();
     if (admission) void cancelAdmission(true);
   }
-  leave.addEventListener('click', exitMeeting);
+  leave.addEventListener('click', () => current?.host ? askModeration(current) : exitMeeting());
   $('refresh').addEventListener('click',()=>void connect());
   function reflectDevice(kind, track) {
     const audio = kind === 'audio';
@@ -1433,11 +1726,13 @@
     const track = c.stream?.getTracks().find(t => t.kind === kind);
     inputs[kind].select.disabled = false;
     reflectDevice(kind, track);
+    reportDevices(c);
     if (!track) return;
     track.onended = () => {
       if (current !== c || !c.stream.getTracks().includes(track)) return;
       track.onended = null;
       c.stream.removeTrack(track);
+      reportDevices(c, kind);
       inputs[kind].select.disabled = false;
       void refreshDevices();
       reflectDevice(kind, null);
@@ -1460,16 +1755,18 @@
     if (existing) {
       existing.enabled = !existing.enabled;
       reflectDevice(kind, existing);
+      reportDevices(c);
       return;
     }
     const button = kind === 'audio' ? mute : cameraToggle;
     const input = inputs[kind];
+    const epoch = c.captureEpoch;
     button.disabled = true;
     input.select.disabled = true;
     clearError(kind);
     try {
       const stream = await navigator.mediaDevices.getUserMedia({[kind]:deviceConstraint(input.select.value)});
-      if (c !== current) {
+      if (c !== current || c.captureEpoch !== epoch || !canCapture()) {
         stream.getTracks().forEach(t => t.stop());
         return;
       }
@@ -1477,6 +1774,7 @@
       c.stream ??= new MediaStream([]);
       c.stream.addTrack(track);
       const published = await enqueue(c, async () => {
+        if (epoch !== c.captureEpoch || !canCapture()) return false;
         if (!await publishDevice(c, track)) return false;
         await negotiate(c);
         return true;
@@ -1485,9 +1783,9 @@
       watchDevice(c, kind);
       void refreshDevices();
     } catch (err) {
-      if (c === current) showError(mediaError(kind, err), kind);
+      if (c === current && epoch === c.captureEpoch) showError(mediaError(kind, err), kind);
     } finally {
-      if (c === current) {
+      if (c === current && epoch === c.captureEpoch) {
         button.disabled = false;
         input.select.disabled = false;
       }
@@ -1496,13 +1794,19 @@
   mute.addEventListener('click', () => toggleDevice('audio'));
   cameraToggle.addEventListener('click', () => toggleDevice('video'));
   share.addEventListener('click',async()=>{
-    if (admission) return;
-    const c=current;if(!c||!c.negotiated)return;
-    if(c.screenSession){share.disabled=true;try{await enqueue(c,()=>c.screenSession?.stop());}catch{}finally{if(current===c)share.disabled=false;}return;}
+    const c = current;
+    if (!c?.negotiated || c.sharing || (!c.screenSession && !canShare(c))) return;
+    const epoch = c.shareEpoch;
+    c.sharing = true;
     share.disabled=true;shareAudio.disabled=true;
     clearError('screen');
     try {
-      const withAudio=shareAudio.checked,stream=await navigator.mediaDevices.getDisplayMedia({video:true,audio:withAudio});if(current!==c){stream.getTracks().forEach(t=>t.stop());return;}
+      if (c.screenSession) return await enqueue(c,()=>c.screenSession?.stop());
+      const withAudio=shareAudio.checked,stream=await navigator.mediaDevices.getDisplayMedia({video:true,audio:withAudio});
+      if (current !== c || epoch !== c.shareEpoch || !canShare(c)) {
+        stream.getTracks().forEach(t=>t.stop());
+        return;
+      }
       const video=stream.getVideoTracks()[0],audio=withAudio?stream.getTracks().find(t=>t.kind==='audio'):null;
       if (!video) {
         stream.getTracks().forEach(t=>t.stop());
@@ -1557,10 +1861,11 @@
         }
       }
     } catch (err) {
-      if (current === c) showError(mediaError('screen', err), 'screen');
+      if (current === c && epoch === c.shareEpoch) showError(mediaError('screen', err), 'screen');
     } finally {
       if (current === c) {
-        share.disabled = false;
+        c.sharing = false;
+        updateShare(c);
         shareAudio.disabled = !!c.screenSession;
       }
     }

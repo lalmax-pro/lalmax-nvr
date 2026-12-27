@@ -27,6 +27,7 @@ const (
 	Subscribe    Operation = "subscribe"
 	Unsubscribe  Operation = "unsubscribe"
 	ManageBridge Operation = "manage_bridge"
+	Devices      Operation = "devices"
 )
 
 // Request carries server-side identity and scope to a trusted policy provider.
@@ -148,16 +149,41 @@ func (s *Session) Unpublish(ctx context.Context, id string) error {
 	return s.withPolicy(ctx, Request{Operation: Unpublish, PublicationID: id}, func() error {
 		err := s.room.UnpublishSession(s.scope.ParticipantID, s.generation, id)
 		if err == nil {
-			s.forgetPublicationMappingLocked(id)
-			for key, binding := range s.incoming {
-				if strings.HasPrefix(key, id+"\x00") {
-					binding.cancel()
-				}
-			}
+			s.stopPublicationLocked(id)
 		}
 		return err
 	})
 }
+func (s *Session) stopPublicationLocked(id string) {
+	s.forgetPublicationMappingLocked(id)
+	for key, binding := range s.incoming {
+		if strings.HasPrefix(key, id+"\x00") {
+			binding.cancel()
+		}
+	}
+}
+
+// SetAccess serializes trusted policy changes with publication and incoming
+// track binding. Authorization of subsequent requests stays with the policy.
+func (s *Session) SetAccess(access sfu.ParticipantAccess) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return ErrClosed
+	}
+	removed, err := s.room.SetSessionAccess(s.scope.ParticipantID, s.generation, access)
+	for _, id := range removed {
+		s.stopPublicationLocked(id)
+	}
+	return err
+}
+
+func (s *Session) SetDevices(ctx context.Context, microphone, camera string) error {
+	return s.withPolicy(ctx, Request{Operation: Devices}, func() error {
+		return s.room.SetSessionDevices(s.scope.ParticipantID, s.generation, microphone, camera)
+	})
+}
+
 func (s *Session) Subscribe(ctx context.Context, id string) error {
 	return s.withPolicy(ctx, Request{Operation: Subscribe, PublicationID: id}, func() error { return s.room.SubscribeSession(s.scope.ParticipantID, s.generation, id) })
 }

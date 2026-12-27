@@ -1,0 +1,123 @@
+package sfuinvite
+
+import (
+	"sync"
+	"time"
+)
+
+func (m *meeting) grantFor(r *request) Grant {
+	return Grant{Key: m.Key, UserID: r.user, ID: r.ID, Role: r.Role, Name: r.Name, CanShare: r.CanShare, CaptureRevision: r.captureRevision}
+}
+
+func (s *Store) dispatch(key Key, change func(*meeting) ([]func(), error)) error {
+	s.mu.Lock()
+	m := s.rooms[key]
+	s.mu.Unlock()
+	if m == nil {
+		return ErrGone
+	}
+	m.dispatch.Lock()
+	defer m.dispatch.Unlock()
+	s.mu.Lock()
+	if s.rooms[key] != m {
+		s.mu.Unlock()
+		return ErrGone
+	}
+	m.prune(s.now())
+	notify, err := change(m)
+	s.mu.Unlock()
+	for _, f := range notify {
+		f()
+	}
+	return err
+}
+
+// Attach delivers the current grant and subsequent changes in order. An
+// empty grant terminates the session. The callback may recheck authorization.
+func (s *Store) Attach(key Key, id string, apply func(Grant)) (func(), error) {
+	if apply == nil {
+		return nil, ErrInvalid
+	}
+	var detach func()
+	err := s.dispatch(key, func(m *meeting) ([]func(), error) {
+		r := m.requests[id]
+		if r == nil || r.Status != "approved" {
+			return nil, ErrDenied
+		}
+		if r.apply != nil {
+			return nil, ErrConflict
+		}
+		r.apply = apply
+		detach = sync.OnceFunc(func() {
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			r.apply = nil
+		})
+		return []func(){r.notification(m.grantFor(r))}, nil
+	})
+	return detach, err
+}
+
+func (r *request) notification(g Grant) func() {
+	apply := r.apply
+	return func() { apply(g) }
+}
+
+func (s *Store) Moderate(key Key, owner, id, action string) error {
+	return s.dispatch(key, func(m *meeting) ([]func(), error) {
+		if m.owner != owner {
+			return nil, ErrDenied
+		}
+		r := m.requests[id]
+		if r == nil {
+			return nil, ErrGone
+		}
+		if m.hosts == 0 || r.Status != "approved" || r.apply == nil {
+			return nil, ErrConflict
+		}
+		if action == "remove" {
+			return m.removeAccount(r.user, s.now()), nil
+		}
+		before := m.grantFor(r)
+		switch action {
+		case "viewer":
+			if r.Role != "viewer" {
+				r.captureRevision++
+			}
+			r.Role = "viewer"
+			r.CanShare = false
+		case "member":
+			r.Role = "member"
+		case "allow_share", "revoke_share":
+			if r.Role != "member" {
+				return nil, ErrConflict
+			}
+			r.CanShare = action == "allow_share"
+		default:
+			return nil, ErrInvalid
+		}
+		after := m.grantFor(r)
+		if before == after {
+			return nil, nil
+		}
+		return []func(){r.notification(after)}, nil
+	})
+}
+
+func (m *meeting) removeAccount(user int64, now time.Time) []func() {
+	if m.blocked == nil {
+		m.blocked = make(map[int64]bool)
+	}
+	m.blocked[user] = true
+	var notify []func()
+	for _, r := range m.requests {
+		if r.user != user || (r.Status != "approved" && r.Status != "pending") {
+			continue
+		}
+		r.finish("removed", now)
+		if r.apply != nil {
+			notify = append(notify, r.notification(Grant{}))
+		}
+	}
+	return notify
+}

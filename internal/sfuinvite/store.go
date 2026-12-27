@@ -43,11 +43,13 @@ type Invitation struct {
 	ExpiresAt time.Time `json:"expires_at"`
 }
 type Application struct {
-	ID        string    `json:"id"`
-	Name      string    `json:"name"`
-	Status    string    `json:"status"`
-	Role      string    `json:"role,omitempty"`
-	CreatedAt time.Time `json:"created_at"`
+	ID         string    `json:"id"`
+	Name       string    `json:"name"`
+	Status     string    `json:"status"`
+	Role       string    `json:"role,omitempty"`
+	CanShare   bool      `json:"can_share,omitempty"`
+	HostOnline bool      `json:"host_online"`
+	CreatedAt  time.Time `json:"created_at"`
 }
 type Queue struct {
 	ExpiresAt *time.Time    `json:"expires_at,omitempty"`
@@ -56,8 +58,10 @@ type Queue struct {
 }
 type Grant struct {
 	Key
-	UserID         int64
-	Role, Name, ID string
+	UserID          int64
+	Role, Name, ID  string
+	CanShare        bool
+	CaptureRevision uint64
 }
 
 type meeting struct {
@@ -67,12 +71,16 @@ type meeting struct {
 	digest   [32]byte
 	expiry   time.Time
 	requests map[string]*request
+	blocked  map[int64]bool
+	dispatch sync.Mutex
 }
 type request struct {
 	Application
-	user   int64
-	client [32]byte
-	until  time.Time
+	user            int64
+	client          [32]byte
+	until           time.Time
+	apply           func(Grant)
+	captureRevision uint64
 }
 
 // The room manager bounds meetings and removes them on close or idle collection.
@@ -162,6 +170,7 @@ func randomHex(size int) string {
 
 func (m *meeting) revoke(now time.Time) {
 	m.expiry = time.Time{}
+	m.blocked = nil
 	m.digest = [32]byte{}
 	for _, r := range m.requests {
 		if r.Status == "pending" {
@@ -226,6 +235,7 @@ func (s *Store) Preview(token string) (Room, error) {
 func (r *request) finish(status string, now time.Time) {
 	r.Status = status
 	r.Role = ""
+	r.CanShare = false
 	r.until = now.Add(resultTTL)
 }
 
@@ -240,6 +250,11 @@ func (m *meeting) prune(now time.Time) {
 			delete(m.requests, id)
 		}
 	}
+}
+
+func (m *meeting) application(a Application) Application {
+	a.HostOnline = m.hosts > 0
+	return a
 }
 
 func (s *Store) Queue(key Key, owner string) (Queue, error) {
@@ -258,7 +273,7 @@ func (s *Store) Queue(key Key, owner string) (Queue, error) {
 	}
 	for _, r := range m.requests {
 		if r.Status == "pending" {
-			q.Pending = append(q.Pending, r.Application)
+			q.Pending = append(q.Pending, m.application(r.Application))
 		}
 	}
 	sort.Slice(q.Pending, func(i, j int) bool { return q.Pending[i].CreatedAt.Before(q.Pending[j].CreatedAt) })
@@ -282,6 +297,9 @@ func (s *Store) Apply(token string, userID int64, name, client string) (Applicat
 	if err != nil {
 		return Application{}, err
 	}
+	if m.blocked[userID] {
+		return Application{}, ErrDenied
+	}
 	m.prune(now)
 	digest := sha256.Sum256([]byte(client))
 	count := 0
@@ -291,7 +309,7 @@ func (s *Store) Apply(token string, userID int64, name, client string) (Applicat
 		}
 		count++
 		if r.client == digest && (r.Status == "pending" || r.Status == "approved") {
-			return r.Application, nil
+			return m.application(r.Application), nil
 		}
 	}
 	if m.hosts == 0 {
@@ -306,7 +324,7 @@ func (s *Store) Apply(token string, userID int64, name, client string) (Applicat
 	}
 	a := Application{ID: randomHex(16), Name: name, Status: "pending", CreatedAt: now}
 	m.requests[a.ID] = &request{Application: a, user: userID, client: digest, until: until}
-	return a, nil
+	return m.application(a), nil
 }
 
 func (s *Store) Decide(key Key, owner, id, decision string) error {
@@ -368,11 +386,11 @@ func (s *Store) applicant(id string, userID int64, client string) (*meeting, *re
 func (s *Store) Status(id string, userID int64, client string) (Application, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	_, r, err := s.applicant(id, userID, client)
+	m, r, err := s.applicant(id, userID, client)
 	if err != nil {
 		return Application{}, err
 	}
-	return r.Application, nil
+	return m.application(r.Application), nil
 }
 
 func (s *Store) Cancel(id string, userID int64, client string) error {
@@ -393,7 +411,7 @@ func (s *Store) grant(m *meeting, r *request) (Grant, error) {
 		return Grant{}, ErrDenied
 	}
 	r.until = s.now().Add(grantIdleTTL)
-	return Grant{Key: m.Key, UserID: r.user, ID: r.ID, Role: r.Role, Name: r.Name}, nil
+	return m.grantFor(r), nil
 }
 
 func (s *Store) Admit(id string, userID int64, client string) (Grant, error) {

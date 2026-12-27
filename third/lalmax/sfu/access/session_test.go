@@ -114,3 +114,58 @@ func TestSubscriberPermissionsAndReplacedSession(t *testing.T) {
 		t.Fatal("stale session removed replacement")
 	}
 }
+
+func TestAccessChangePreservesSubscriptionsAndChecksGeneration(t *testing.T) {
+	ctx := t.Context()
+	r, _ := sfu.NewManager().Create(sfu.Key{Namespace: "n", ID: "meeting"}, 0)
+	p := &policy{deny: map[Operation]bool{}}
+	peer, err := JoinRoom(ctx, r, p, "a", sfu.Participant{ID: "p"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer peer.Close()
+	other, err := JoinRoom(ctx, r, p, "b", sfu.Participant{ID: "other"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close()
+	camera, err := other.Publish(ctx, "video", "camera", "video/H264")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := peer.Subscribe(ctx, camera.ID); err != nil {
+		t.Fatal(err)
+	}
+	screen, err := peer.PublishMapped(ctx, "video", "screen", "video/H264", "screen-track")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := other.Subscribe(ctx, screen.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := peer.SetAccess(sfu.ParticipantAccess{Role: "viewer"}); err != nil {
+		t.Fatal(err)
+	}
+	snap := r.Snapshot()
+	if len(snap.Publications) != 1 || snap.Publications[0].ID != camera.ID || len(snap.Subscriptions) != 1 || snap.Subscriptions[0].ParticipantID != "p" {
+		t.Fatalf("wrong tracks after downgrade: %+v", snap)
+	}
+	if err := peer.SetAccess(sfu.ParticipantAccess{Role: "member", CanPublish: true, CanShare: true}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := peer.PublishMapped(ctx, "video", "screen", "video/H264", "screen-track"); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Leave("p"); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Join(sfu.Participant{ID: "p"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := peer.SetAccess(sfu.ParticipantAccess{Role: "viewer"}); !errors.Is(err, sfu.ErrStaleSession) {
+		t.Fatalf("stale role: %v", err)
+	}
+	if err := peer.SetDevices(ctx, "on", "off"); !errors.Is(err, sfu.ErrStaleSession) {
+		t.Fatalf("stale devices: %v", err)
+	}
+}

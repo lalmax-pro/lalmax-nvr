@@ -46,6 +46,9 @@ type Handler struct {
 	CheckOrigin          func(*http.Request) bool
 	NewNegotiator        NegotiatorFactory
 	NewSessionNegotiator SessionNegotiatorFactory
+	EnableDevices        bool
+	// OnConnect binds the upgraded connection to application state before the first snapshot.
+	OnConnect func(*access.Session) (detach func(), err error)
 }
 type command struct {
 	ID            string `json:"id"`
@@ -56,6 +59,8 @@ type command struct {
 	PublicationID string `json:"publication_id"`
 	TrackID       string `json:"track_id"`
 	SDP           string `json:"sdp"`
+	Microphone    string `json:"microphone"`
+	Camera        string `json:"camera"`
 }
 type response struct {
 	Type        string           `json:"type"`
@@ -64,6 +69,10 @@ type response struct {
 	Publication *sfu.Publication `json:"publication,omitempty"`
 	Snapshot    *sfu.Snapshot    `json:"snapshot,omitempty"`
 	SDP         string           `json:"sdp,omitempty"`
+}
+
+func validDeviceState(state string) bool {
+	return state == "on" || state == "off" || state == "muted" || state == "disconnected"
 }
 
 // ServeHTTP requires explicit authentication, authorization, visibility filter
@@ -120,6 +129,15 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer conn.Close()
+	if h.OnConnect != nil {
+		detach, err := h.OnConnect(session)
+		if err != nil {
+			return
+		}
+		if detach != nil {
+			defer detach()
+		}
+	}
 	conn.SetReadLimit(131072)
 	var negotiator Negotiator
 	defer func() {
@@ -177,6 +195,14 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			reply.Error = "invalid_request"
 		} else {
 			switch c.Type {
+			case "devices":
+				if !h.EnableDevices {
+					reply.Error = "unsupported_command"
+				} else if !validDeviceState(c.Microphone) || !validDeviceState(c.Camera) {
+					reply.Error = "invalid_request"
+				} else {
+					err = session.SetDevices(ctx, c.Microphone, c.Camera)
+				}
 			case "offer":
 				if h.NewNegotiator == nil && h.NewSessionNegotiator == nil {
 					reply.Error = "unsupported_command"

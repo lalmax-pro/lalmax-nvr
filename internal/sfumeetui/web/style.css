@@ -389,7 +389,8 @@ h1 svg { color: var(--color-primary); }
 
 /* Invited accounts have a single destination and no room management. */
 html:not([data-admission]) #admission,
-[data-admission] :is(#room-actions, #nvr-room-controls, #open-bridges, #bridge-panel, #share, .check),
+[data-admission] :is(#room-actions, #nvr-room-controls, #open-bridges, #bridge-panel),
+[data-admission]:not([data-share="allowed"]) :is(#share, .check),
 [data-admission]:not([data-admission="approved"]) #join,
 [data-admission]:not([data-role="member"]) :is(.preview-stage, #device-home, #open-devices, #mute, #camera-toggle) {
   display: none !important;
@@ -420,10 +421,24 @@ html:not([data-admission]) #admission,
 #invite-qr { width: 192px; max-width: 100%; place-self: center; border-radius: var(--radius-md); }
 #invite-revoke { color: var(--color-danger); width: 100%; margin-top: 8px; }
 @media (max-width: 680px) {
-  #drawer:has(#panel-invites:not([hidden])) {
+  [data-mode="nvr"][data-phase="call"] .workspace {
+    padding-bottom: calc(72px + env(safe-area-inset-bottom));
+  }
+  [data-mode="nvr"][data-phase="call"] .controls {
+    position: fixed;
+    inset: auto 0 0;
+    z-index: 5;
+    flex-wrap: nowrap;
+    border-top: 1px solid var(--border);
+  }
+  [data-mode="nvr"][data-phase="call"] #drawer {
     bottom: calc(76px + env(safe-area-inset-bottom));
     max-height: min(64svh, 100svh - var(--header-height) - 86px - env(safe-area-inset-bottom));
   }
+}
+@media (max-width: 380px) {
+  .controls:has(#enable-audio:not([hidden])) #leave span { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); }
+  .controls:has(#enable-audio:not([hidden])) button { min-width: 38px; }
 }
 @media (max-width: 620px) {
   #open-bridges span { display: none; }
@@ -433,3 +448,40 @@ html:not([data-admission]) #admission,
   .topbar:has(#open-invites:not([hidden])) h1 svg { display: none; }
   #open-invites { padding-inline: 6px; }
 }
+
+#member-queue:not(:empty) { padding-bottom: 16px; margin-bottom: 16px; border-bottom: 1px solid var(--border); }
+#member-status:not(:empty), #approval-queue p { margin-top: 6px; }
+.member-card { padding-block: 14px; border-bottom: 1px solid var(--border); }
+.member-identity { display: flex; align-items: center; gap: 10px; overflow-wrap: anywhere; }
+.member-avatar {
+  display: grid;
+  flex: none;
+  width: 36px;
+  height: 36px;
+  place-items: center;
+  color: var(--accent);
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--accent) 14%, var(--bg-elevated));
+  font-size: 16px;
+}
+.member-identity small { display: block; font-variant-numeric: tabular-nums; }
+.member-card p { margin-top: 8px; font-size: 12px; }
+.member-card summary, .member-actions button { font-size: 12px; min-height: 34px; padding-inline: 8px; }
+.member-card summary { margin-top: 10px; gap: 8px; }
+.member-card summary::after { content: "⌄"; }
+.member-card details[open] summary::after { transform: rotate(180deg); }
+.member-actions, .dialog-actions { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 10px; }
+.member-actions [data-action="remove"], #end-meeting { color: var(--color-danger); }
+#moderation-dialog {
+  width: min(420px, 100vw - 32px);
+  padding: 22px;
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+}
+#moderation-dialog::backdrop { background: rgb(0 0 0 / 56%); }
+#moderation-title { font-size: 18px; margin: 0 0 10px; }
+#moderation-message { line-height: 1.7; color: var(--text-body); }
+.dialog-actions { margin-top: 20px; justify-content: flex-end; }
+#moderation-confirm { color: white; background: #be3037; border-color: transparent; }

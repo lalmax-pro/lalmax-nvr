@@ -77,6 +77,12 @@ func TestWebSocketControlAndFilteredSnapshots(t *testing.T) {
 	}
 	defer viewer.Close()
 	_ = readType(t, viewer, "snapshot")
+	if err = viewer.WriteJSON(command{ID: "disabled", Type: "devices", Microphone: "off", Camera: "off"}); err != nil {
+		t.Fatal(err)
+	}
+	if result := readType(t, viewer, "result"); result.Error != "unsupported_command" {
+		t.Fatalf("devices enabled unexpectedly: %+v", result)
+	}
 	if err = viewer.WriteJSON(command{ID: "deny", Type: "publish", Kind: "audio", Source: "microphone", Codec: "audio/opus"}); err != nil {
 		t.Fatal(err)
 	}

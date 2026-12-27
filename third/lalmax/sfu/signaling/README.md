@@ -12,7 +12,10 @@ Client commands are JSON with a nonempty `id` and a `type`:
 
 - `publish`: `kind`, `source`, `codec`, and optional `track_id` (the client WebRTC track ID).
 - `unpublish`, `subscribe`, `unsubscribe`: `publication_id`.
+- `devices` (when `EnableDevices` is set) accepts `microphone` and `camera`, each one of `on`, `off`, `muted`, or `disconnected`. The authenticated participant reports its own capture state. These hints do not grant publish access or establish that a track exists.
 - `offer`: `sdp`, an initial fully gathered SDP offer (at most 64 KiB). When a trusted negotiator factory is configured, the result contains the fully gathered SDP answer in `sdp`. Client-initiated offer/answer renegotiation is supported on the same connection. Trickle ICE and ICE restart are not yet validated.
+
+An optional `OnConnect` hook binds application state to the current session after the WebSocket upgrade and before the first frame. The returned cleanup function runs when the connection ends. The NVR uses this hook to withdraw unauthorized publications and update the room snapshot when the host changes a participant’s permissions. `Session.SetAccess` synchronizes these changes with publishing. The application policy must still check each new publication. NVR snapshots mark the recipient with `Self` and report `Role`, `CanShare`, `Microphone` and `Camera`. Each downgrade increments `CaptureRevision`. If it changes across a reconnect, the client discards retained capture tracks even if the host has since restored publishing permission.
 
 Replies have `type: "result"`, the original `id`, and either `publication` for successful publish or `error` for failure. No error details from policy providers are returned. The server limits incoming messages and write time; production deployment must also supply connection admission limits, idle timeouts, authentication, revocation and secure transport.
 
