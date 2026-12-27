@@ -698,7 +698,12 @@
 
   function closeCurrent() {
     const c = current; current = null;clearNetworkStats();
-    if (c) stopActivity(c);
+    if (c) {
+      stopActivity(c);
+      c.observer?.disconnect();
+      clearTimeout(c.visibilityTimer);
+      clearError('capacity');
+    }
     if (c && !c.recovery) showCall(false);
     if (c) {
       if (c.host) {
@@ -741,7 +746,11 @@
       const subscribed = c.subscribed.has(p.ID);
       const failed = c.failedSubscriptions.has(p.ID);
       const action = subscribed ? '取消订阅' : '订阅';
-      const requested = !c.disabledTracks.has(p.ID);
+      const requested = c.desired.has(p.ID);
+      const paused = p.RTPReady && !requested && !c.disabledTracks.has(p.ID);
+      if (paused && !failed) detail.textContent += ' · 按需暂停';
+      if (c.manualTracks.has(p.ID) && subscribed) detail.textContent += ' · 手动订阅';
+      if (c.failedSubscriptions.get(p.ID) === 'subscription_limit') detail.textContent += ' · 订阅已达上限';
       const pending = !failed && subscribed !== requested;
       if (failed) {
         detail.textContent += ' · ' + action + '失败';
@@ -757,10 +766,14 @@
       button.addEventListener('click', () => {
         if (current !== c || button.disabled) return;
         c.failedSubscriptions.delete(p.ID);
-        if (subscribed) c.disabledTracks.add(p.ID);
-        else c.disabledTracks.delete(p.ID);
-        renderTracks(snapshot,c,participants);
-        scheduleSync(c);
+        if (subscribed) {
+          c.disabledTracks.add(p.ID);
+          c.manualTracks.delete(p.ID);
+        } else {
+          c.disabledTracks.delete(p.ID);
+          if (p.Kind === 'video') c.manualTracks.add(p.ID);
+        }
+        refreshDemand(c);
       });
       row.append(info,button);
       (destinations.get(p.ParticipantID) || trackList).append(row);
@@ -1432,6 +1445,7 @@
     if (!main && viewState.layout === 'focus') {
       main = views.find(v => v.available && !v.self) || views.find(v => v.available) || views[0];
     }
+    c.mainVideo = main?.publication;
     const layout = main ? 'focus' : 'grid';
     tiles.setAttribute('data-layout', layout);
     $('layout-grid').setAttribute('aria-pressed', String(layout === 'grid'));
@@ -1452,7 +1466,7 @@
       viewState.layout = layout;
       viewState.pin = null;
       viewState.ignoredScreen = layout === 'grid' ? [...current.tileViews.values()].find(v => v.screen)?.key : null;
-      updateView(current);
+      refreshDemand(current);
     });
   }
 
@@ -1467,9 +1481,10 @@
     pin.addEventListener('click', () => {
       if (current !== c || !c.tileViews.has(key)) return;
       viewState.pin = viewState.pin === key ? null : key;
-      updateView(c);
+      refreshDemand(c);
     });
     tiles.append(tile);
+    c.observer?.observe(tile);
     return {tile, pin, key, screen};
   }
 
@@ -1537,7 +1552,11 @@
         next.set(key, view);
       }
     });
-    c.tileViews?.forEach((view,key) => { if (!next.has(key)) view.tile.remove(); });
+    c.tileViews?.forEach((view,key) => {
+      if (next.has(key)) return;
+      c.observer?.unobserve(view.tile);
+      view.tile.remove();
+    });
     c.tileViews = next;
     updateView(c);
   }
@@ -1546,10 +1565,12 @@
     // NVR bridge workers use reserved IDs and are not meeting participants.
     const members = [...(snapshot.Participants || [])].filter(p=>!nvrMode||!p.ID.startsWith('bridge_')).sort((a,b)=>a.ID.localeCompare(b.ID));
     const publications = [...(snapshot.Publications || [])].sort((a,b)=>a.ID.localeCompare(b.ID));
+    renderTiles(c, members, publications);
+    c.desired = desiredSubscriptions(c);
     renderTracks(snapshot,c,members);
+    renderDemand(c);
     if(nvrMode && !admission) renderBridgeTracks(snapshot,c);
     $('member-count').textContent = `${members.length} 人在线`;
-    renderTiles(c, members, publications);
     paintActivity(c);
   }
   function canShare(c) {
@@ -1659,8 +1680,8 @@
           c.snapshot = msg.snapshot;
           applyMemberState(c, msg.snapshot.Participants?.find(p=>p.Self));
           const ids = new Set((msg.snapshot.Publications || []).map(p => p.ID));
-          for (const tracks of [c.disabledTracks, c.failedSubscriptions]) {
-            for (const id of tracks) if (!ids.has(id)) tracks.delete(id);
+          for (const tracks of [c.disabledTracks, c.manualTracks, c.failedSubscriptions]) {
+            for (const id of tracks.keys()) if (!ids.has(id)) tracks.delete(id);
           }
           render(msg.snapshot,c);
           if (!initialized) {
@@ -1707,7 +1728,7 @@
   function fail(c,err,connectionLost=false) {
     if(current!==c || c.ending)return;
     if((c.recovery||(c.negotiated&&c.snapshot?.Generation&&(connectionLost||c.ws?.readyState!==WebSocket.OPEN))) && !err.terminal) {
-      const r=c.recovery||{stream:c.stream,roomID:c.roomID,generation:c.snapshot.Generation,disabledTracks:new Set(c.disabledTracks),attempt:0,screenStopped:!!c.screen,hadBridge:nvrMode&&c.bridges.size>0,bridgeCleanup:nvrMode?[...c.bridges.values()].map(bridge=>({context:c,bridge})):[]};
+      const r=c.recovery||{stream:c.stream,roomID:c.roomID,generation:c.snapshot.Generation,disabledTracks:new Set(c.disabledTracks),manualTracks:new Set(c.manualTracks),attempt:0,screenStopped:!!c.screen,hadBridge:nvrMode&&c.bridges.size>0,bridgeCleanup:nvrMode?[...c.bridges.values()].map(bridge=>({context:c,bridge})):[]};
       if (c.host) r.invite = c.link;
       c.stream=null;c.recovery=r;closeCurrent();recovery=r;
       if(r.attempt<3){
@@ -1732,6 +1753,84 @@
     const next=c.queue.then(async()=>{if(current!==c)throw new Error('连接已关闭');return work();});
     c.queue=next.catch(err=>fail(c,err));return next;
   }
+  function refreshDemand(c) {
+    if (current !== c || !c.snapshot) return;
+    render(c.snapshot,c);
+    scheduleSync(c);
+  }
+
+  function watchVisibility(c) {
+    if (typeof IntersectionObserver !== 'function') return;
+    c.visible = new WeakSet();
+    const pending = new Map();
+    c.observer = new IntersectionObserver(entries => {
+      if (current !== c) return;
+      for (const entry of entries) {
+        pending.set(entry.target, entry.isIntersecting && entry.intersectionRatio >= 0.1);
+      }
+      clearTimeout(c.visibilityTimer);
+      c.visibilityTimer = setTimeout(() => {
+        let changed = false;
+        for (const [tile, visible] of pending) {
+          if (c.visible.has(tile) === visible) continue;
+          if (visible) c.visible.add(tile);
+          else c.visible.delete(tile);
+          changed = true;
+        }
+        pending.clear();
+        if (changed) refreshDemand(c);
+      }, 240);
+    }, {threshold:0.1});
+  }
+
+  document.addEventListener?.('visibilitychange', () => {
+    if (current) refreshDemand(current);
+  });
+
+  function desiredSubscriptions(c) {
+    const {Publications,Participants,SubscriptionLimit} = c.snapshot;
+    const ready = (Publications || []).filter(p => p.RTPReady && !c.own.has(p.ID) && !c.disabledTracks.has(p.ID));
+    const desired = new Map(ready.filter(p => p.Kind === 'audio').map(p => [p.ID,p]));
+    const share = SubscriptionLimit ? Math.floor(SubscriptionLimit / Math.max(1,Participants?.length || 0)) : Infinity;
+    const budget = Math.max(0, Math.min(8, share - desired.size));
+    const visible = new Set();
+    for (const view of c.tileViews.values()) {
+      if (!c.visible || c.visible.has(view.tile)) visible.add(view.publication);
+    }
+    const rank = p => {
+      if (c.manualTracks.has(p.ID)) return 0;
+      if (document.hidden) return Infinity;
+      if (p.ID === c.mainVideo) return 1;
+      if (p.Source === 'screen') return 2;
+      return visible.has(p.ID) ? 3 : Infinity;
+    };
+    const videos = ready.filter(p => p.Kind === 'video' && rank(p) < Infinity);
+    videos.sort((a,b) => rank(a)-rank(b) || Number(c.subscribed.has(b.ID))-Number(c.subscribed.has(a.ID)) || a.ParticipantID.localeCompare(b.ParticipantID));
+    let selected = 0;
+    for (const p of videos) {
+      if (selected >= budget && rank(p) > 1) break;
+      desired.set(p.ID,p);
+      selected++;
+    }
+    return desired;
+  }
+
+  function renderDemand(c) {
+    const paused = new Set();
+    for (const p of c.snapshot.Publications || []) {
+      if (p.Kind === 'video' && p.RTPReady && !c.own.has(p.ID) && !c.disabledTracks.has(p.ID) &&
+          !c.desired.has(p.ID) && !c.failedSubscriptions.has(p.ID)) paused.add(p.ID);
+    }
+    for (const view of c.tileViews.values()) {
+      if (view.publication && paused.has(view.publication)) view.caption.textContent = view.label + ' · 按需暂停';
+    }
+    const status = $('subscription-status');
+    status.hidden = !paused.size;
+    status.textContent = paused.size ? `${paused.size} 路视频按需暂停。固定画面可优先观看，也可在轨道列表手动订阅。` : '';
+    if ([...c.failedSubscriptions.values()].includes('subscription_limit')) showError('房间订阅已达上限，部分媒体未接收。请在成员面板重试。','capacity');
+    else clearError('capacity');
+  }
+
   function scheduleSync(c) {
     if(!c.negotiated||current!==c)return;c.syncPending=true;if(c.syncRunning)return;c.syncRunning=true;
     void enqueue(c,async()=>{while(c.syncPending&&current===c){c.syncPending=false;await syncSubscriptions(c);}}).finally(()=>{c.syncRunning=false;if(c.syncPending&&current===c)scheduleSync(c);}).catch(()=>{});
@@ -1745,20 +1844,18 @@
       await request(c, action, {publication_id:id});
       return true;
     } catch (err) {
-      if (!isMediaRejection(err)) throw err;
+      if (!isMediaRejection(err) && err.code !== 'subscription_limit') throw err;
       if (!c.snapshot.Publications?.some(p => p.ID === id)) return action === 'unsubscribe';
-      c.failedSubscriptions.add(id);
+      c.failedSubscriptions.set(id, err.code);
       return false;
     }
   }
   async function syncSubscriptions(c) {
-    const desired = new Map((c.snapshot?.Publications || [])
-      .filter(p => p.RTPReady && !c.own.has(p.ID) && !c.disabledTracks.has(p.ID))
-      .map(p => [p.ID,p]));
     let changed = false;
     for (const [id,entry] of c.subscribed) {
-      if (desired.has(id)) continue;
-      if (!await requestSubscription(c, 'unsubscribe', id)) continue;
+      if (c.desired.has(id)) continue;
+      const published = c.snapshot.Publications?.some(p => p.ID === id);
+      if (published && !await requestSubscription(c, 'unsubscribe', id)) continue;
       entry.transceiver.stop();
       c.subscribed.delete(id);
       c.media.get(id)?.remove();
@@ -1766,15 +1863,25 @@
       changed = true;
     }
     if (changed) await negotiate(c);
-    for (const [id,p] of desired) {
-      if (c.subscribed.has(id)) continue;
+    for (const [id,p] of c.desired) {
+      if (!c.desired.has(id) || c.subscribed.has(id)) continue;
       if (!await requestSubscription(c, 'subscribe', id)) continue;
       const transceiver = c.pc.addTransceiver(p.Kind,{direction:'recvonly'});
       if (p.Kind === 'video') preferH264(transceiver);
       c.subscribed.set(id,{transceiver});
       await negotiate(c);
     }
-    if (c.snapshot) render(c.snapshot,c);
+    if (current !== c) return;
+    const focus = c.subscribed.has(c.mainVideo) ? c.mainVideo : '';
+    if (focus !== (c.sentFocus || '')) {
+      try {
+        await request(c,'video_focus',{publication_id:focus});
+        c.sentFocus = focus;
+      } catch (err) {
+        if (!err.commandRejected) throw err;
+      }
+    }
+    if (current === c && c.snapshot) render(c.snapshot,c);
   }
   async function publishTrack(c,track,source) {
     const video=track.kind==='video';const p=await request(c,'publish',{kind:track.kind,source,codec:video?'video/H264':'audio/opus',track_id:track.id});
@@ -1841,7 +1948,9 @@
     showCall(true);
     leave.disabled = false;
     $('room-actions').open = false;
-    const c={pending:new Map(),requestID:0,subscribed:new Map(),failedSubscriptions:new Set(),own:new Map(),media:new Map(),disabledTracks:new Set(retry?.disabledTracks||[]),bridges:new Map(),queue:Promise.resolve(),negotiated:false,syncPending:false,syncRunning:false,disconnectTimer:null,recovery:retry,roomID:retry?.roomID,deviceSelection:{audio:micDevice.value,video:cameraDevice.value}};current=c;if(retry){c.stream=retry.stream;leave.disabled=false;}if(nvrMode)updateRoomControls();
+    const c={pending:new Map(),requestID:0,subscribed:new Map(),failedSubscriptions:new Map(),manualTracks:new Set(retry?.manualTracks),own:new Map(),media:new Map(),disabledTracks:new Set(retry?.disabledTracks||[]),bridges:new Map(),queue:Promise.resolve(),negotiated:false,syncPending:false,syncRunning:false,disconnectTimer:null,recovery:retry,roomID:retry?.roomID,deviceSelection:{audio:micDevice.value,video:cameraDevice.value}};
+    watchVisibility(c);
+    current=c;if(retry){c.stream=retry.stream;leave.disabled=false;}if(nvrMode)updateRoomControls();
     try {
       if(!nvrMode){const login=await fetch('/session',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({token:token.value})});if(!login.ok)throw new Error('访问口令无效，请检查终端中的口令');if(current!==c)return;}
       if(retry&&c.stream)for(const track of c.stream.getTracks())if(track.readyState==='ended')c.stream.removeTrack(track);
@@ -1908,7 +2017,12 @@
             $('enable-audio').hidden = false;
           });}
         else {const video=document.createElement('video');video.autoplay=true;video.muted=true;video.playsInline=true;video.srcObject=new MediaStream([event.track]);c.media.set(id,video);if(c.snapshot)render(c.snapshot,c);}
-        event.track.onended=()=>{const media=c.media.get(id);if(media){media.remove();c.media.delete(id);}if(current===c&&c.snapshot)render(c.snapshot,c);};
+        event.track.onended=()=>{
+          if (c.subscribed.get(id)?.transceiver !== event.transceiver) return;
+          c.media.get(id)?.remove();
+          c.media.delete(id);
+          if (current === c && c.snapshot) render(c.snapshot,c);
+        };
       };
       for (const track of c.stream?.getTracks() || []) {
         if (track.readyState !== 'ended' && canCapture()) await publishDevice(c, track);
