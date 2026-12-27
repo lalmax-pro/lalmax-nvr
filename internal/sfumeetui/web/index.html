@@ -15,6 +15,7 @@
       <g id="mic-off-icon"><path d="m2 2 20 20M9 9v3a3 3 0 0 0 5.1 2.1M9 4.8a3 3 0 0 1 6 .2v5m-10 0v2a7 7 0 0 0 11.95 4.95M19 10v2a7 7 0 0 1-.15 1.45M12 19v3"/></g>
       <g id="camera-icon"><rect x="2" y="5" width="14" height="14" rx="2"/><path d="m16 10 6-4v12l-6-4"/></g>
       <g id="camera-off-icon"><path d="m2 2 20 20M5 5H4a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-1M10 5h4a2 2 0 0 1 2 2v3l6-4v12l-3-2"/></g>
+      <g id="pin-icon"><path d="m15 3 6 6m-1-1-6 6-1 5-8-8 5-1 6-6m-7 11-6 6"/></g>
       <g id="reload-icon"><path d="M21 10a9 9 0 0 0-15.35-4.35L3 8m0-5v5h5m-5 6a9 9 0 0 0 15.35 4.35L21 16m0 5v-5h-5"/></g>
       <g id="enter-icon"><path d="M14 3h5a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-5M3 12h12m-5-5 5 5-5 5"/></g>
     </defs>
@@ -72,13 +73,29 @@
               <button id="nvr-room-close" type="button" disabled>关闭当前房间</button>
             </div>
           </details>
-          <div class="call">
+          <div class="call meeting-info">
             <h2 id="room-title">本地会议</h2>
-            <p><span id="member-count">0 人在线</span><span id="room-description">本地房间 · Opus / H.264</span></p>
+            <p><span id="member-count">0 人在线</span><span id="room-description">本地房间 · Opus / H.264</span><span id="view-hint" role="status"></span></p>
           </div>
           <button id="open-network" type="button" class="call ghost" aria-expanded="false" aria-controls="panel-network" aria-label="网络诊断" title="网络诊断">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20v-2m5 2v-7m5 7V8m5 12V3"/></svg>
             <span id="connection-badge"><span>未连接</span></span>
+          </button>
+          <div class="call layouts" role="group" aria-label="画面布局">
+            <button id="layout-grid" type="button" title="宫格" aria-label="宫格" aria-pressed="true" aria-controls="tiles">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>
+              <span>宫格</span>
+            </button>
+            <button id="layout-focus" type="button" title="主画面" aria-label="主画面" aria-pressed="false" aria-controls="tiles">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="4" width="13" height="16" rx="1"/><rect x="18" y="4" width="4" height="6" rx="1"/><rect x="18" y="14" width="4" height="6" rx="1"/></svg>
+              <span>主画面</span>
+            </button>
+          </div>
+          <button id="view-fullscreen" type="button" class="call ghost icon" aria-label="全屏" title="全屏 (F)" aria-keyshortcuts="F" aria-pressed="false">
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path class="expand" d="M3 9V3h6m6 0h6v6m0 6v6h-6m-6 0H3v-6"/>
+              <path class="collapse" d="M3 9h6V3m6 0v6h6m0 6h-6v6m-6 0v-6H3"/>
+            </svg>
           </button>
         </div>
 
@@ -159,12 +176,12 @@
         <p id="error" role="alert" hidden></p>
         <div class="call controls" role="group" aria-label="会议控制">
           <button id="enable-audio" type="button" hidden>启用声音</button>
-          <button id="mute" type="button" disabled aria-pressed="false">
+          <button id="mute" type="button" title="麦克风 (M)" aria-keyshortcuts="M" disabled aria-pressed="false">
             <svg class="active" viewBox="0 0 24 24" aria-hidden="true"><use href="#mic-icon"/></svg>
             <svg class="inactive" viewBox="0 0 24 24" aria-hidden="true"><use href="#mic-off-icon"/></svg>
             <span id="mute-label">静音</span>
           </button>
-          <button id="camera-toggle" type="button" disabled aria-pressed="false">
+          <button id="camera-toggle" type="button" title="摄像头 (V)" aria-keyshortcuts="V" disabled aria-pressed="false">
             <svg class="active" viewBox="0 0 24 24" aria-hidden="true"><use href="#camera-icon"/></svg>
             <svg class="inactive" viewBox="0 0 24 24" aria-hidden="true"><use href="#camera-off-icon"/></svg>
             <span id="camera-toggle-label">关闭视频</span>
@@ -173,7 +190,7 @@
             <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8m-4-4v4m0-7V6m-4 4 4-4 4 4"/></svg>
             <span id="share-label">共享屏幕</span>
           </button>
-          <button id="open-tracks" type="button" aria-expanded="false" aria-controls="panel-tracks">
+          <button id="open-tracks" type="button" title="成员 (P)" aria-keyshortcuts="P" aria-expanded="false" aria-controls="panel-tracks">
             <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="7" r="4"/><path d="M2 21v-2a4 4 0 0 1 4-4h6a4 4 0 0 1 4 4v2M16 3.5a4 4 0 0 1 0 7M22 21v-2a4 4 0 0 0-3-3.87"/></svg>
             <span>成员</span>
           </button>

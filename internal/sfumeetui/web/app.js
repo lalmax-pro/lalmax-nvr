@@ -59,7 +59,7 @@
       old.onended = null;
       replacement.enabled=old.enabled;
       c.stream.removeTrack(old);c.stream.addTrack(replacement);entry.track=replacement;c.deviceSelection[kind]=selected;old.stop();
-      c.tileSignature=undefined;if(c.snapshot)render(c.snapshot,c);
+      if(c.snapshot)render(c.snapshot,c);
       clearError(kind);
       watchDevice(c, kind);
       void refreshDevices();
@@ -238,10 +238,88 @@
     $('open-' + id).addEventListener('click', () => setDrawer(opened === id ? '' : id));
   }
   $('drawer-close').addEventListener('click', () => setDrawer(''));
+  const fullscreen = $('view-fullscreen');
+  let toolsTimer;
+  function revealTools() {
+    if (root?.dataset.view !== 'focus') return;
+    root.dataset.tools = 'visible';
+    clearTimeout(toolsTimer);
+    toolsTimer = setTimeout(() => { delete root.dataset.tools; }, 3200);
+  }
+  function setView(mode) {
+    if (!root) return;
+    clearTimeout(toolsTimer);
+    delete root.dataset.tools;
+    if (mode) root.dataset.view = mode;
+    else delete root.dataset.view;
+    const label = mode === 'focus' ? '退出专注模式' : mode ? '退出全屏' : '全屏';
+    fullscreen.title = label + ' (F)';
+    fullscreen.setAttribute('aria-label', label);
+    fullscreen.setAttribute('aria-pressed', String(!!mode));
+    revealTools();
+  }
+  function exitView() {
+    setView('');
+    if (root && document.fullscreenElement === root) {
+      void document.exitFullscreen().catch(() => {
+        if (root.dataset.phase === 'call' && document.fullscreenElement === root) setView('fullscreen');
+      });
+    }
+  }
+  function syncFullscreen() {
+    if (root && document.fullscreenElement === root) {
+      if (root.dataset.phase !== 'call') return exitView();
+      setView('fullscreen');
+    } else if (root?.dataset.view === 'fullscreen') setView('');
+  }
+  async function toggleFullscreen() {
+    if (root?.dataset.phase !== 'call' || fullscreen.disabled) return;
+    if (root.dataset.view) return exitView();
+    if (!root.requestFullscreen || document.fullscreenEnabled === false) return setView('focus');
+    const view = viewState;
+    fullscreen.disabled = true;
+    try {
+      await root.requestFullscreen();
+      if (view !== viewState) exitView();
+      else syncFullscreen();
+    } catch {
+      if (view === viewState) setView('focus');
+    } finally {
+      fullscreen.disabled = false;
+    }
+  }
+  fullscreen.addEventListener('click', toggleFullscreen);
+  window.addEventListener('fullscreenchange', syncFullscreen);
+  window.addEventListener('pointerdown', revealTools);
+  window.addEventListener('pointermove', revealTools);
+  window.addEventListener('focusin', revealTools);
   window.addEventListener('keydown', event => {
-    if (event.key !== 'Escape' || $('moderation-dialog').open) return;
-    if (opened) setDrawer('');
-    $('room-actions').open = false;
+    if (event.defaultPrevented || event.repeat || event.isComposing || event.keyCode === 229 ||
+        event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || $('moderation-dialog').open) return;
+    const target = event.target;
+    if (target?.isContentEditable || ['INPUT','TEXTAREA','SELECT'].includes(target?.tagName)) return;
+    revealTools();
+    if (event.key === 'Escape') {
+      if (opened) setDrawer('');
+      else if ($('room-actions').open) $('room-actions').open = false;
+      else if (root?.dataset.view) exitView();
+      else return;
+    } else {
+      if (!current?.negotiated || current.ending) return;
+      switch (event.key.toLowerCase()) {
+        case 'p': setDrawer(opened === 'tracks' ? '' : 'tracks'); break;
+        case 'f': void toggleFullscreen(); break;
+        case 'm':
+        case 'v': {
+          const audio = event.key.toLowerCase() === 'm';
+          if (!canCapture() || (audio ? mute : cameraToggle).disabled) return;
+          void toggleDevice(audio ? 'audio' : 'video');
+          break;
+        }
+        default: return;
+      }
+    }
+    event.preventDefault();
   });
 
   window.addEventListener('click', event => {
@@ -255,7 +333,12 @@
     if (root) root.dataset.phase = phase;
     setDrawer('');
     $(inCall ? 'call-devices' : 'device-home').append($('device-fields'));
-    if (!inCall) tiles.replaceChildren();
+    if (!inCall) {
+      viewState = {layout:'grid', pin:null};
+      exitView();
+      $('view-hint').textContent = '';
+      tiles.replaceChildren();
+    }
   }
 
   const themeKey = 'nvr_prefs_theme';
@@ -476,6 +559,77 @@
     if(nvrMode)updateRoomControls();
   }
   let networkTimer=null, networkGeneration=0, networkPrevious=new Map();
+  function activeMicrophones(c) {
+    const tracks = new Map();
+    const states = new Map(c.snapshot.Participants?.map(p => [p.ID, p.Microphone]));
+    for (const p of c.snapshot.Publications || []) {
+      if (p.Source !== 'microphone' || p.Kind !== 'audio') continue;
+      const own = c.own.get(p.ID);
+      const state = states.get(p.ParticipantID);
+      if (!own && ((state && state !== 'on') || c.disabledTracks.has(p.ID))) continue;
+      const track = own?.track || c.subscribed.get(p.ID)?.transceiver.receiver?.track;
+      if (!track?.id || !track.enabled || track.muted || track.readyState === 'ended') continue;
+      const key = (own ? 'media-source:' : 'inbound-rtp:') + track.id;
+      tracks.set(key, p.ParticipantID);
+    }
+    return tracks;
+  }
+
+  function paintActivity(c) {
+    if (!c.activity) return;
+    const speaking = new Set();
+    for (const [key, member] of activeMicrophones(c)) {
+      if (c.activity.speaking.has(key)) speaking.add(member);
+    }
+    function mark(node, active) {
+      if ((node.dataset?.speaking === 'true') === active) return;
+      if (active) node.dataset.speaking = 'true';
+      else delete node.dataset.speaking;
+    }
+    for (const tile of tiles.children) {
+      mark(tile, tile.dataset?.source !== 'screen' && speaking.has(tile.dataset?.member));
+    }
+    for (const card of $('member-list').children) mark(card, speaking.has(card.dataset?.id));
+  }
+
+  function startActivity(c) {
+    if (typeof c.pc.getStats !== 'function') return;
+    const interval = 250, threshold = 0.02, holdSamples = 3;
+    const activity = c.activity = {speaking:new Map()};
+    async function sample() {
+      if (current !== c || c.activity !== activity) return;
+      const tracks = activeMicrophones(c);
+      const next = new Map();
+      if (tracks.size && !document.hidden) {
+        try {
+          const stats = await c.pc.getStats();
+          if (current !== c || c.activity !== activity) return;
+          stats.forEach(item => {
+            const key = item.type + ':' + item.trackIdentifier;
+            if (!tracks.has(key) || !Number.isFinite(item.audioLevel)) return;
+            const remaining = item.audioLevel >= threshold ? holdSamples : (activity.speaking.get(key) || 0) - 1;
+            if (remaining > 0) next.set(key, remaining);
+          });
+        } catch {
+          next.clear();
+        }
+      }
+      if (current !== c || c.activity !== activity) return;
+      activity.speaking = next;
+      paintActivity(c);
+      activity.timer = setTimeout(sample, interval);
+    }
+    activity.timer = setTimeout(sample, interval);
+  }
+
+  function stopActivity(c) {
+    if (!c.activity) return;
+    clearTimeout(c.activity.timer);
+    c.activity.speaking.clear();
+    paintActivity(c);
+    c.activity = null;
+  }
+
   function clearNetworkStats(message='加入会议后可查看。') {
     networkGeneration++;clearTimeout(networkTimer);networkTimer=null;networkPrevious=new Map();
     for(const id of ['network-send','network-receive','network-loss','network-rtt','network-layers','network-layer-state'])$(id).textContent='—';
@@ -544,6 +698,7 @@
 
   function closeCurrent() {
     const c = current; current = null;clearNetworkStats();
+    if (c) stopActivity(c);
     if (c && !c.recovery) showCall(false);
     if (c) {
       if (c.host) {
@@ -1262,6 +1417,131 @@
     }
     if(current===c && (r.bridgeCleanup||[]).some(item=>item.context.bridges.get(item.bridge.publication)===item.bridge))showError('部分桥接未能自动清理，请在“我的桥接”中检查并停止。');
   }
+  let viewState = {layout:'grid', pin:null};
+
+  function updateView(c) {
+    const views = [...c.tileViews.values()];
+    const pinned = c.tileViews.get(viewState.pin);
+    if (viewState.pin && !pinned) {
+      if (viewState.pin.startsWith('member:')) viewState.layout = 'grid';
+      viewState.pin = null;
+      viewState.ignoredScreen = null;
+    }
+    const screen = views.find(v => v.screen && v.available && v.key !== viewState.ignoredScreen);
+    let main = pinned || screen;
+    if (!main && viewState.layout === 'focus') {
+      main = views.find(v => v.available && !v.self) || views.find(v => v.available) || views[0];
+    }
+    const layout = main ? 'focus' : 'grid';
+    tiles.setAttribute('data-layout', layout);
+    $('layout-grid').setAttribute('aria-pressed', String(layout === 'grid'));
+    $('layout-focus').setAttribute('aria-pressed', String(layout === 'focus'));
+    const hint = pinned ? '已固定 · ' + pinned.label : screen ? '正在共享 · ' + screen.name : '';
+    if ($('view-hint').textContent !== hint) $('view-hint').textContent = hint;
+    for (const view of views) {
+      view.tile.setAttribute('data-main', String(view === main));
+      view.pin.setAttribute('aria-pressed', String(view === pinned));
+      view.pin.title = (view === pinned ? '取消固定 ' : '固定 ') + view.label;
+      view.pin.setAttribute('aria-label', view.pin.title);
+    }
+  }
+
+  for (const layout of ['grid','focus']) {
+    $('layout-' + layout).addEventListener('click', () => {
+      if (!current?.tileViews) return;
+      viewState.layout = layout;
+      viewState.pin = null;
+      viewState.ignoredScreen = layout === 'grid' ? [...current.tileViews.values()].find(v => v.screen)?.key : null;
+      updateView(current);
+    });
+  }
+
+  function createTile(c, key, memberID, screen) {
+    const tile = document.createElement('div');
+    tile.setAttribute('data-member', memberID);
+    tile.setAttribute('data-source', screen ? 'screen' : 'camera');
+    const pin = document.createElement('button');
+    pin.type = 'button';
+    pin.className = 'tile-pin';
+    pin.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><use href="#pin-icon"/></svg>';
+    pin.addEventListener('click', () => {
+      if (current !== c || !c.tileViews.has(key)) return;
+      viewState.pin = viewState.pin === key ? null : key;
+      updateView(c);
+    });
+    tiles.append(tile);
+    return {tile, pin, key, screen};
+  }
+
+  function renderTile(c, view, member, index, publication, hasAudio) {
+    const own = publication && c.own.get(publication.ID);
+    const media = publication && c.media.get(publication.ID);
+    view.self = member.Self || !!own;
+    view.available = !!publication && !c.disabledTracks.has(publication.ID) && !c.failedSubscriptions.has(publication.ID);
+    view.name = view.self ? '我' : member.Name || '成员 ' + (index + 1);
+    view.label = view.name + (view.screen ? ' · 屏幕共享' : '');
+    const content = media || own?.track;
+    if (!view.caption || view.content !== content || view.publication !== publication?.ID) {
+      view.content = content;
+      view.publication = publication?.ID;
+      mountTile(view, publication, media, own, member, index);
+    }
+    view.caption.textContent = publication && !view.screen ? view.name + ' · 摄像头' : view.label;
+    if (view.detail) view.detail.textContent = hasAudio ? '音频已发布' : '已加入房间';
+  }
+
+  function mountTile(view, publication, media, own, member, index) {
+    const tile = view.tile;
+    tile.className = publication ? 'tile video-tile' : 'tile';
+    tile.replaceChildren();
+    if (media) {
+      tile.append(media);
+      void media.play().catch(() => {});
+    } else if (own) {
+      const video = document.createElement('video');
+      video.autoplay = video.muted = video.playsInline = true;
+      video.srcObject = new MediaStream([own.track]);
+      tile.append(video);
+    } else {
+      const avatar = document.createElement('div');
+      avatar.className = 'avatar';
+      avatar.textContent = nvrMode && member.Name ? Array.from(member.Name)[0] : String(index + 1).padStart(2, '0');
+      tile.append(avatar);
+    }
+    view.caption = document.createElement(publication ? 'span' : 'strong');
+    if (publication) view.caption.className = 'video-label';
+    tile.append(view.caption);
+    view.detail = publication ? null : document.createElement('small');
+    if (view.detail) tile.append(view.detail);
+    tile.append(view.pin);
+  }
+
+  function renderTiles(c, members, publications) {
+    if (!c.tileViews || !members.length || !c.tileViews.size) tiles.replaceChildren();
+    if (!members.length) {
+      const empty = document.createElement('div');
+      empty.className = 'empty-state';
+      empty.textContent = '当前没有成员';
+      tiles.append(empty);
+    }
+    const next = new Map();
+    members.forEach((member, index) => {
+      const tracks = publications.filter(p => p.ParticipantID === member.ID);
+      const hasAudio = tracks.some(p => p.Kind === 'audio');
+      const videos = tracks.filter(p => p.Kind === 'video');
+      const camera = videos.find(p => p.Source !== 'screen');
+      for (const p of [camera, ...videos.filter(video => video !== camera)]) {
+        const key = p === camera ? 'member:' + member.ID : 'publication:' + p.ID;
+        const view = c.tileViews?.get(key) || createTile(c, key, member.ID, p?.Source === 'screen');
+        renderTile(c, view, member, index, p, hasAudio);
+        next.set(key, view);
+      }
+    });
+    c.tileViews?.forEach((view,key) => { if (!next.has(key)) view.tile.remove(); });
+    c.tileViews = next;
+    updateView(c);
+  }
+
   function render(snapshot, c) {
     // NVR bridge workers use reserved IDs and are not meeting participants.
     const members = [...(snapshot.Participants || [])].filter(p=>!nvrMode||!p.ID.startsWith('bridge_')).sort((a,b)=>a.ID.localeCompare(b.ID));
@@ -1269,30 +1549,8 @@
     renderTracks(snapshot,c,members);
     if(nvrMode && !admission) renderBridgeTracks(snapshot,c);
     $('member-count').textContent = `${members.length} 人在线`;
-    const signature=JSON.stringify([members.map(p=>[p.ID,p.Name]),publications.map(p=>[p.ID,p.ParticipantID,p.Kind,p.Source,p.Kind==='video'&&c.media.has(p.ID),p.Kind==='video'&&c.own.has(p.ID)])]);
-    if(c.tileSignature===signature)return;
-    c.tileSignature=signature;
-    tiles.replaceChildren();
-    if (!members.length) { const empty=document.createElement('div');empty.className='empty-state';empty.textContent='当前没有成员';tiles.append(empty);return; }
-    members.forEach((member, index) => {
-      const initial = nvrMode && member.Name ? Array.from(member.Name)[0] : String(index+1).padStart(2,'0');
-      const videoPubs=publications.filter(p=>p.ParticipantID===member.ID && p.Kind==='video');
-      if (!videoPubs.length) {
-        const tile=document.createElement('div');tile.className='tile';const avatar=document.createElement('div');avatar.className='avatar';avatar.textContent=initial;
-        const label=document.createElement('strong');label.textContent=member.Name||`成员 ${index+1}`;const detail=document.createElement('small');detail.textContent=publications.some(p=>p.ParticipantID===member.ID&&p.Kind==='audio')?'音频已发布':'已加入房间';tile.append(avatar,label,detail);tiles.append(tile);return;
-      }
-      for (const p of videoPubs) {
-        const tile=document.createElement('div');tile.className='tile video-tile';const media=c.media.get(p.ID);const own=c.own.get(p.ID);
-        if (media) tile.append(media); else if (own) {const video=document.createElement('video');video.autoplay=true;video.muted=true;video.playsInline=true;video.srcObject=new MediaStream([own.track]);tile.append(video);} else {const avatar=document.createElement('div');avatar.className='avatar';avatar.textContent=initial;tile.append(avatar);}
-        const label = document.createElement('span');
-        label.className = 'video-label';
-        const name = own ? '我' : member.Name || `成员 ${index+1}`;
-        label.textContent = `${name} · ${p.Source==='screen'?'屏幕共享':'摄像头'}`;
-        tile.append(label);
-        tiles.append(tile);
-        if(media)void media.play().catch(()=>{});
-      }
-    });
+    renderTiles(c, members, publications);
+    paintActivity(c);
   }
   function canShare(c) {
     if (admission && (!canCapture() || !c.self?.CanShare)) return false;
@@ -1659,6 +1917,7 @@
       await negotiate(c);
       if (current !== c) return;
       c.negotiated = true;
+      startActivity(c);
       leave.disabled = false;
       mute.disabled = cameraToggle.disabled = !canCapture();
       updateShare(c);
@@ -1719,7 +1978,7 @@
       ? (active ? '静音' : '开启麦克风')
       : (active ? '关闭摄像头' : '开启摄像头');
     $(audio ? 'mute-label' : 'camera-toggle-label').textContent = action;
-    button.title = action;
+    button.title = action + (audio ? ' (M)' : ' (V)');
   }
 
   function watchDevice(c, kind) {
