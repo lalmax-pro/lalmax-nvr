@@ -143,6 +143,23 @@ func (h *Handler) decideSFUApplication(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+func (h *Handler) moderateSFUParticipant(w http.ResponseWriter, r *http.Request) {
+	var input struct {
+		sfuinvite.Key
+		ID     string `json:"id"`
+		Action string `json:"action"`
+	}
+	owner, ok := h.sfuHostRequest(w, r, &input)
+	if !ok {
+		return
+	}
+	if err := h.sfuInvites.Moderate(input.Key, owner, input.ID, input.Action); err != nil {
+		sfuInviteError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
 func validSFUInviteOrigin(r *http.Request, origin string) bool {
 	u, err := url.Parse(origin)
 	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Hostname() == "" || !strings.EqualFold(u.Host, r.Host) {

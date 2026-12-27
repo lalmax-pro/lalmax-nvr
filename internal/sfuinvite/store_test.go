@@ -71,6 +71,8 @@ func TestScopeAndOwnership(t *testing.T) {
 	q, err := s.Queue(office, host)
 	require.NoError(t, err)
 	require.False(t, q.Online)
+	require.True(t, a.HostOnline)
+	a.HostOnline = false
 	require.Equal(t, []Application{a}, q.Pending)
 	require.Equal(t, invite.ExpiresAt, *q.ExpiresAt)
 	q.Pending[0].Role = "viewer"

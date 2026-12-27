@@ -457,6 +457,7 @@ func (h *Handler) Routes() http.Handler {
 			r.Post("/issue", h.issueSFUInvite)
 			r.Post("/queue", h.listSFUApplications)
 			r.Post("/decide", h.decideSFUApplication)
+			r.Post("/moderate", h.moderateSFUParticipant)
 			r.Post("/revoke", h.revokeSFUInvite)
 			r.Post("/qr", h.renderSFUInviteQR)
 		})
