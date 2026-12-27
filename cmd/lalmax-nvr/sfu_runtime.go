@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bufio"
 	"context"
 	"crypto/rand"
 	"encoding/base64"
@@ -9,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"net"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -174,14 +172,14 @@ func (p *nvrSFUPolicy) Authorize(ctx context.Context, r access.Request) error {
 		if grant.Role == "viewer" && (r.Operation == access.Publish || r.Operation == access.Unpublish) {
 			return sfuinvite.ErrDenied
 		}
-		if r.Operation == access.Publish && r.Source != "microphone" && r.Source != "camera" {
+		if r.Operation == access.Publish && r.Source == "screen" && !grant.CanShare {
 			return sfuinvite.ErrDenied
 		}
 	} else if err := p.check(ctx, r.Principal); err != nil {
 		return err
 	}
 	switch r.Operation {
-	case access.Join, access.Unpublish, access.Subscribe, access.Unsubscribe:
+	case access.Join, access.Unpublish, access.Subscribe, access.Unsubscribe, access.Devices:
 		return nil
 	case access.Publish:
 		if r.Kind == "audio" && (r.Source == "microphone" || r.Source == "screen") && strings.EqualFold(r.Codec, "audio/opus") {
@@ -420,22 +418,6 @@ func newNVRSFURuntime(a *App) (*nvrSFURuntime, error) {
 	return &nvrSFURuntime{rooms: rooms, room: room, roomAdmin: roomAdmin, registry: registry, signal: guarded, tickets: tickets, policy: policy, engine: embedded, server: server, idleTimeout: idleTimeout}, nil
 }
 
-// The signaling handler upgrades only after the room has admitted this
-// participant. Failed joins and rejected handshakes must not enable admission.
-type nvrSFUHostWriter struct {
-	http.ResponseWriter
-	joined func() func()
-	leave  func()
-}
-
-func (w *nvrSFUHostWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
-	conn, rw, err := http.NewResponseController(w.ResponseWriter).Hijack()
-	if err == nil {
-		w.leave = w.joined()
-	}
-	return conn, rw, err
-}
-
 // Signaling normally joins the room before upgrading. Validate a retry first
 // so an ordinary HTTP request or malformed handshake cannot evict a live guest.
 func nvrSFUGuestHandshake(w http.ResponseWriter, r *http.Request) bool {
@@ -497,6 +479,25 @@ func newNVRSFUSignaling(policy *nvrSFUPolicy, tickets *nvrSFUTickets, negotiate 
 				close(next.done)
 			}()
 		}
+		key := sfuinvite.Key{RoomID: identity.Room.ID, Generation: identity.RoomGeneration}
+		guestID, guest := strings.CutPrefix(identity.Principal, nvrSFUGuestPrefix)
+		if guest {
+			grant, err := policy.invites.Check(guestID)
+			if err != nil {
+				http.Error(w, "unauthorized", http.StatusUnauthorized)
+				return
+			}
+			identity.Participant.Role, identity.Participant.CanShare = grant.Role, grant.CanShare
+			identity.Participant.CaptureRevision = grant.CaptureRevision
+			identity.Participant.Microphone, identity.Participant.Camera = "off", "off"
+		} else {
+			identity.Participant.Role, identity.Participant.CanShare = "admin", true
+			if policy.invites != nil {
+				if _, host := policy.invites.Describe(key, identity.Principal); host {
+					identity.Participant.Role = "host"
+				}
+			}
+		}
 		go func() {
 			ticker := time.NewTicker(5 * time.Second)
 			defer ticker.Stop()
@@ -515,23 +516,36 @@ func newNVRSFUSignaling(policy *nvrSFUPolicy, tickets *nvrSFUTickets, negotiate 
 				}
 			}
 		}()
-		if policy.invites != nil && identity.Room != nvrSFURoom && !strings.HasPrefix(identity.Principal, nvrSFUGuestPrefix) {
-			key := sfuinvite.Key{RoomID: identity.Room.ID, Generation: identity.RoomGeneration}
-			host := &nvrSFUHostWriter{ResponseWriter: w, joined: func() func() { return policy.invites.HostJoined(key, identity.Principal) }}
-			defer func() {
-				if host.leave != nil {
-					host.leave()
-				}
-			}()
-			w = host
-		}
 		handler := signaling.Handler{
 			Rooms: policy.rooms, Policy: policy, CheckOrigin: nvrSFUOrigin,
 			Authenticate:         func(*http.Request) (signaling.Identity, error) { return identity, nil },
 			NewSessionNegotiator: negotiate,
+			EnableDevices:        true,
+			OnConnect: func(session *access.Session) (func(), error) {
+				if guest {
+					return policy.invites.Attach(key, guestID, func(grant sfuinvite.Grant) {
+						permissions := sfu.ParticipantAccess{
+							Role: grant.Role, CanPublish: grant.Role == "member",
+							CanShare: grant.CanShare, CaptureRevision: grant.CaptureRevision,
+						}
+						if grant.ID == "" || session.SetAccess(permissions) != nil {
+							cancel()
+							_ = session.Close()
+						}
+					})
+				}
+				if identity.Participant.Role == "host" {
+					return policy.invites.HostJoined(key, identity.Principal), nil
+				}
+				return nil, nil
+			},
 			Filter: func(ctx context.Context, id signaling.Identity, snapshot sfu.Snapshot) (sfu.Snapshot, error) {
 				if err := policy.checkIdentity(ctx, id); err != nil {
 					return sfu.Snapshot{}, err
+				}
+				for i := range snapshot.Participants {
+					p := &snapshot.Participants[i]
+					p.Self = p.ID == id.Participant.ID
 				}
 				return snapshot, nil
 			},

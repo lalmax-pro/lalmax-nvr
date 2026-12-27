@@ -37,7 +37,15 @@ var (
 type Key struct{ Namespace, ID string }
 
 // Participant contains identity supplied by the authorized caller.
-type Participant struct{ ID, Name string }
+type Participant struct {
+	ID, Name        string
+	CaptureRevision uint64 `json:",omitempty"`
+	Role            string `json:",omitempty"`
+	CanShare        bool   `json:",omitempty"`
+	Self            bool   `json:",omitempty"`
+	Microphone      string `json:",omitempty"`
+	Camera          string `json:",omitempty"`
+}
 
 // Snapshot is an independent copy of room membership at one instant.
 type Snapshot struct {
@@ -64,6 +72,7 @@ type RoomLimits struct {
 	MaxPublicationsPerParticipant int
 	MaxSubscriptions              int
 	MaxWatchers                   int
+	SingleScreen                  bool
 }
 
 // Create atomically creates a room with a participant limit.
@@ -246,6 +255,55 @@ func (r *Room) JoinSession(p Participant) (string, error) {
 	r.idleSince = time.Time{}
 	r.notify("participant_joined")
 	return session, nil
+}
+
+type ParticipantAccess struct {
+	Role                 string
+	CanPublish, CanShare bool
+	CaptureRevision      uint64
+}
+
+// SetSessionAccess removes disallowed publications and updates the participant
+// in one event. The caller owns authorization and future publish checks.
+func (r *Room) SetSessionAccess(id, session string, access ParticipantAccess) ([]string, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if err := r.checkSessionLocked(id, session); err != nil {
+		return nil, err
+	}
+	p := r.participants[id]
+	p.Role, p.CanShare, p.CaptureRevision = access.Role, access.CanShare, access.CaptureRevision
+	if !access.CanPublish {
+		p.Microphone, p.Camera = "off", "off"
+	}
+	var removed []string
+	for pubID, pub := range r.publications {
+		if pub.ParticipantID == id && (!access.CanPublish || (pub.Source == "screen" && !access.CanShare)) {
+			r.removePublication(pubID)
+			removed = append(removed, pubID)
+		}
+	}
+	if len(removed) > 0 || p != r.participants[id] {
+		r.participants[id] = p
+		r.notify("participant_updated")
+	}
+	return removed, nil
+}
+
+// SetSessionDevices records self-reported capture state, never permissions.
+func (r *Room) SetSessionDevices(id, session, microphone, camera string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if err := r.checkSessionLocked(id, session); err != nil {
+		return err
+	}
+	p := r.participants[id]
+	if p.Microphone != microphone || p.Camera != camera {
+		p.Microphone, p.Camera = microphone, camera
+		r.participants[id] = p
+		r.notify("participant_updated")
+	}
+	return nil
 }
 
 // Leave unconditionally removes the current participant. Connection callbacks should use LeaveSession.

@@ -258,5 +258,152 @@ func TestNVRSFUGuestReconnectHalfOpen(t *testing.T) {
 	require.True(t, websocket.IsCloseError(err, websocket.CloseAbnormalClosure), "%v", err)
 	room, ok := f.policy.rooms.Get(sfu.Key{Namespace: nvrSFURoom.Namespace, ID: f.key.RoomID})
 	require.True(t, ok)
-	require.Equal(t, []sfu.Participant{{ID: grant.ID, Name: grant.Name}}, room.Snapshot().Participants)
+	require.Equal(t, []sfu.Participant{{ID: grant.ID, Name: grant.Name, Role: grant.Role, Microphone: "off", Camera: "off"}}, room.Snapshot().Participants)
+}
+
+func sendMeetingCommand(t *testing.T, conn *websocket.Conn, cmd map[string]string) string {
+	t.Helper()
+	cmd["id"] = "test"
+	require.NoError(t, conn.WriteJSON(cmd))
+	for {
+		var reply struct{ ID, Error string }
+		require.NoError(t, conn.ReadJSON(&reply))
+		if reply.ID == "test" {
+			return reply.Error
+		}
+	}
+}
+
+func TestNVRSFUDeviceCommand(t *testing.T) {
+	f := newNVRSFUAdmissionFixture(t)
+	server := httptest.NewServer(newNVRSFUSignaling(f.policy, f.tickets, nil))
+	defer server.Close()
+	ticket, err := f.tickets.IssueForRoom(t.Context(), f.host, f.key.RoomID)
+	require.NoError(t, err)
+	host := dialNVRSFUSignaling(t, server, ticket)
+	devices := map[string]string{"type": "devices", "microphone": "off", "camera": "disconnected"}
+	require.Empty(t, sendMeetingCommand(t, host, devices))
+	room, ok := f.policy.rooms.Get(sfu.Key{Namespace: nvrSFURoom.Namespace, ID: f.key.RoomID})
+	require.True(t, ok)
+	seq := room.Snapshot().Sequence
+	require.Empty(t, sendMeetingCommand(t, host, devices))
+	devices["camera"] = "bogus"
+	require.Equal(t, "invalid_request", sendMeetingCommand(t, host, devices))
+	require.Equal(t, seq, room.Snapshot().Sequence)
+}
+
+func TestNVRSFULiveModeration(t *testing.T) {
+	f := newNVRSFUAdmissionFixture(t)
+	server := httptest.NewServer(newNVRSFUSignaling(f.policy, f.tickets, nil))
+	defer server.Close()
+	adminTicket, err := f.tickets.IssueForRoom(t.Context(), f.host, f.key.RoomID)
+	require.NoError(t, err)
+	host := dialNVRSFUSignaling(t, server, adminTicket)
+	grant := f.grant(t, "member")
+	ticket, err := f.tickets.IssueForGuest(t.Context(), grant)
+	require.NoError(t, err)
+	guest := dialNVRSFUSignaling(t, server, ticket)
+	room, ok := f.policy.rooms.Get(sfu.Key{Namespace: nvrSFURoom.Namespace, ID: f.key.RoomID})
+	require.True(t, ok)
+	moderate := func(action string) {
+		t.Helper()
+		require.NoError(t, f.policy.invites.Moderate(f.key, f.owner, grant.ID, action))
+	}
+	publish := func(kind, source string) string {
+		t.Helper()
+		codec := "video/H264"
+		if kind == "audio" {
+			codec = "audio/opus"
+		}
+		return sendMeetingCommand(t, guest, map[string]string{"type": "publish", "kind": kind, "source": source, "codec": codec, "track_id": kind + "-" + source})
+	}
+	readSnapshot := func(c *websocket.Conn, seq uint64) sfu.Snapshot {
+		t.Helper()
+		for {
+			var msg struct{ Snapshot *sfu.Snapshot }
+			require.NoError(t, c.ReadJSON(&msg))
+			if msg.Snapshot != nil && msg.Snapshot.Sequence == seq {
+				return *msg.Snapshot
+			}
+		}
+	}
+	require.Empty(t, publish("video", "camera"))
+	require.Empty(t, publish("audio", "microphone"))
+	require.Empty(t, sendMeetingCommand(t, guest, map[string]string{"type": "devices", "camera": "on", "microphone": "muted", "role": "host", "participant_id": "other"}))
+	for _, p := range readSnapshot(host, room.Snapshot().Sequence).Participants {
+		if p.ID == grant.ID {
+			require.False(t, p.Self)
+			require.Equal(t, "member", p.Role)
+			require.Equal(t, "muted", p.Microphone)
+			require.Equal(t, "on", p.Camera)
+		} else {
+			require.True(t, p.Self)
+			require.Equal(t, "host", p.Role)
+			require.True(t, p.CanShare)
+			require.Empty(t, p.Microphone)
+		}
+	}
+	require.Equal(t, "forbidden", publish("video", "screen"))
+	moderate("allow_share")
+	require.Empty(t, publish("video", "screen"))
+	require.Empty(t, publish("audio", "screen"))
+	require.Len(t, room.Snapshot().Publications, 4)
+	moderate("revoke_share")
+	afterRevoke := room.Snapshot()
+	require.Len(t, afterRevoke.Publications, 2)
+	for _, p := range afterRevoke.Publications {
+		require.NotEqual(t, "screen", p.Source)
+	}
+	require.Equal(t, "forbidden", publish("audio", "screen"))
+	moderate("allow_share")
+	require.Empty(t, publish("video", "screen"))
+	moderate("viewer")
+	downgraded := room.Snapshot()
+	require.Empty(t, downgraded.Publications)
+	moderate("member")
+	require.Empty(t, room.Snapshot().Publications)
+	for _, p := range readSnapshot(guest, downgraded.Sequence).Participants {
+		if p.Self {
+			require.Equal(t, grant.ID, p.ID)
+			require.Equal(t, "viewer", p.Role)
+			require.Equal(t, uint64(1), p.CaptureRevision)
+			require.False(t, p.CanShare)
+			require.Equal(t, "off", p.Microphone)
+			require.Equal(t, "off", p.Camera)
+		}
+	}
+	require.Equal(t, "forbidden", publish("video", "screen"))
+	require.Empty(t, publish("video", "camera"))
+	grant, err = f.policy.invites.Admit(grant.ID, grant.UserID, nvrSFUClient)
+	require.NoError(t, err)
+	issued, err := f.tickets.IssueForGuest(t.Context(), grant)
+	require.NoError(t, err)
+	moderate("viewer")
+	require.Equal(t, "forbidden", publish("video", "camera"))
+	guest = dialNVRSFUSignaling(t, server, issued)
+	require.Equal(t, "forbidden", publish("video", "camera"))
+	moderate("member")
+	require.Empty(t, publish("audio", "microphone"))
+	grant, err = f.policy.invites.Admit(grant.ID, grant.UserID, nvrSFUClient)
+	require.NoError(t, err)
+	require.Equal(t, uint64(2), grant.CaptureRevision)
+	for _, p := range room.Snapshot().Participants {
+		if p.ID == grant.ID {
+			require.Equal(t, grant.CaptureRevision, p.CaptureRevision)
+		}
+	}
+	oldTicket, err := f.tickets.IssueForGuest(t.Context(), grant)
+	require.NoError(t, err)
+	moderate("remove")
+	snap := room.Snapshot()
+	require.Len(t, snap.Participants, 1)
+	require.Empty(t, snap.Publications)
+	_, err = f.tickets.consume(t.Context(), oldTicket)
+	require.Error(t, err)
+	for {
+		if _, _, err = guest.ReadMessage(); err != nil {
+			break
+		}
+	}
+	require.True(t, websocket.IsCloseError(err, websocket.CloseAbnormalClosure), "%v", err)
 }

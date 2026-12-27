@@ -57,14 +57,18 @@ func (r *Room) publish(participantID, session string, check bool, kind, source, 
 			return Publication{}, err
 		}
 	}
-	if r.limits.MaxPublicationsPerParticipant > 0 {
+	if r.limits.MaxPublicationsPerParticipant > 0 || (r.limits.SingleScreen && source == "screen") {
 		count := 0
 		for _, existing := range r.publications {
+			if r.limits.SingleScreen && source == "screen" && existing.Source == "screen" &&
+				(existing.ParticipantID != participantID || existing.Kind == kind) {
+				return Publication{}, ErrPublicationLimit
+			}
 			if existing.ParticipantID == participantID {
 				count++
 			}
 		}
-		if count >= r.limits.MaxPublicationsPerParticipant {
+		if r.limits.MaxPublicationsPerParticipant > 0 && count >= r.limits.MaxPublicationsPerParticipant {
 			return Publication{}, ErrPublicationLimit
 		}
 	}

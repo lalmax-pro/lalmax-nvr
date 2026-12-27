@@ -246,3 +246,50 @@ func TestNVRSFURoomAllowsFourSourcesAndEnforcesLimit(t *testing.T) {
 		t.Fatalf("slot not released: %v", err)
 	}
 }
+
+func TestNVRSFUSingleScreenPublisher(t *testing.T) {
+	room, err := sfu.NewManager().CreateWithLimits(sfu.Key{Namespace: "test", ID: "exclusive"}, nvrSFURoomLimits)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"a", "b"} {
+		if err := room.Join(sfu.Participant{ID: id}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	results := make(chan error, 2)
+	for _, id := range []string{"a", "b"} {
+		go func() {
+			_, err := room.Publish(id, "video", "screen", "video/H264")
+			results <- err
+		}()
+	}
+	first, second := <-results, <-results
+	if (first == nil) == (second == nil) {
+		t.Fatalf("expected one screen publisher, got %v/%v", first, second)
+	}
+	video := room.Snapshot().Publications[0]
+	other := "a"
+	if video.ParticipantID == other {
+		other = "b"
+	}
+	if _, err := room.Publish(video.ParticipantID, "video", "screen", "video/H264"); !errors.Is(err, sfu.ErrPublicationLimit) {
+		t.Fatalf("second screen video: %v", err)
+	}
+	audio, err := room.Publish(video.ParticipantID, "audio", "screen", "audio/opus")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := room.Unpublish(video.ParticipantID, video.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := room.Publish(other, "video", "screen", "video/H264"); !errors.Is(err, sfu.ErrPublicationLimit) {
+		t.Fatalf("screen audio still active: %v", err)
+	}
+	if err := room.Unpublish(audio.ParticipantID, audio.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := room.Publish(other, "video", "screen", "video/H264"); err != nil {
+		t.Fatal(err)
+	}
+}
