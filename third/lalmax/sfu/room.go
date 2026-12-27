@@ -209,13 +209,14 @@ func (m *Manager) Close(key Key, generation string) error {
 
 // RecordingInfo intentionally omits the private output stream and playback credentials.
 type RecordingInfo struct {
+	Interrupted   bool `json:",omitempty"`
 	PublicationID string
 	StartedAt     int64
 }
 
 // BeginRecording reserves one recording per room generation. Its release
 // function can only clear the reservation it acquired.
-func (r *Room) BeginRecording(publication string) (ready, release func(), err error) {
+func (r *Room) BeginRecording(publication string) (progress func(bool), release func(), err error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	p, ok := r.publications[publication]
@@ -228,15 +229,18 @@ func (r *Room) BeginRecording(publication string) (ready, release func(), err er
 	rec := &RecordingInfo{PublicationID: publication}
 	r.recording = rec
 	r.notify("recording_changed")
-	ready = func() {
+	progress = func(writing bool) {
 		r.mu.Lock()
 		defer r.mu.Unlock()
-		if !r.closed && r.recording == rec && rec.StartedAt == 0 {
-			rec.StartedAt = time.Now().UnixMilli()
+		if !r.closed && r.recording == rec && (rec.StartedAt == 0 && writing || rec.Interrupted == writing) {
+			rec.Interrupted = !writing
+			if writing && rec.StartedAt == 0 {
+				rec.StartedAt = time.Now().UnixMilli()
+			}
 			r.notify("recording_changed")
 		}
 	}
-	return ready, func() {
+	return progress, func() {
 		r.mu.Lock()
 		defer r.mu.Unlock()
 		if r.recording == rec {

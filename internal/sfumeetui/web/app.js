@@ -1446,7 +1446,7 @@
     if (!nvrMode || !snapshot) return;
     const rec = snapshot.Recording;
     $('record-notice').hidden = !rec;
-    $('record-state').textContent = !rec ? '' : rec.StartedAt ? '正在录制' : '正在准备录制';
+    $('record-state').textContent = !rec ? '' : rec.Interrupted ? '录像写入中断，等待恢复' : rec.StartedAt ? '正在录制' : '正在准备录制';
     clearTimeout(c.recordTimer);
     function elapsed() {
       if (current !== c) return;
@@ -1455,7 +1455,7 @@
       c.recordTimer = setTimeout(elapsed,1000);
     }
     $('record-elapsed').textContent = '';
-    if (rec?.StartedAt) elapsed();
+    if (rec?.StartedAt && !rec.Interrupted) elapsed();
     if (admission) return;
 
     const select = $('record-source'), button = $('record-toggle');
@@ -1473,14 +1473,20 @@
     }
     select.replaceChildren(...options);
     select.value = [rec?.PublicationID,selected,c.mainVideo,options[0]?.value].find(id=>options.some(o=>o.value===id)) || '';
-    const local = [...c.bridges.values()].find(b=>b.record);
+    let local = [...c.bridges.values()].find(b=>b.record);
+    if (local && rec?.PublicationID === local.publication) local.observed = true;
+    if (local?.id && !local.busy && local.observed && rec?.PublicationID !== local.publication) {
+      forgetLocalBridge(c,local);
+      showError('录制已中断，请检查已保存片段或重新录制。','record');
+      local=null;
+    }
     select.disabled = !!rec || !!local || !options.length;
     button.disabled = !c.negotiated || !!local?.busy || (!local && (!!rec || !options.length || c.bridges.size>0));
     button.textContent = local ? '停止录制' : '开始录制';
     $('open-recording').setAttribute('data-running',String(!!rec));
     button.setAttribute('data-running',String(!!local));
     $('record-files').hidden = !c.recordStream;
-    $('record-status').textContent = local?.busy ? '正在处理…' : rec
+    $('record-status').textContent = local?.stopping ? '正在停止并封存录像…' : rec?.Interrupted ? '写入暂停，持续 30 秒无写入将停止录制。' : local?.busy ? '正在处理…' : rec
       ? (local ? '录制来源固定，切换布局不影响录制。' : '本会议已有录制，请联系发起人。')
       : local ? '录制已中断或正在准备，请检查来源。' : c.bridges.size ? '请先停止本页的预览桥接。'
       : !options.length ? '等待可录制的摄像头或共享屏幕。' : c.recordStream ? '录制已结束。录像封存后即可查看。' : '';
@@ -1569,7 +1575,7 @@
     const list=$('bridge-list');list.replaceChildren();
     const publications=snapshot.Publications||[],ids=new Set(publications.map(p=>p.ID));
     for(const bridge of c.bridges.values()){
-      if(!ids.has(bridge.publication)||(bridge.audioPublication&&!ids.has(bridge.audioPublication)))bridge.sourceEnded=true;
+      if(!ids.has(bridge.publication)||(!bridge.record&&bridge.audioPublication&&!ids.has(bridge.audioPublication)))bridge.sourceEnded=true;
       if(bridge.sourceEnded){
         bridge.label='源已结束';
         if(bridge.id&&!bridge.sourceEndedHandled){
@@ -1692,6 +1698,7 @@
     if(bridge.stopping){await bridge.stopPromise;return;}
     let finishStop;bridge.stopPromise=new Promise(resolve=>{finishStop=resolve;});bridge.stopping=true;bridge.busy=true;bridge.label='正在停止';bridge.abort.abort();bridge.pc?.close();
     if(current===c){$('bridge-video').srcObject=null;$('bridge-video').hidden=true;renderBridgeTracks(c.snapshot,c);}
+    if(current===c && bridge.record) updateRecording(c);
     try {
       if(!bridge.id && bridge.requestKey)await resolveBridgeRequest(bridge);
       await closeBridgePlayer(bridge,quiet);
