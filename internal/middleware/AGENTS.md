@@ -1,46 +1,14 @@
-# lalmax-nvr — Middleware Package
+# lalmax-nvr — HTTP middleware
 
-## OVERVIEW
+## Authentication and roles
 
-HTTP middleware: BasicAuth + bcrypt, request logging (slog), security headers, response status recording.
+- [auth_multi.go](auth_multi.go) authenticates database users and sets the request user. An empty user table enables legacy fallback with a synthetic super admin. A failed user count must not enable fallback.
+- [auth.go](auth.go) provides `NewAuthMiddleware`, authentication failure tracking and the separate `NewRateLimiter` for request limits. Use the shared [password helpers](../auth/password.go). Keep credentials out of logs.
+- [rbac.go](rbac.go) reads the injected user. `RequireOperatePermission` requires super admin. `RequireReadPermission` also accepts a regular user. Check the actual route group in [Routes](../api/handler.go) and outer mounts in [buildRouter](../../cmd/lalmax-nvr/app_http.go).
+- Test missing credentials, regular users and super admins through the mounted route. See [multi-user tests](s2_middleware_auth_test.go) and [role tests](rbac_test.go).
 
-## STRUCTURE
+## Streaming and logs
 
-```
-auth.go         # BasicAuth middleware — bcrypt verification, rate limiting, verification cache
-auth_test.go    # Auth tests — rate limiting, cache, password verification
-logging.go      # Request logging middleware — slog-based structured request logs
-logging_test.go # Logging tests
-security.go     # Security headers middleware (CSP, X-Frame-Options, etc.)
-security_test.go
-recorder.go     # StatusRecorder — wraps ResponseWriter to capture status code + bytes
-slogutil.go     # slog utilities — SetupLogger tees stdout + in-memory ring
-slogutil_test.go
-logring.go      # in-memory slog ring for the Web service-log viewer
-logring_test.go
-```
-
-## WHERE TO LOOK
-
-| Task | Location | Notes |
-|------|----------|-------|
-| Change auth logic | `auth.go` `BasicAuth()` | Returns middleware function, bcrypt compare |
-| Rate limiting | `rateLimitEntry` in `auth.go` | Per-IP, sliding window (5 attempts / 60s) |
-| Auth cache | `authCacheEntry` in `auth.go` | Caches successful bcrypt result for 5 min |
-| Password hashing | `HashPassword()` | Exported, also used by CLI `hash-password` subcommand |
-| Request logging | `logging.go` | Logs method, path, status, duration, bytes, remote_addr |
-| Service log ring | `logring.go` | In-memory slog buffer for GET /api/service-logs |
-| Security headers | `security.go` | CSP, X-Content-Type-Options, X-Frame-Options, Referrer-Policy |
-
-## CONVENTIONS
-
-- **bcrypt cost**: Default cost (10). `HashPassword()` exported for CLI usage
-- **Rate limiting**: In-memory map (no Redis). Per-IP sliding window. `sync.Mutex` protected
-- **Auth caching**: Caches username→bcrypt_hash match for 5 minutes. Avoids expensive bcrypt on every request
-- **Structured logging**: Uses `slog` with `component` key. Request logs include `duration`, `status`, `method`, `path`
-- **StatusRecorder**: Wraps `http.ResponseWriter` to capture status code and bytes written. Used by logging middleware
-
-## ANTI-PATTERNS
-
-- **DO NOT** store plaintext passwords — always use `HashPassword()` with bcrypt
-- **DO NOT** bypass auth middleware for sensitive endpoints — public routes are only `/api/health` and `/api/metrics`
+- [logging.go](logging.go) records request outcomes. When wrapping the response writer, preserve [StatusRecorder](recorder.go) support for WebSocket hijacking and SSE flushing as well as status codes and byte counts.
+- For log destinations and the service-log viewer, check [slogutil.go](slogutil.go), [logfile.go](logfile.go) and [logring.go](logring.go).
+- Review [security.go](security.go) and [headers.go](headers.go) when changing browser security headers or streaming behavior.

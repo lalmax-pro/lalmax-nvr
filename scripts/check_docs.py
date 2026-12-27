@@ -39,8 +39,10 @@ def local_targets(path: Path):
 
 
 def check(root: Path) -> list[str]:
-    candidates = [root / "README.md", root / "README.zh.md"]
+    candidates = [root / "README.md", root / "README.zh.md", root / "AGENTS.md"]
     candidates.extend(sorted((root / "docs").rglob("*.md")))
+    candidates.extend(sorted((root / "internal").rglob("AGENTS.md")))
+    candidates.extend(sorted((root / ".agents" / "skills").rglob("*.md")))
     errors: list[str] = []
     checked = 0
     for document in candidates:

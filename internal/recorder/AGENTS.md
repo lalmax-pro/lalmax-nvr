@@ -1,54 +1,20 @@
-# lalmax-nvr — Recorder Package
+# lalmax-nvr — Recorder
 
-## OVERVIEW
+## Decide who writes
 
-Six recorder implementations of `model.Recorder` interface. Each manages RTSP/HTTP connection, frame processing, and MP4/MJPEG segment lifecycle with auto-reconnect.
+- [planner.go](planner.go) and [scheduler.go](scheduler.go) reconcile stream-keyed plans, event windows and live publishers. Keep the pure decision in [application/recording](../application/recording/decision.go). Unknown publisher state cannot establish a disconnect.
+- [ReconcilePlannedWriter](../camera/recording_reconcile.go) checks the owner and binding under the camera lock. Honor both `handled` and `retry`. Starting a fallback task during a pending handoff risks two writers.
+- [group_writer.go](group_writer.go) owns subscriptions. [group_session.go](group_session.go) processes queued frames and switches disk writing separately from live delivery. Keep disk I/O out of subscriber callbacks.
+- [task.go](task.go) serializes starts and stops per stream. Lifecycle callbacks may re-enter the manager. Invoke them outside the reservation and mutex, preserving transition order.
 
-## STRUCTURE
+## Media and segments
 
-```
-planner.go       # RecordingPlanner — desired state from stream-keyed plans
-scheduler.go     # RecordingScheduler — reconcile plans ∩ live lalmax streams onto TaskManager
-task.go          # TaskManager — one H264/H265 record task per stream_id
-h264.go          # H264Recorder — RTSP→RTP→ring buffer→MP4, SPS change detection
-h265.go          # H265Recorder — RTSP HEVC, VPS/SPS/PPS tracking, IRAP sync
-mjpeg.go         # MJPEGRecorder — RTSP MJPEG→JPEG frames to directory segments
-http_jpeg.go     # HTTPJPEGRecorder — HTTP multipart MJPEG stream→JPEG frames
-onvif.go         # ONVIFRecorder — delegate recorder via ONVIF GetStreamUri
-timelapse.go     # TimelapseRecorder — periodic JPEG capture, configurable interval
-pts_check.go     # Shared PTS monotonicity check (warn only, never drop)
-backoff.go       # Shared exponential backoff with jitter
-*_test.go        # Per-recorder tests with in-process RTSP/HTTP test servers
-```
+- For H.264/H.265, follow the active input in [h264.go](h264.go) or [h265.go](h265.go). Check both media frame subscriptions and RTSP fallback. Preserve non-blocking frame delivery, decoder configuration and random-access starts.
+- For grouped input, [access_unit.go](access_unit.go) keeps slices from one coded packet in a single sample. Preserve DTS/PTS relationships across rotation. Check [admission.go](admission.go) for required audio and bounded pre-roll.
+- For JPEG and ONVIF, see [mjpeg.go](mjpeg.go), [http_jpeg.go](http_jpeg.go), [timelapse.go](timelapse.go) and [onvif.go](onvif.go). Check camera construction in [manager.go](../camera/manager.go).
+- Clean up failed initialization before publishing a segment. Once closed, use [commitSegment](segment_commit.go) to coordinate file publication, indexing and notification. Preserve pending media needed for recovery.
 
-## WHERE TO LOOK
-
-| Task | Location | Notes |
-|------|----------|-------|
-| Add new protocol | New file, implement `model.Recorder` | Add case in `camera/manager.go:createRecorder()` |
-| Fix H.264 NALU handling | `h264.go` `writeFrames()` | NAL type switch: SPS=7, PPS=8, IDR=5, non-IDR=1 |
-| Fix H.265 NALU handling | `h265.go` `writeFrames()` | HEVC NAL types: VPS=32, SPS=33, PPS=34, IDR=19/20 |
-| Change segment rotation | `closeCurrentSegment()` in each | Triggered by `SegmentDur` timeout or SPS/PPS change |
-| Fix reconnection | `run()` in each | Exponential backoff with jitter, capped at `MaxBackoff` |
-| MJPEG frame sampling | `mjpeg.go` `writeFrames()` | `SampleInterval` controls frame skip (1=every frame) |
-| ONVIF stream setup | `onvif.go` | Calls ONVIF GetStreamUri, creates delegate recorder |
-| HLS frame callback | `OnHLSFrame` field on H264/H265 | Non-blocking, sends to HLS manager channel |
-
-## CONVENTIONS
-
-- **Shared architecture**: All recorders follow same pattern: `New*Recorder()` → `Start(ctx)` → `run()` loop → `connectAndRecord()` → `writeFrames()` goroutine
-- **Ring buffer pattern** (H264/H265): RTP decode → `frameCh` channel (cap=100) → `writeFrames()` goroutine. Non-blocking send drops frames when full
-- **Auto-reconnect**: `run()` wraps `connectAndRecord()` with exponential backoff + jitter. Backoff starts at `InitBackoff`, doubles + jitter, caps at `MaxBackoff`
-- **Panic recovery**: `writeFrames()` and `run()` have `defer recover()` with stack logging — never crash the goroutine
-- **Segment lifecycle**: `CreateSegment(temp)` → write frames → `muxer.Close()` → `CloseSegment(temp, final)` atomic rename → `DB.InsertRecording()`
-- **IDR sync**: H264 waits for NAL type 5, H265 waits for NAL type 19/20 before creating new segment muxer
-- **Metrics**: Optional `*metrics.Metrics` — all recorders have `incActive/decActive/recordSegmentCreated/recordBytes/recordError` helpers
-- **Thread safety**: `sync.Mutex` protects `status` field. `atomic.Int64` for `dropped` frame counter
-
-## ANTI-PATTERNS
-
-- **DO NOT** use `duration <= 0` guard — sub-millisecond durations truncate to 0 via `.Milliseconds()`, use `duration < time.Millisecond`
-- **DO NOT** block on `frameCh` send — use non-blocking `select` to avoid stalling RTP reader
-- **DO NOT** start segment without IDR frame — produces black/gray frames until first keyframe
-- **DO NOT** forget to clean up temp files on muxer init failure — `os.Remove(tempPath)` on error path
-- **DO NOT** set `SegmentDur` > 30s on RPi 3B without measuring disk/CPU — muxer streams mdat and keeps only sample-table metadata in RAM, but long segments still grow the stts/stsz/stco tables and delay moov finalization
+Use the [recording workflow](../../.agents/skills/lalmax-nvr-recording/SKILL.md)
+for symptom-specific checks. For handoff changes, exercise stale observations,
+concurrent starts and stop/rebuild ordering in [scheduler_policy_test.go](scheduler_policy_test.go)
+and [task_test.go](task_test.go).
