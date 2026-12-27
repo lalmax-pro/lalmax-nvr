@@ -73,12 +73,26 @@
   }
   const root = document.documentElement;
   const inviteStorage = 'sfu_pending_invite';
+  const resumeKey = 'sfu_meet_resume';
   function readInvitation() {
     if (!nvrMode || typeof location === 'undefined' || typeof location.hash !== 'string') return null;
     const pending = sessionStorage.getItem(inviteStorage);
     if (pending) sessionStorage.removeItem(inviteStorage);
     const fragment = location.hash.startsWith('#invite=');
-    if (!fragment && !pending) return null;
+    const saved = sessionStorage.getItem(resumeKey);
+    if (saved) sessionStorage.removeItem?.(resumeKey);
+    if (!fragment && !pending) {
+      if (!saved || window.performance?.getEntriesByType?.('navigation')[0]?.type !== 'reload') return null;
+      try {
+        const {token, id, client, room, until, account} = JSON.parse(saved);
+        if (until > Date.now() && account === atob(sessionStorage.getItem('nvr_auth')).split(':',1)[0] &&
+            /^[a-f0-9]{64}$/.test(token)) {
+          root.dataset.admission = 'loading';
+          return {token, id, client, room, version:0, status:'loading'};
+        }
+      } catch { /* Ignore incomplete local state. */ }
+      return null;
+    }
     const token = fragment ? location.hash.slice(8) : pending;
     if (fragment) history.replaceState(null, '', location.pathname);
     root.dataset.admission = 'loading';
@@ -143,6 +157,7 @@
     const version = admission.version;
     let data;
     if (action === 'apply') {
+      admission.left = false;
       if (!admission.client) {
         const bytes = crypto.getRandomValues(new Uint8Array(32));
         admission.client = Array.from(bytes, byte => byte.toString(16).padStart(2,'0')).join('');
@@ -179,6 +194,8 @@
   }
   async function cancelAdmission(leaving) {
     stopAdmissionPoll();
+    admission.left = true;
+    sessionStorage.removeItem(resumeKey);
     if (!admission.id || !['pending','approved'].includes(admission.status)) return;
     const version = admission.version;
     stopPreview();
@@ -305,7 +322,7 @@
       else if (root?.dataset.view) exitView();
       else return;
     } else {
-      if (!current?.negotiated || current.ending) return;
+      if ((!current?.negotiated && !recovery) || current?.ending) return;
       switch (event.key.toLowerCase()) {
         case 'p': setDrawer(opened === 'tracks' ? '' : 'tracks'); break;
         case 'f': void toggleFullscreen(); break;
@@ -391,9 +408,18 @@
         sessionStorage.removeItem('nvr_auth');
         return requireLogin();
       }
+      sessionStorage.removeItem?.(resumeKey);
       applyTheme();
       root.dataset.auth = 'ready';
-      if (admission) return checkInvitation();
+      if (admission) {
+        if (admission.id && admission.client && admission.room) {
+          $('admission-title').textContent = $('room-title').textContent = admission.room.title || admission.room.room_id;
+          $('admission-host').textContent = '邀请人 · ' + admission.room.host_name;
+          showAdmission('loading','正在核对入会申请…');
+          return requestAdmission('status');
+        }
+        return checkInvitation();
+      }
       await roomAction('initial');
     });
   }
@@ -617,6 +643,11 @@
       if (current !== c || c.activity !== activity) return;
       activity.speaking = next;
       paintActivity(c);
+      const speaker = [...next.keys()].map(key => tracks.get(key)).find(id => id && c.tileViews?.get('member:'+id)?.available);
+      if (speaker && speaker !== c.lastSpeaker) {
+        c.lastSpeaker = speaker;
+        if (viewState.layout === 'focus' && !viewState.pin) refreshDemand(c);
+      }
       activity.timer = setTimeout(sample, interval);
     }
     activity.timer = setTimeout(sample, interval);
@@ -714,6 +745,7 @@
       $('member-list').replaceChildren();
       $('member-status').textContent = '';
       c.ticketRequest?.abort();
+      clearTimeout(c.connectTimer);
       clearTimeout(c.disconnectTimer?.id);c.disconnectTimer=null;
       for (const pending of c.pending.values()) { clearTimeout(pending.timer); pending.reject(new Error('连接已关闭')); }
       if(nvrMode) for(const bridge of c.bridges.values()) { bridge.closeRequested=true; void stopBridge(c,bridge,true); }
@@ -1362,7 +1394,7 @@
       if(current!==c||bridge.closeRequested||bridge.abort.signal.aborted){await stopBridge(c,bridge,true);return;}
       bridge.label='等待媒体';bridge.busy=false;renderBridgeTracks(c.snapshot,c);
       if(bridge.sourceEnded)return;
-      const pc=new RTCPeerConnection({iceServers:c.iceServers||[]});bridge.pc=pc;const transceiver=pc.addTransceiver(p.Kind,{direction:'recvonly'});if(p.Kind==='video')preferH264(transceiver);if(audio)pc.addTransceiver('audio',{direction:'recvonly'});
+      const pc=new RTCPeerConnection({iceServers:c.iceServers||[]});bridge.pc=pc;const transceiver=pc.addTransceiver(p.Kind,{direction:'recvonly'});if(p.Kind==='video')preferH264(transceiver,true);if(audio)pc.addTransceiver('audio',{direction:'recvonly'});
       const video=$('bridge-video');video.muted=p.Kind!=='audio'&&!audio;video.controls=p.Kind==='audio'||!!audio;video.hidden=false;video.onplaying=()=>{if(current===c&&!bridge.sourceEnded&&!bridge.closeRequested){clearError('bridge');bridge.label='播放中';$('bridge-status').textContent='WHEP 播放中';renderBridgeTracks(c.snapshot,c);}};
       const media=new MediaStream();pc.ontrack=event=>{if(current!==c||bridge.sourceEnded||bridge.closeRequested)return;media.addTrack(event.track);video.srcObject=media;void video.play().catch(err=>{if(current===c&&!bridge.sourceEnded&&err.name!=='AbortError'&&video.paused)showError('浏览器阻止了播放，请使用播放器控件重试。','bridge');});};
       const offer=await pc.createOffer();await pc.setLocalDescription(offer);await gather(pc);
@@ -1443,7 +1475,8 @@
     const screen = views.find(v => v.screen && v.available && v.key !== viewState.ignoredScreen);
     let main = pinned || screen;
     if (!main && viewState.layout === 'focus') {
-      main = views.find(v => v.available && !v.self) || views.find(v => v.available) || views[0];
+      const speaker = c.tileViews.get('member:' + c.lastSpeaker);
+      main = speaker?.available ? speaker : views.find(v => v.available && !v.self) || views.find(v => v.available) || views.find(v => !v.screen && !v.publication);
     }
     c.mainVideo = main?.publication;
     const layout = main ? 'focus' : 'grid';
@@ -1492,16 +1525,18 @@
     const own = publication && c.own.get(publication.ID);
     const media = publication && c.media.get(publication.ID);
     view.self = member.Self || !!own;
-    view.available = !!publication && !c.disabledTracks.has(publication.ID) && !c.failedSubscriptions.has(publication.ID);
+    view.available = !!publication?.RTPReady && (view.screen || (member.Camera !== 'muted' && own?.track.enabled !== false)) && !c.disabledTracks.has(publication.ID) && !c.failedSubscriptions.has(publication.ID);
     view.name = view.self ? '我' : member.Name || '成员 ' + (index + 1);
     view.label = view.name + (view.screen ? ' · 屏幕共享' : '');
-    const content = media || own?.track;
+    const muted = !view.screen && (member.Camera === 'muted' || own?.track.enabled === false);
+    const content = muted ? null : media || own?.track;
     if (!view.caption || view.content !== content || view.publication !== publication?.ID) {
       view.content = content;
       view.publication = publication?.ID;
-      mountTile(view, publication, media, own, member, index);
+      mountTile(view, publication, muted ? null : media, muted ? null : own, member, index);
     }
     view.caption.textContent = publication && !view.screen ? view.name + ' · 摄像头' : view.label;
+    if (muted) view.caption.textContent = view.name + ' · 摄像头已关闭';
     if (view.detail) view.detail.textContent = hasAudio ? '音频已发布' : '已加入房间';
   }
 
@@ -1713,12 +1748,20 @@
     if(pc.iceGatheringState==='complete')return Promise.resolve();
     return new Promise((resolve,reject)=>{const timer=setTimeout(()=>{pc.removeEventListener('icegatheringstatechange',check);reject(new Error('ICE 收集超时'));},10000);function check(){if(pc.iceGatheringState==='complete'){clearTimeout(timer);pc.removeEventListener('icegatheringstatechange',check);resolve();}}pc.addEventListener('icegatheringstatechange',check);check();});
   }
-  function preferH264(transceiver) {
-    if(!transceiver.setCodecPreferences || !window.RTCRtpSender?.getCapabilities)return;
-    const codecs=RTCRtpSender.getCapabilities('video')?.codecs||[];
-    const compatible=codecs.filter(c=>c.mimeType.toLowerCase()==='video/h264' && /packetization-mode=1/i.test(c.sdpFmtpLine||'') && /profile-level-id=42e0/i.test(c.sdpFmtpLine||''));
-    if(!compatible.length)throw new Error('浏览器不支持此 Demo 使用的 H.264 编码。');
-    transceiver.setCodecPreferences(compatible);
+  function h264Codecs(receiving) {
+    const api = receiving ? window.RTCRtpReceiver || window.RTCRtpSender : window.RTCRtpSender;
+    const codecs = api?.getCapabilities?.('video')?.codecs;
+    return codecs?.filter(c=>c.mimeType.toLowerCase()==='video/h264' && /packetization-mode=1/i.test(c.sdpFmtpLine||'') && /profile-level-id=42e0/i.test(c.sdpFmtpLine||''));
+  }
+  const videoUnsupported = '浏览器不支持会议所需的 H.264 视频格式，仍可使用音频。';
+  function preferH264(transceiver, receiving = false) {
+    if (!transceiver.setCodecPreferences) return;
+    const compatible = h264Codecs(receiving);
+    if (!compatible) return;
+    try {
+      if (compatible.length) return transceiver.setCodecPreferences(compatible);
+    } catch { /* Browser reports capabilities that cannot be selected. */ }
+    throw Object.assign(new Error(videoUnsupported), {codecRejected:true});
   }
   async function negotiate(c) {
     if(current!==c)throw new Error('连接已关闭');
@@ -1728,13 +1771,14 @@
   function fail(c,err,connectionLost=false) {
     if(current!==c || c.ending)return;
     if((c.recovery||(c.negotiated&&c.snapshot?.Generation&&(connectionLost||c.ws?.readyState!==WebSocket.OPEN))) && !err.terminal) {
-      const r=c.recovery||{stream:c.stream,roomID:c.roomID,generation:c.snapshot.Generation,disabledTracks:new Set(c.disabledTracks),manualTracks:new Set(c.manualTracks),attempt:0,screenStopped:!!c.screen,hadBridge:nvrMode&&c.bridges.size>0,bridgeCleanup:nvrMode?[...c.bridges.values()].map(bridge=>({context:c,bridge})):[]};
+      const r=c.recovery||{stream:c.stream,roomID:c.roomID,generation:c.snapshot.Generation,disabledTracks:new Set(c.disabledTracks),manualTracks:new Set(c.manualTracks),attempt:c.connectedAt != null && Date.now()-c.connectedAt >= 5000 ? 0 : (c.attempt || 0),screenStopped:!!c.screen,hadBridge:nvrMode&&c.bridges.size>0,bridgeCleanup:nvrMode?[...c.bridges.values()].map(bridge=>({context:c,bridge})):[]};
       if (c.host) r.invite = c.link;
       c.stream=null;c.recovery=r;closeCurrent();recovery=r;
       if(r.attempt<3){
         const delay=1000*2**r.attempt++;
         state(`正在重连 (${r.attempt}/3)`);showError(`连接已断开，正在重连。${r.screenStopped?'屏幕共享已停止，请重连后重新共享。':''}`);
         join.disabled=true;leave.disabled=false;if(nvrMode)updateRoomControls();
+        recoveryControls(r);
         const authorized = admission && checkGrant(r);
         r.timer = setTimeout(async () => {
           r.timer = null;
@@ -1789,6 +1833,7 @@
 
   function desiredSubscriptions(c) {
     const {Publications,Participants,SubscriptionLimit} = c.snapshot;
+    if (![...c.failedSubscriptions.values()].includes('codec')) clearError('codec');
     const ready = (Publications || []).filter(p => p.RTPReady && !c.own.has(p.ID) && !c.disabledTracks.has(p.ID));
     const desired = new Map(ready.filter(p => p.Kind === 'audio').map(p => [p.ID,p]));
     const share = SubscriptionLimit ? Math.floor(SubscriptionLimit / Math.max(1,Participants?.length || 0)) : Infinity;
@@ -1804,7 +1849,9 @@
       if (p.Source === 'screen') return 2;
       return visible.has(p.ID) ? 3 : Infinity;
     };
-    const videos = ready.filter(p => p.Kind === 'video' && rank(p) < Infinity);
+    const muted = new Set((Participants || []).filter(p => p.Camera === 'muted').map(p => p.ID));
+    const videos = ready.filter(p => p.Kind === 'video' && rank(p) < Infinity &&
+      (p.Source === 'screen' || c.manualTracks.has(p.ID) || !muted.has(p.ParticipantID)));
     videos.sort((a,b) => rank(a)-rank(b) || Number(c.subscribed.has(b.ID))-Number(c.subscribed.has(a.ID)) || a.ParticipantID.localeCompare(b.ParticipantID));
     let selected = 0;
     for (const p of videos) {
@@ -1822,7 +1869,7 @@
           !c.desired.has(p.ID) && !c.failedSubscriptions.has(p.ID)) paused.add(p.ID);
     }
     for (const view of c.tileViews.values()) {
-      if (view.publication && paused.has(view.publication)) view.caption.textContent = view.label + ' · 按需暂停';
+      if (view.available && view.publication && paused.has(view.publication)) view.caption.textContent = view.label + ' · 按需暂停';
     }
     const status = $('subscription-status');
     status.hidden = !paused.size;
@@ -1865,9 +1912,23 @@
     if (changed) await negotiate(c);
     for (const [id,p] of c.desired) {
       if (!c.desired.has(id) || c.subscribed.has(id)) continue;
+      if (p.Kind === 'video' && h264Codecs(true)?.length === 0) {
+        c.failedSubscriptions.set(id, 'codec');
+        showError(videoUnsupported,'codec');
+        continue;
+      }
       if (!await requestSubscription(c, 'subscribe', id)) continue;
       const transceiver = c.pc.addTransceiver(p.Kind,{direction:'recvonly'});
-      if (p.Kind === 'video') preferH264(transceiver);
+      if (p.Kind === 'video') {
+        try { preferH264(transceiver, true); }
+        catch (err) {
+          transceiver.stop();
+          await requestSubscription(c,'unsubscribe',id);
+          c.failedSubscriptions.set(id,'codec');
+          showError(err.message,'codec');
+          continue;
+        }
+      }
       c.subscribed.set(id,{transceiver});
       await negotiate(c);
     }
@@ -1884,7 +1945,11 @@
     if (current === c && c.snapshot) render(c.snapshot,c);
   }
   async function publishTrack(c,track,source) {
-    const video=track.kind==='video';const p=await request(c,'publish',{kind:track.kind,source,codec:video?'video/H264':'audio/opus',track_id:track.id});
+    const video=track.kind==='video';
+    if (video && h264Codecs(false)?.length === 0) {
+      throw Object.assign(new Error(videoUnsupported), {codecRejected:true});
+    }
+    const p=await request(c,'publish',{kind:track.kind,source,codec:video?'video/H264':'audio/opus',track_id:track.id});
     if (current !== c) return null;
     if (source === 'screen' ? !c.screenSession : !canCapture()) return null;
     if (source !== 'screen' && track.readyState === 'ended') {
@@ -1906,7 +1971,14 @@
     }
     const transceiver = c.pc.addTransceiver(track, init);
     const sender = transceiver.sender;
-    if(!sender)throw new Error('浏览器无法创建媒体发送器');if(video&&transceiver)preferH264(transceiver);
+    if(!sender)throw new Error('浏览器无法创建媒体发送器');if(video && transceiver) {
+      try { preferH264(transceiver); }
+      catch (err) {
+        transceiver.stop();
+        await request(c,'unpublish',{publication_id:p.publication.ID});
+        throw err;
+      }
+    }
     c.own.set(p.publication.ID,{track,sender,source});if(c.snapshot)render(c.snapshot,c);return p.publication.ID;
   }
   async function publishDevice(c, track) {
@@ -1914,12 +1986,12 @@
     try {
       return await publishTrack(c, track, audio ? 'microphone' : 'camera');
     } catch (err) {
-      if (!isMediaRejection(err) || current !== c) throw err;
+      if ((!err.codecRejected && !isMediaRejection(err)) || current !== c) throw err;
       if (!canCapture()) return null;
       c.stream.removeTrack(track);
       track.stop();
       reflectDevice(track.kind, null);
-      showError((audio ? '麦克风' : '摄像头') + '发布失败，请检查会议权限后重试。', track.kind);
+      showError(err.codecRejected ? videoUnsupported : (audio ? '麦克风' : '摄像头') + '发布失败，请检查会议权限后重试。', track.kind);
       return null;
     }
   }
@@ -1938,6 +2010,14 @@
     await negotiate(c);
     if (c.snapshot) render(c.snapshot, c);
   }
+  function recoveryControls(r) {
+    for (const kind of ['audio','video']) {
+      const track = r.stream?.getTracks().find(t => t.kind === kind && t.readyState !== 'ended');
+      const button = kind === 'audio' ? mute : cameraToggle;
+      button.disabled = !track?.enabled || !canCapture();
+      reflectDevice(kind, track);
+    }
+  }
   async function connect(retry = null) {
     if (roomBlocked() || inputs.audio.request || inputs.video.request) return;
     if (nvrMode && !sessionStorage.getItem('nvr_auth')) return requireLogin();
@@ -1950,7 +2030,7 @@
     $('room-actions').open = false;
     const c={pending:new Map(),requestID:0,subscribed:new Map(),failedSubscriptions:new Map(),manualTracks:new Set(retry?.manualTracks),own:new Map(),media:new Map(),disabledTracks:new Set(retry?.disabledTracks||[]),bridges:new Map(),queue:Promise.resolve(),negotiated:false,syncPending:false,syncRunning:false,disconnectTimer:null,recovery:retry,roomID:retry?.roomID,deviceSelection:{audio:micDevice.value,video:cameraDevice.value}};
     watchVisibility(c);
-    current=c;if(retry){c.stream=retry.stream;leave.disabled=false;}if(nvrMode)updateRoomControls();
+    current=c;if(retry){c.stream=retry.stream;leave.disabled=false;recoveryControls(retry);}if(nvrMode)updateRoomControls();
     try {
       if(!nvrMode){const login=await fetch('/session',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({token:token.value})});if(!login.ok)throw new Error('访问口令无效，请检查终端中的口令');if(current!==c)return;}
       if(retry&&c.stream)for(const track of c.stream.getTracks())if(track.readyState==='ended')c.stream.removeTrack(track);
@@ -2000,9 +2080,15 @@
       pc.onconnectionstatechange=()=>{
         if(current!==c)return;
         if(['connected','failed','closed'].includes(pc.connectionState)){clearTimeout(c.disconnectTimer?.id);c.disconnectTimer=null;}
-        if(pc.connectionState==='connected')state('媒体连接正常',true);
+        if(pc.connectionState==='connected'){
+          clearTimeout(c.connectTimer);
+          c.connectedAt ??= Date.now();
+          state('媒体连接正常',true);
+        }
         else if(pc.connectionState==='failed')fail(c,new Error('媒体连接失败'),true);
         else if(pc.connectionState==='disconnected'){
+          if (c.connectedAt != null && Date.now()-c.connectedAt >= 5000) c.attempt = 0;
+          c.connectedAt = null;
           state('媒体连接中断');
           if(c.disconnectTimer===null){
             const timer={id:null};c.disconnectTimer=timer;
@@ -2031,6 +2117,13 @@
       await negotiate(c);
       if (current !== c) return;
       c.negotiated = true;
+      c.attempt = retry?.attempt || 0;
+      if (pc.connectionState === 'connected') c.connectedAt ??= Date.now();
+      else {
+        c.connectTimer = setTimeout(() => {
+          if (current === c && pc.connectionState !== 'connected') fail(c,new Error('媒体连接建立超时'),true);
+        }, 15000);
+      }
       startActivity(c);
       leave.disabled = false;
       mute.disabled = cameraToggle.disabled = !canCapture();
@@ -2119,6 +2212,12 @@
   async function toggleDevice(kind) {
     if (!canCapture()) return;
     const c = current;
+    if (recovery && !c?.negotiated) {
+      const track = recovery.stream?.getTracks().find(t => t.kind === kind);
+      if (track) track.enabled = false;
+      recoveryControls(recovery);
+      return;
+    }
     if (!c?.negotiated) return;
     const existing = c.stream?.getTracks().find(t => t.kind === kind);
     if (existing?.readyState === 'ended') {
@@ -2129,6 +2228,7 @@
       existing.enabled = !existing.enabled;
       reflectDevice(kind, existing);
       reportDevices(c);
+      if (kind === 'video' && c.snapshot) refreshDemand(c);
       return;
     }
     const button = kind === 'audio' ? mute : cameraToggle;
@@ -2206,9 +2306,9 @@
         try {
           session.videoID = await publishTrack(c, video, 'screen');
         } catch (err) {
-          if (!isMediaRejection(err)) throw err;
+          if (!err.codecRejected && !isMediaRejection(err)) throw err;
           await session.stop();
-          if (current === c) showError('屏幕画面发布失败，请检查会议权限后重试。', 'screen');
+          if (current === c) showError(err.codecRejected ? videoUnsupported : '屏幕画面发布失败，请检查会议权限后重试。', 'screen');
           return;
         }
         if(session.ended){await session.stop();return;}
@@ -2253,5 +2353,20 @@
     if (failed) showError('声音播放失败，请允许浏览器播放声音后重试。', 'playback');
     else clearError('playback');
   });
-  window.addEventListener('pagehide', exitMeeting);
+  window.addEventListener('pagehide', () => {
+    // An explicit leave cancels the grant. Reloading only restores the
+    // application reference, never the role, devices or a ticket.
+    if (admission && !admission.left && root.dataset.auth === 'ready' && ['ready','pending','approved'].includes(admission.status)) {
+      const {token, id, client, room} = admission;
+      try {
+        sessionStorage.setItem(resumeKey, JSON.stringify({
+          token, id, client, room, account:$('nvr-user').textContent, until:Date.now()+600000
+        }));
+        stopAdmissionPoll();
+        leaveMeeting();
+        return;
+      } catch { /* Fall back to a normal exit when storage is unavailable. */ }
+    }
+    exitMeeting();
+  });
 })();

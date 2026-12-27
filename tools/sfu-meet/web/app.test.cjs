@@ -532,7 +532,7 @@ test('NVR reconnects with a new ticket, preserves muted capture and cancels on l
   const microphone={kind:'audio',id:'mic',enabled:true,readyState:'live',stop(){this.readyState='ended';}};
   const screen={kind:'video',id:'screen',enabled:true,readyState:'live',stop(){this.readyState='ended';}};
   const generation='0123456789abcdef0123456789abcdef', sockets=[], peers=[], tickets=[], commands=[];
-  let captures=0, ticketFailures=0, publishSequence=0;
+  let captures=0, ticketFailures=0, publishSequence=0, now=0;
   class Socket {
     static OPEN=1;
     constructor(url){this.url=url;this.readyState=1;sockets.push(this);setImmediate(()=>this.onmessage({data:JSON.stringify({type:'snapshot',snapshot:{Generation:generation,Participants:[],Publications:[]}})}));}
@@ -560,7 +560,7 @@ test('NVR reconnects with a new ticket, preserves muted capture and cancels on l
   let retryCallback;
   const schedule=(fn,ms)=>{if(ms===1000||ms===2000||ms===4000){retryCallback=fn;return 'retry';}return setTimeout(fn,ms);};
   const cancel=id=>{if(id==='retry')retryCallback=null;else clearTimeout(id);};
-  const context={document:{documentElement:{dataset:{mode:'nvr'}},getElementById:element,createElement:()=>new Element()},window:{addEventListener(){}},location:{protocol:'https:',host:'nvr.test'},navigator:{mediaDevices:{async getUserMedia(){captures++;return new Stream([microphone]);},async getDisplayMedia(){return new Stream([screen]);}}},sessionStorage:{getItem:()=> 'encoded',setItem(){}},fetch,WebSocket:Socket,RTCPeerConnection:Peer,MediaStream:Stream,AbortController,setTimeout:schedule,clearTimeout:cancel,Map,Set,Promise,Error,encodeURIComponent};
+  const context={Date:{now:()=>now},document:{documentElement:{dataset:{mode:'nvr'}},getElementById:element,createElement:()=>new Element()},window:{addEventListener(){}},location:{protocol:'https:',host:'nvr.test'},navigator:{mediaDevices:{async getUserMedia(){captures++;return new Stream([microphone]);},async getDisplayMedia(){return new Stream([screen]);}}},sessionStorage:{getItem:()=> 'encoded',setItem(){}},fetch,WebSocket:Socket,RTCPeerConnection:Peer,MediaStream:Stream,AbortController,setTimeout:schedule,clearTimeout:cancel,Map,Set,Promise,Error,encodeURIComponent};
   vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../../../internal/sfumeetui/web/app.js'),'utf8'),context);
   const waitFor=async predicate=>{for(let i=0;i<100;i++){if(predicate())return;await new Promise(resolve=>setTimeout(resolve,5));}assert.fail('operation timed out');};
   element('nvr-room').value='default';element('microphone').checked=true;
@@ -585,6 +585,7 @@ test('NVR reconnects with a new ticket, preserves muted capture and cancels on l
   assert.equal(microphone.enabled,false);assert.equal(element('mute').attributes['aria-pressed'],'true');
   assert.equal(commands.filter(c=>c.type==='publish').length,3);
   assert.match(element('error').textContent,/重新开启屏幕共享/);
+  now+=6000;
   ticketFailures=1;sockets[1].disconnect();assert.equal(typeof retryCallback,'function');
   const failedRetry=retryCallback;retryCallback=null;failedRetry();
   await waitFor(()=>tickets.length===3 && typeof retryCallback==='function');
@@ -618,7 +619,7 @@ test('media disconnect recovers briefly and reconnects only after its grace peri
   const schedule=(fn,ms)=>{
     const peer=peers[peers.length-1];
     if(ms===10000&&peer?.connectionState==='disconnected'&&!peer.closed){const timer={kind:'media',fn,active:true};deadlines.push(timer);return timer;}
-    if(ms===1000){retryCallback=fn;return 'retry';}
+    if(ms===1000||ms===2000){retryCallback=fn;return 'retry';}
     return setTimeout(fn,ms);
   };
   const cancel=id=>{if(id==='retry')retryCallback=null;else if(id?.kind==='media')id.active=false;else clearTimeout(id);};
@@ -1459,7 +1460,7 @@ for (const scenario of ['video-ended','audio-ended','during-create','temporarily
   element('leave').listeners.click();
 });
 
-function meetLobby({ auth, fetch, mediaDevices, schedule = setTimeout, socket, peer, hash = '', storage = new Map() } = {}) {
+function meetLobby({ auth, codecs, fetch, mediaDevices, schedule = setTimeout, socket, peer, hash = '', storage = new Map() } = {}) {
   const elements = new Map(), events = {};
   const element = id => {
     if (!elements.has(id)) elements.set(id, {
@@ -1480,11 +1481,11 @@ function meetLobby({ auth, fetch, mediaDevices, schedule = setTimeout, socket, p
     history: {replaceState(_state, _title, url) { assert.equal(url, location.pathname); location.hash=''; }},
     crypto:require('node:crypto').webcrypto, URL,
     document: { documentElement:root, getElementById:element, createElement:()=>element(Symbol()) },
-    window: { addEventListener(type, fn) { events[type] = fn; } },
+    window: { RTCRtpSender:codecs && {getCapabilities:()=>({codecs})}, performance:{getEntriesByType:()=>[{type:'reload'}]}, addEventListener(type, fn) { events[type] = fn; } },
     sessionStorage: {
       getItem(key) { return key==='nvr_auth' ? auth : storage.get(key); },
       removeItem(key) { if (key==='nvr_auth') auth = null; else storage.delete(key); },
-      setItem(key, value) { assert.equal(key,'sfu_pending_invite'); storage.set(key,value); }
+      setItem(key, value) { assert.ok(['sfu_pending_invite','sfu_meet_resume'].includes(key)); storage.set(key,value); }
     },
     navigator:{ mediaDevices }, fetch, atob, AbortController, setTimeout:schedule, clearTimeout,
     location, WebSocket:socket, RTCPeerConnection:peer,
@@ -2250,7 +2251,7 @@ async function viewingCall(t) {
   t.after(() => element('leave').listeners.click());
   const stage = element('tiles');
   const members = [{ID:'local',Name:'林青',Self:true},{ID:'remote',Name:'陈昕'}];
-  const camera = {...publication, RTPReady:false};
+  const camera = {...publication, RTPReady:true};
   const screen = {...camera, ID:'share', ParticipantID:'local', Source:'screen'};
   const snapshot = (Publications, Participants = members) => socket.onmessage({
     data:JSON.stringify({type:'snapshot', snapshot:{Publications, Participants}})
@@ -2572,4 +2573,107 @@ test('a removed publication is already unsubscribed and late events cannot remov
   snapshot([]);
   await waitFor(()=>commands.filter(c=>c.type==='offer').length===5);
   assert.equal(commands.filter(c=>c.type==='unsubscribe').length,1);
+});
+
+test('recovery times out without media and permits muting before republication', async () => {
+  const delays = [], peers = [], commands = [];
+  const track = {kind:'audio',id:'mic',enabled:true,readyState:'live',stop(){this.readyState='ended';}};
+  const {Socket,Peer} = meetingTransport(undefined, commands);
+  let retry, timeout;
+  class ConnectingPeer extends Peer {
+    constructor() {
+      super();
+      this.connectionState = peers.length ? 'connecting' : 'connected';
+      peers.push(this);
+    }
+  }
+  const {events,element,root} = meetLobby({
+    auth:inviteAuth,socket:Socket,peer:ConnectingPeer,
+    mediaDevices:{getUserMedia:async()=>({getTracks:()=>[track]})},
+    schedule(fn,ms) {
+      if ([1000,2000,4000].includes(ms)) { delays.push(ms); retry=fn; }
+      if (ms===15000) timeout=fn;
+    },
+    fetch:async path=>jsonResponse(path.endsWith('/rooms/')?[{id:'default',generation:'gen'}]:{ticket:'ok'})
+  });
+  await events.pageshow();
+  element('microphone').checked=true;
+  element('join-form').listeners.submit({preventDefault(){}});
+  for (let i=0;i<8;i++) await tick();
+  peers[0].connectionState='failed';
+  peers[0].onconnectionstatechange();
+  assert.equal(element('mute').disabled,false);
+  await element('mute').listeners.click();
+  assert.equal(track.enabled,false);
+  for (let i=0;i<3;i++) {
+    const resume=retry;
+    retry=timeout=null;
+    await resume();
+    for (let j=0;j<8;j++) await tick();
+    assert.equal(track.enabled,false);
+    timeout();
+  }
+  assert.deepEqual(delays,[1000,2000,4000]);
+  assert.equal(retry,null);
+  assert.equal(track.readyState,'ended');
+  assert.equal(root.dataset.phase,'lobby');
+});
+
+test('missing H264 keeps audio subscriptions and does not publish a camera', async () => {
+  const commands=[];
+  let socket;
+  const {Socket,Peer}=meetingTransport(s=>{socket=s;},commands);
+  const camera={kind:'video',id:'cam',stop(){this.stopped=true;}};
+  const {events,element,root}=meetLobby({
+    auth:inviteAuth,socket:Socket,peer:Peer,codecs:[],
+    mediaDevices:{getUserMedia:async()=>({tracks:[camera],getTracks(){return [...this.tracks];},removeTrack(){this.tracks=[];}})},
+    fetch:async path=>jsonResponse(path.endsWith('/rooms/')?[{id:'default',generation:'gen'}]:{ticket:'ok'})
+  });
+  await events.pageshow();
+  element('camera').checked=true;
+  element('join-form').listeners.submit({preventDefault(){}});
+  for(let i=0;i<8;i++) await tick();
+  const Publications=['audio','video'].map(Kind=>({ID:Kind,ParticipantID:'remote',Kind,RTPReady:true,Source:Kind==='audio'?'microphone':'camera'}));
+  socket.onmessage({data:JSON.stringify({type:'snapshot',snapshot:{Generation:'gen',Participants:[{ID:'remote'}],Publications}})});
+  for(let i=0;i<8;i++) await tick();
+  assert.equal(camera.stopped,true);
+  assert.equal(root.dataset.phase,'call');
+  assert.match(element('error').textContent,/H\.264/);
+  assert.deepEqual(commands.filter(c=>c.type==='subscribe').map(c=>c.publication_id),['audio']);
+  assert.ok(!commands.some(c=>c.type==='publish'));
+  element('leave').listeners.click();
+});
+
+test('automatic focus skips muted cameras and screens without RTP',async t=>{
+  const {snapshot,screen,camera,members,element,tile,main,pin}=await viewingCall(t);
+  const people=[members[0],{...members[1],Camera:'muted'},{ID:'third',Camera:'on'}];
+  const active={...camera,ID:'active',ParticipantID:'third'};
+  snapshot([camera,active,{...screen,RTPReady:false}],people);
+  element('layout-focus').listeners.click();
+  assert.equal(main(),tile('third'));
+  snapshot([camera,active,screen],people);
+  assert.equal(main(),tile('local','screen'));
+  pin('remote').listeners.click();
+  assert.equal(main(),tile('remote'));
+});
+
+for (const state of ['ready','pending','approved']) test('reload revalidates '+state+' invitations without auto-joining',async()=>{
+  const storage=new Map(),actions=[];
+  const opts={storage,auth:inviteAuth,schedule(){},fetch:async path=>{
+    const action=path.split('/').pop();
+    actions.push(action);
+    if(action==='preview')return jsonResponse(inviteRoom);
+    if(action==='apply')return jsonResponse({id:'app',status:state,role:'member'});
+    return jsonResponse({id:'app',status:'approved',role:'viewer'});
+  }};
+  const a=meetLobby({...opts,hash:inviteHash});
+  await a.events.pageshow();
+  if(state!=='ready')await a.element('admission-apply').listeners.click();
+  a.events.pagehide();
+  const b=meetLobby(opts);
+  await b.events.pageshow();
+  assert.equal(actions.at(-1),state==='ready'?'preview':'status');
+  assert.equal(b.root.dataset.role,state==='ready'?'':'viewer');
+  assert.notEqual(b.root.dataset.phase,'call');
+  assert.equal(storage.size,0);
 });
