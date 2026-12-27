@@ -241,6 +241,8 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				}
 			case "unpublish":
 				err = session.Unpublish(ctx, c.PublicationID)
+			case "video_focus":
+				err = session.SetVideoFocus(ctx, c.PublicationID)
 			case "subscribe":
 				err = session.Subscribe(ctx, c.PublicationID)
 			case "unsubscribe":
@@ -249,7 +251,9 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				reply.Error = "unsupported_command"
 			}
 			if err != nil {
-				if errors.Is(err, access.ErrDenied) {
+				if errors.Is(err, sfu.ErrSubscriptionLimit) {
+					reply.Error = "subscription_limit"
+				} else if errors.Is(err, access.ErrDenied) {
 					reply.Error = "forbidden"
 				} else {
 					reply.Error = "operation_failed"

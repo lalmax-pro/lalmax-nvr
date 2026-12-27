@@ -49,13 +49,14 @@ type Participant struct {
 
 // Snapshot is an independent copy of room membership at one instant.
 type Snapshot struct {
-	Key           Key
-	Generation    string
-	Sequence      uint64
-	Participants  []Participant
-	Closed        bool
-	Publications  []Publication
-	Subscriptions []Subscription
+	Key               Key
+	Generation        string
+	Sequence          uint64
+	Participants      []Participant
+	Closed            bool
+	Publications      []Publication
+	Subscriptions     []Subscription
+	SubscriptionLimit int `json:",omitempty"`
 }
 
 // Manager owns room instances. Authentication is the caller's responsibility.
@@ -217,6 +218,7 @@ type Room struct {
 	sequence         uint64
 	watchers         map[chan Event]struct{}
 	rtpPublications  map[string]*rtpforward.LayeredFanout
+	videoFocus       map[string]string
 	rtpSubscriptions map[subscriptionKey]*rtpforward.LayeredSubscriber
 	senderReports    map[string]map[uint32]SenderReport
 }
@@ -359,7 +361,7 @@ func (r *Room) Snapshot() Snapshot {
 }
 
 func (r *Room) snapshotLocked() Snapshot {
-	s := Snapshot{Key: r.key, Generation: r.generation, Sequence: r.sequence, Closed: r.closed, Participants: make([]Participant, 0, len(r.participants))}
+	s := Snapshot{Key: r.key, SubscriptionLimit: r.limits.MaxSubscriptions, Generation: r.generation, Sequence: r.sequence, Closed: r.closed, Participants: make([]Participant, 0, len(r.participants))}
 	for _, p := range r.participants {
 		s.Participants = append(s.Participants, p)
 	}
@@ -384,6 +386,7 @@ func (r *Room) closeLocked() {
 	}
 	clear(r.rtpPublications)
 	clear(r.rtpSubscriptions)
+	clear(r.videoFocus)
 	clear(r.senderReports)
 	clear(r.participants)
 	clear(r.sessions)

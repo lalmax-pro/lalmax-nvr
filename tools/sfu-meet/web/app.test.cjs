@@ -65,7 +65,7 @@ test('screen stopped during publication is removed without leaving the room', as
   element('leave').listeners.click();
 });
 
-async function remoteMeeting() {
+async function remoteMeeting(options = {}) {
   class Element {
     constructor(id = '') { this.id=id; this.children=[]; this.listeners={}; this.attributes={}; this.disabled=false; this.hidden=true; this.checked=false; this.value=''; this.textContent=''; this.classList={ toggle() {} }; }
     addEventListener(type, fn) { this.listeners[type]=fn; }
@@ -102,13 +102,13 @@ async function remoteMeeting() {
     async setLocalDescription() { this.localDescription={sdp:'offer'}; } async setRemoteDescription() {}
     addTransceiver() { return this.transceiver={stop() {}}; } close() {}
   }
-  const context={document:{getElementById:element,createElement:tag=>{const value=new Element();if(tag==='video')remoteVideo=value;return value;}},window:{addEventListener(){}},location:{protocol:'http:',host:'127.0.0.1'},navigator:{},fetch:async()=>({ok:true}),WebSocket:Socket,RTCPeerConnection:Peer,MediaStream:class{},setTimeout,clearTimeout,Map,Set,Promise,Error};
+  const context={...options,document:{...options.document,getElementById:element,createElement:tag=>{const value=new Element();if(tag==='video')remoteVideo=value;return value;}},window:{addEventListener(){}},location:{protocol:'http:',host:'127.0.0.1'},navigator:{},fetch:async()=>({ok:true}),WebSocket:Socket,RTCPeerConnection:Peer,MediaStream:class{},setTimeout,clearTimeout,Map,Set,Promise,Error};
   vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../../../internal/sfumeetui/web/app.js'),'utf8'),context);
   element('join-form').listeners.submit({preventDefault(){}});
   const waitFor=async predicate=>{for(let i=0;i<100;i++){if(predicate())return;await new Promise(resolve=>setTimeout(resolve,5));}assert.fail('operation timed out');};
   await waitFor(()=>!element('share').disabled);
   const publication={ID:'remote-video-id',ParticipantID:'remote',Source:'camera',Kind:'video',Codec:'video/H264',RTPReady:true};
-  return {socket,commands,element,peer,publication,waitFor,peers:()=>peers,remoteVideo:()=>remoteVideo};
+  return {socket,commands,element,peer,publication,waitFor,document:context.document,peers:()=>peers,remoteVideo:()=>remoteVideo};
 }
 
 test('remote tracks can be unsubscribed and resubscribed without reconnecting', async () => {
@@ -2437,4 +2437,139 @@ test('microphone activity follows live tracks without moving tiles or sampling s
   await pending;
   assert.equal(sample, null);
   assert.notEqual(remote.dataset.speaking, 'true');
+});
+
+async function demandCall(t, count, limit=256) {
+  let observer;
+  class IntersectionObserver {
+    constructor(callback) { observer=this; this.report=callback; this.tiles=new Set(); }
+    observe(tile) { this.tiles.add(tile); }
+    unobserve(tile) { this.tiles.delete(tile); }
+    disconnect() { this.tiles.clear(); }
+  }
+  const call=await remoteMeeting({IntersectionObserver,document:{
+    addEventListener(type,handler) { if(type==='visibilitychange') this.changeVisibility=handler; }
+  }});
+  const {socket,commands,element,publication,waitFor}=call;
+  t.after(()=>element('leave').listeners.click());
+  const participants=Array.from({length:count},(_,i)=>({ID:String(i),Name:'成员'+i,Self:i===0}));
+  const cameras=participants.slice(1).map(p=>({...publication,ParticipantID:p.ID,ID:'v'+p.ID}));
+  const audio=cameras.map(p=>({...p,ID:'a'+p.ParticipantID,Kind:'audio',Source:'microphone',Codec:'audio/opus'}));
+  function snapshot(publications=[...cameras,...audio]) {
+    socket.onmessage({data:JSON.stringify({type:'snapshot',snapshot:{Participants:participants,Publications:publications,SubscriptionLimit:limit}})});
+  }
+  const remoteTiles=()=>element('tiles').children.filter(tile=>tile.attributes['data-member']!=='0');
+  function visible(...ids) {
+    observer.report(remoteTiles().map(target=>{
+      const shown=ids.includes(target.attributes['data-member']);
+      return {target,isIntersecting:shown,intersectionRatio:shown?1:0};
+    }));
+  }
+  const button=i=>element('track-list').children[i-1].children[1];
+  const pin=i=>remoteTiles().find(tile=>tile.attributes['data-member']===String(i)).children.find(child=>child.className==='tile-pin').listeners.click();
+  const requests=type=>commands.filter(c=>c.type===type).map(c=>c.publication_id);
+  const active=()=>cameras.filter((p,i)=>button(i+1).attributes['aria-pressed']==='true').map(p=>p.ID);
+  snapshot();
+  await waitFor(()=>requests('subscribe').length>=audio.length);
+  return {...call,observer,button,visible,pin,snapshot,requests,active,cameras,audio};
+}
+
+test('viewport changes coalesce, offscreen pins win and manual choices survive snapshots',async t=>{
+  const {observer,button,visible,pin,snapshot,requests,active,waitFor,element}=await demandCall(t,4);
+  assert.deepEqual(requests('subscribe'),['a1','a2','a3']);
+  visible('1','2');
+  await waitFor(()=>active().length===2);
+  assert.deepEqual(active(),['v1','v2']);
+  visible('3');
+  visible('1','2');
+  await new Promise(resolve=>setTimeout(resolve,320));
+  assert.deepEqual(requests('unsubscribe'),[]);
+  pin(3);
+  await waitFor(()=>requests('video_focus').includes('v3'));
+  assert.deepEqual(active(),['v1','v2','v3']);
+  element('layout-grid').listeners.click();
+  await waitFor(()=>requests('video_focus').at(-1)==='' && active().length===2);
+  assert.deepEqual(requests('unsubscribe'),['v3']);
+  assert.equal(button(3).textContent,'订阅');
+  button(3).listeners.click();
+  await waitFor(()=>active().length===3);
+  button(1).listeners.click();
+  await waitFor(()=>active().length===2);
+  visible('1');
+  snapshot();
+  await waitFor(()=>active().length===1);
+  assert.deepEqual(active(),['v3']);
+  assert.ok(requests('unsubscribe').every(id=>id.startsWith('v')));
+  element('leave').listeners.click();
+  assert.equal(observer.tiles.size,0);
+});
+
+for(const size of [11,12,15]) test('audio first with a fair automatic video budget for '+size+' peers',async t=>{
+  const {active,cameras,visible,waitFor,requests,pin}=await demandCall(t,size);
+  visible(...cameras.map(p=>p.ParticipantID));
+  const max=Math.min(8,Math.floor(256/size)-(size-1));
+  await waitFor(()=>active().length===max);
+  const paused=cameras.find(p=>!active().includes(p.ID));
+  pin(paused.ParticipantID);
+  await waitFor(()=>active().includes(paused.ID));
+  assert.equal(active().length,max);
+  assert.ok(size*(size-1+max)<=256);
+  assert.equal(requests('subscribe').filter(id=>id.startsWith('a')).length,size-1);
+  assert.equal(requests('unsubscribe').length,1);
+});
+
+test('a full room reports a retryable subscription limit and keeps the call open',async t=>{
+  const {socket,element,button,requests,visible,waitFor,snapshot}=await demandCall(t,2);
+  socket.reject=msg=>msg.type==='subscribe'?'subscription_limit':undefined;
+  visible('1');
+  await waitFor(()=>button(1).textContent==='重试订阅');
+  assert.match(element('error').textContent,/订阅.*上限/);
+  snapshot();
+  await new Promise(resolve=>setTimeout(resolve,40));
+  assert.equal(requests('subscribe').length,2);
+  socket.reject=null;
+  button(1).listeners.click();
+  await waitFor(()=>button(1).textContent==='取消订阅');
+  assert.doesNotMatch(element('error').textContent,/上限/);
+  assert.equal(element('leave').disabled,false);
+});
+
+test('hidden tabs release automatic video but preserve manual video, microphone and screen audio',async t=>{
+  const {document,active,cameras,audio,visible,button,snapshot,requests,waitFor}=await demandCall(t,3);
+  visible('1');
+  await waitFor(()=>active().length===1);
+  button(2).listeners.click();
+  await waitFor(()=>active().length===2);
+  snapshot([...cameras,...audio,{...cameras[0],Source:'screen',ID:'screen'},{...audio[0],Source:'screen',ID:'sound'}]);
+  await waitFor(()=>requests('video_focus').includes('screen'));
+  document.hidden=true;
+  document.changeVisibility();
+  await waitFor(()=>requests('unsubscribe').includes('screen') && active().length===1);
+  assert.deepEqual(active(),['v2']);
+  assert.deepEqual(requests('unsubscribe').sort(),['screen','v1']);
+  document.hidden=false;
+  document.changeVisibility();
+  await waitFor(()=>requests('subscribe').filter(id=>id==='screen').length===2);
+  assert.equal(requests('subscribe').filter(id=>id==='sound').length,1);
+});
+
+test('a removed publication is already unsubscribed and late events cannot remove a replacement video',async t=>{
+  const {peer,commands,publication,remoteVideo,snapshot,tile,waitFor,element}=await viewingCall(t);
+  snapshot([publication]);
+  await waitFor(()=>commands.filter(c=>c.type==='offer').length===2);
+  const old={kind:'video'};
+  peer.ontrack({transceiver:peer.transceiver,track:old});
+  const toggle=()=>element('track-list').children[0].children[1];
+  await waitFor(()=>toggle().textContent==='取消订阅');
+  toggle().listeners.click();
+  await waitFor(()=>toggle().textContent==='订阅');
+  toggle().listeners.click();
+  await waitFor(()=>toggle().textContent==='取消订阅');
+  peer.ontrack({transceiver:peer.transceiver,track:{kind:'video'}});
+  const replacement=remoteVideo();
+  old.onended();
+  assert.ok(tile('remote').children.includes(replacement));
+  snapshot([]);
+  await waitFor(()=>commands.filter(c=>c.type==='offer').length===5);
+  assert.equal(commands.filter(c=>c.type==='unsubscribe').length,1);
 });

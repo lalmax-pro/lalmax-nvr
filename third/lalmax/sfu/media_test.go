@@ -247,3 +247,95 @@ func TestNegotiatedCodecFollowsPublicationGeneration(t *testing.T) {
 		t.Fatalf("metadata leaked to new publication: %+v", got)
 	}
 }
+
+func TestCameraBudgetFollowsViewerFocus(t *testing.T) {
+	r, _ := NewManager().Create(Key{"n", "budget"}, 0)
+	viewer, _ := r.JoinSession(Participant{ID: "viewer"})
+	add := func(id string) (string, *rtpforward.LayeredSubscriber) {
+		t.Helper()
+		session, _ := r.JoinSession(Participant{ID: id})
+		p, err := r.PublishSession(id, session, "video", "camera", "video/H264")
+		if err != nil {
+			t.Fatal(err)
+		}
+		codec := NegotiatedCodec{MimeType: "video/H264", ClockRate: 90000, FMTP: "packetization-mode=1;profile-level-id=42e01f"}
+		for rid, rate := range map[string]uint64{"l": 150000, "m": 500000, "h": 1500000} {
+			if err := r.EnablePublicationLayerRTPWithCodec(id, session, p.ID, 4, 8, codec, rid, rate); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := r.SubscribeSession("viewer", viewer, p.ID); err != nil {
+			t.Fatal(err)
+		}
+		sub, err := r.OpenSubscriptionRTP("viewer", viewer, p.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(sub.Close)
+		return p.ID, sub
+	}
+	a, first := add("a")
+	_, second := add("b")
+	check := func(wantFirst, wantSecond string) {
+		t.Helper()
+		for _, sub := range []*rtpforward.LayeredSubscriber{first, second} {
+			if err := sub.SelectLayer("h"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := r.UpdateSubscriberBandwidth("viewer", 2100000); err != nil {
+			t.Fatal(err)
+		}
+		if first.SelectedLayer() != wantFirst || second.SelectedLayer() != wantSecond {
+			t.Fatalf("got %s/%s, want %s/%s", first.SelectedLayer(), second.SelectedLayer(), wantFirst, wantSecond)
+		}
+	}
+	check("m", "m")
+	if err := r.SetVideoFocus("viewer", "stale", a); !errors.Is(err, ErrStaleSession) {
+		t.Fatal(err)
+	}
+	if err := r.SetVideoFocus("viewer", viewer, "unknown"); !errors.Is(err, ErrSubscriptionNotFound) {
+		t.Fatal(err)
+	}
+	seq := r.Snapshot().Sequence
+	if err := r.SetVideoFocus("viewer", viewer, a); err != nil {
+		t.Fatal(err)
+	}
+	if r.Snapshot().Sequence != seq {
+		t.Fatal("private focus changed the room snapshot")
+	}
+	check("h", "l")
+	if err := r.SetVideoFocus("viewer", viewer, ""); err != nil {
+		t.Fatal(err)
+	}
+	check("m", "m")
+	if err := r.SetVideoFocus("viewer", viewer, a); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.UnsubscribeSession("viewer", viewer, a); err != nil {
+		t.Fatal(err)
+	}
+	if r.videoFocus["viewer"] != "" {
+		t.Fatal("stale focus after unsubscribe")
+	}
+}
+
+func TestCameraBudgetReservesAudioAndScreen(t *testing.T) {
+	for _, tc := range []struct {
+		bps, audio, screen, cameras int
+		focus                       bool
+		main, others                int
+	}{
+		{0, 2, 0, 2, true, 0, 0},
+		{30000, 2, 0, 2, true, 0, 0},
+		{1000000, 0, 0, 1, false, 1000000, 1000000},
+		{1096000, 2, 1, 2, false, 250000, 250000},
+		{300000, 0, 0, 2, true, 150000, 150000},
+		{5000000, 0, 0, 3, true, 1875000, 1562500},
+	} {
+		main, other := cameraBudget(tc.bps, tc.audio, tc.screen, tc.cameras, tc.focus)
+		if main != tc.main || other != tc.others {
+			t.Errorf("%+v: got %d/%d", tc, main, other)
+		}
+	}
+}
