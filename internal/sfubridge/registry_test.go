@@ -275,7 +275,7 @@ func (failingPublisher) DelCustomizePubSession(logic.ICustomizePubSessionContext
 }
 func TestRegistryReportsAsynchronousFailure(t *testing.T) {
 	service, _, _, grants, pub := setup(t)
-	service.publisher = failingPublisher{}
+	service.publisher = fixedPublisher(failingPublisher{})
 	registry, err := NewRegistry(service, (&managementPolicy{}).allow, 1)
 	if err != nil {
 		t.Fatal(err)

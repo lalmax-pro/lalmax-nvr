@@ -12,6 +12,7 @@ import (
 	"github.com/q191201771/lal/pkg/logic"
 	"github.com/q191201771/lalmax/sfu"
 	"github.com/q191201771/lalmax/sfu/access"
+	"github.com/q191201771/lalmax/sfu/bridge"
 )
 
 type testPolicy struct {
@@ -210,5 +211,47 @@ func TestValidationFailureReleasesSessionAndCapacity(t *testing.T) {
 	case <-h.Done():
 	case <-time.After(3 * time.Second):
 		t.Fatal("bridge did not stop")
+	}
+}
+
+func TestRetiringPublisherStopsOldBridgeAndAllowsReplacement(t *testing.T) {
+	s, _, first, grants, id := setup(t)
+	owner, retire := context.WithCancel(context.Background())
+	defer retire()
+	s.publisher = func() (bridge.Publisher, context.Context) { return first, owner }
+	h, err := s.Start(context.Background(), "operator", id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-first.opened:
+	case <-time.After(3 * time.Second):
+		t.Fatal("not opened")
+	}
+	retire()
+	select {
+	case <-h.Done():
+	case <-time.After(3 * time.Second):
+		t.Fatal("old bridge not stopped")
+	}
+	if grants.AuthorizePlayback("rtsp", h.StreamID, h.PlaybackToken) == nil {
+		t.Fatal("retired grant still active")
+	}
+	select {
+	case <-first.closed:
+	default:
+		t.Fatal("old publisher not closed")
+	}
+	second := &testPublisher{opened: make(chan string, 1), closed: make(chan struct{}, 1)}
+	s.publisher = fixedPublisher(second)
+	next, err := s.Start(context.Background(), "operator", id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer next.Stop()
+	select {
+	case <-second.opened:
+	case <-time.After(3 * time.Second):
+		t.Fatal("new publisher not used")
 	}
 }

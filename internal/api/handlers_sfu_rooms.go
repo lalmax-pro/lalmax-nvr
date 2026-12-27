@@ -166,3 +166,50 @@ func (h *Handler) closeSFURoom(w http.ResponseWriter, r *http.Request) {
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
+
+// Aggregate only after ListRooms has authorized the operator. Never return
+// publication IDs, room names, participant identities or playback credentials.
+func (h *Handler) sfuDiagnostics(w http.ResponseWriter, r *http.Request) {
+	principal, ok := h.sfuRoomRequest(w, r)
+	if !ok {
+		return
+	}
+	rooms, err := h.sfuRooms.ListRooms(r.Context(), principal)
+	if err != nil {
+		sfuRoomError(w, err)
+		return
+	}
+	var stats struct {
+		Ready         bool `json:"media_ready"`
+		Rooms         int  `json:"rooms"`
+		Participants  int  `json:"participants"`
+		Bridges       int  `json:"bridges"`
+		Recordings    int  `json:"recordings"`
+		Publications  int  `json:"publications"`
+		Subscriptions int  `json:"subscriptions"`
+		Limit         int  `json:"subscription_limit"`
+	}
+	if engine, ok := h.sfuRooms.(interface{ MediaReady() bool }); ok {
+		stats.Ready = engine.MediaReady()
+	}
+	for _, room := range rooms {
+		if room.Closed {
+			continue
+		}
+		stats.Rooms++
+		stats.Publications += len(room.Publications)
+		stats.Subscriptions += len(room.Subscriptions)
+		stats.Limit += room.SubscriptionLimit
+		if room.Recording != nil {
+			stats.Recordings++
+		}
+		for _, p := range room.Participants {
+			if strings.HasPrefix(p.ID, "bridge_") {
+				stats.Bridges++
+			} else {
+				stats.Participants++
+			}
+		}
+	}
+	writeJSON(w, 200, stats)
+}

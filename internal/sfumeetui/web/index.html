@@ -6,6 +6,7 @@
   <meta name="color-scheme" content="light dark">
   <title>SFU Meet · 音视频会议</title>
   <link rel="stylesheet" href="./style.css">
+  <script src="./media.js" defer></script>
   <script src="./app.js" defer></script>
 </head>
 <body>
@@ -268,6 +269,10 @@
           </select>
           <p>仅影响接收，不会关闭你的麦克风或摄像头。</p>
           <p>网络质量 · <span id="network-grade">—</span></p>
+          <div id="server-diagnostics" hidden>
+            <button type="button" id="check-server">检查会议服务</button>
+            <p id="server-summary" role="status"></p>
+          </div>
           <details id="network-stats">
             <summary>媒体统计</summary>
             <p id="network-status">加入会议后可查看。</p>

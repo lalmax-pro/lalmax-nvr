@@ -1,5 +1,6 @@
 (() => {
   'use strict';
+  const {h264Codecs, preferH264, videoUnsupported, desiredSubscriptions, networkStats} = MeetMedia;
   const $ = id => document.getElementById(id);
   const form = $('join-form'), token = $('token'), micOption = $('microphone'), cameraOption = $('camera');
   const micDevice=$('microphone-device'), cameraDevice=$('camera-device');
@@ -694,55 +695,10 @@
     for(const id of ['network-grade','network-send','network-receive','network-loss','network-rtt','network-layers','network-layer-state'])$(id).textContent='—';
     networkStatus.textContent=message;
   }
-  function networkRate(kbps) { return kbps>=1000?`${(kbps/1000).toFixed(2)} Mbps`:`${kbps.toFixed(0)} kbps`; }
   function updateNetworkStats(report) {
-    const previous=networkPrevious, next=new Map(), all=new Map(), layers=new Map();let sent=0,received=0,sentKnown=false,receivedKnown=false,lost=0,packets=0,lossKnown=false,hasMedia=false,rtt;
-    report.forEach(item=>all.set(item.id,item));
-    for(const item of all.values()) {
-      if(item.type==='transport' && item.selectedCandidatePairId) {
-        const pair=all.get(item.selectedCandidatePairId);
-        if(Number.isFinite(pair?.currentRoundTripTime) && pair.currentRoundTripTime>=0)rtt=pair.currentRoundTripTime;
-      }
-      if(item.type!=='inbound-rtp' && item.type!=='outbound-rtp')continue;
-      if(item.isRemote || (item.kind && item.kind!=='audio' && item.kind!=='video'))continue;
-      hasMedia=true;next.set(item.id,item);const old=previous.get(item.id);
-      if(item.type==='outbound-rtp' && item.kind==='video' && typeof item.rid==='string' && item.rid){
-        const layer=layers.get(item.rid)||{kbps:0,known:false,framesEncoded:0,hasFrames:false,active:undefined,width:undefined,height:undefined,quality:undefined};
-        if(old && Number.isFinite(item.timestamp) && Number.isFinite(old.timestamp) && Number.isFinite(item.bytesSent) && Number.isFinite(old.bytesSent) && item.bytesSent>=old.bytesSent){
-          const elapsed=item.timestamp-old.timestamp;if(elapsed>0){layer.kbps+=(item.bytesSent-old.bytesSent)*8/elapsed;layer.known=true;}
-        }
-        if(Number.isFinite(item.framesEncoded)){layer.framesEncoded+=item.framesEncoded;layer.hasFrames=true;}
-        if(Number.isFinite(item.frameWidth)&&item.frameWidth>0)layer.width=item.frameWidth;
-        if(Number.isFinite(item.frameHeight)&&item.frameHeight>0)layer.height=item.frameHeight;
-        if(typeof item.active==='boolean')layer.active=layer.active===undefined?item.active:layer.active||item.active;
-        if(typeof item.qualityLimitationReason==='string'&&item.qualityLimitationReason!=='none')layer.quality=item.qualityLimitationReason;
-        layers.set(item.rid,layer);
-      }
-      if(!old || !Number.isFinite(item.timestamp) || !Number.isFinite(old.timestamp))continue;
-      const elapsed=item.timestamp-old.timestamp;if(elapsed<=0)continue;
-      const key=item.type==='outbound-rtp'?'bytesSent':'bytesReceived';
-      if(Number.isFinite(item[key]) && Number.isFinite(old[key]) && item[key]>=old[key]) {
-        const value=(item[key]-old[key])*8/elapsed;
-        if(item.type==='outbound-rtp'){sent+=value;sentKnown=true;}else{received+=value;receivedKnown=true;}
-      }
-      if(item.type==='inbound-rtp' && Number.isFinite(item.packetsReceived) && Number.isFinite(old.packetsReceived) && Number.isFinite(item.packetsLost) && Number.isFinite(old.packetsLost) && item.packetsReceived>=old.packetsReceived) {
-        const got=item.packetsReceived-old.packetsReceived, missing=Math.max(0,item.packetsLost-old.packetsLost);
-        lost+=missing;packets+=got+missing;lossKnown=true;
-      }
-    }
-    if(rtt===undefined)for(const item of all.values())if(item.type==='candidate-pair' && item.selected===true && Number.isFinite(item.currentRoundTripTime) && item.currentRoundTripTime>=0){rtt=item.currentRoundTripTime;break;}
-    networkPrevious=next;
-    $('network-send').textContent=sentKnown?networkRate(sent):'—';$('network-receive').textContent=receivedKnown?networkRate(received):'—';
-    const layerOrder={l:0,m:1,h:2};
-    const orderedLayers=[...layers.entries()].sort(([a],[b])=>(layerOrder[a]??3)-(layerOrder[b]??3)||a.localeCompare(b));
-    $('network-layers').textContent=orderedLayers.length?orderedLayers.map(([rid,layer])=>`${rid} ${layer.known?networkRate(layer.kbps):'等待采样'}`).join(' · '):'—';
-    $('network-layer-state').textContent=orderedLayers.length?orderedLayers.map(([rid,layer])=>`${rid} ${[layer.active===undefined?null:(layer.active?'已启用':'已暂停'),layer.hasFrames?`${layer.framesEncoded} 帧`:null,layer.width&&layer.height?`${layer.width}×${layer.height}`:null,layer.quality?`限制 ${layer.quality}`:null].filter(Boolean).join(' · ')||'无编码统计'}`).join(' / '):'—';
-    $('network-loss').textContent=lossKnown&&packets>0?`${(lost*100/packets).toFixed(1)}%`:'—';$('network-rtt').textContent=rtt===undefined?'—':`${(rtt*1000).toFixed(0)} ms`;
-    const loss = packets ? lost / packets : undefined;
-    $('network-grade').textContent = loss === undefined && rtt === undefined ? '—'
-      : loss >= .05 || rtt >= .4 ? '较差，建议切换流畅或仅接收音频'
-      : loss >= .02 || rtt >= .2 ? '一般' : '良好';
-    networkStatus.textContent=hasMedia?'每 2 秒更新 · 丢包率为接收方向':'暂无媒体流';
+    const {next, values} = networkStats(report,networkPrevious);
+    networkPrevious = next;
+    for (const [id,value] of Object.entries(values)) $(id).textContent = value;
   }
   function startNetworkStats(c) {
     clearNetworkStats(c?'正在获取统计…':'加入会议后可查看。');
@@ -1380,6 +1336,24 @@
     $('nvr-room-close').disabled=disabled||roomsUnavailable||$('nvr-room').value==='default'||!roomInfo.has($('nvr-room').value);
     updateJoin();
   }
+  if (nvrMode && !admission) $('check-server').addEventListener('click',async () => {
+    const button = $('check-server'), summary = $('server-summary');
+    button.disabled = true;
+    summary.textContent = '正在检查服务…';
+    try {
+      const stats = await roomRequest('/api/sfu/diagnostics');
+      const health = stats.media_ready ? '媒体服务正常' : '媒体服务未就绪，桥接和录制暂不可用';
+      summary.textContent = [
+        health, `${stats.rooms} 个房间`, `${stats.participants} 台设备`,
+        `${stats.publications} 路发布`, `订阅 ${stats.subscriptions}/${stats.subscription_limit}`,
+        `${stats.bridges} 路桥接`, `${stats.recordings} 场录制`
+      ].join(' · ');
+    } catch (err) {
+      summary.textContent = err.message || '无法检查会议服务';
+    } finally {
+      button.disabled = false;
+    }
+  });
   async function loadRooms(selected, generation) {
     const rooms = await roomRequest('/api/sfu/rooms/');
     if (!Array.isArray(rooms)) throw new Error('房间列表无效');
@@ -1403,6 +1377,7 @@
       placeholder.textContent = '请选择会议房间';
       options.unshift(placeholder);
     }
+    $('server-diagnostics').hidden = false;
     roomInfo = byID;
     $('nvr-room').replaceChildren(...options);
     $('nvr-room').value = selected;
@@ -1911,7 +1886,8 @@
     renderTiles(c, members, publications);
     const localVideo = c.stream?.getTracks().find(t=>t.kind==='video' && t.readyState!=='ended');
     $('flip-camera').hidden = !localVideo?.enabled || !localVideo.getSettings?.().facingMode;
-    c.desired = desiredSubscriptions(c);
+    if (![...c.failedSubscriptions.values()].includes('codec')) clearError('codec');
+    c.desired = desiredSubscriptions(c,quality.value,document.hidden);
     renderTracks(snapshot,c,members);
     renderDemand(c);
     if(nvrMode && !admission) renderBridgeTracks(snapshot,c);
@@ -2097,21 +2073,6 @@
     if(pc.iceGatheringState==='complete')return Promise.resolve();
     return new Promise((resolve,reject)=>{const timer=setTimeout(()=>{pc.removeEventListener('icegatheringstatechange',check);reject(new Error('ICE 收集超时'));},10000);function check(){if(pc.iceGatheringState==='complete'){clearTimeout(timer);pc.removeEventListener('icegatheringstatechange',check);resolve();}}pc.addEventListener('icegatheringstatechange',check);check();});
   }
-  function h264Codecs(receiving) {
-    const api = receiving ? window.RTCRtpReceiver || window.RTCRtpSender : window.RTCRtpSender;
-    const codecs = api?.getCapabilities?.('video')?.codecs;
-    return codecs?.filter(c=>c.mimeType.toLowerCase()==='video/h264' && /packetization-mode=1/i.test(c.sdpFmtpLine||'') && /profile-level-id=42e0/i.test(c.sdpFmtpLine||''));
-  }
-  const videoUnsupported = '浏览器不支持会议所需的 H.264 视频格式，仍可使用音频。';
-  function preferH264(transceiver, receiving = false) {
-    if (!transceiver.setCodecPreferences) return;
-    const compatible = h264Codecs(receiving);
-    if (!compatible) return;
-    try {
-      if (compatible.length) return transceiver.setCodecPreferences(compatible);
-    } catch { /* Browser reports capabilities that cannot be selected. */ }
-    throw Object.assign(new Error(videoUnsupported), {codecRejected:true});
-  }
   async function negotiate(c) {
     if(current!==c)throw new Error('连接已关闭');
     const offer=await c.pc.createOffer();await c.pc.setLocalDescription(offer);await gather(c.pc);
@@ -2197,39 +2158,6 @@
   });
   const quality = $('receive-quality');
   quality.addEventListener('change', () => { if (current) refreshDemand(current); });
-
-  function desiredSubscriptions(c) {
-    const {Publications,Participants,SubscriptionLimit} = c.snapshot;
-    if (![...c.failedSubscriptions.values()].includes('codec')) clearError('codec');
-    const ready = (Publications || []).filter(p => p.RTPReady && !c.own.has(p.ID) && !c.disabledTracks.has(p.ID));
-    const desired = new Map(ready.filter(p => p.Kind === 'audio').map(p => [p.ID,p]));
-    if (quality.value === 'audio') return desired;
-    const maxVideo = quality.value === 'smooth' ? 2 : quality.value === 'hd' ? 1 : 8;
-    const share = SubscriptionLimit ? Math.floor(SubscriptionLimit / Math.max(1,Participants?.length || 0)) : Infinity;
-    const budget = Math.max(0, Math.min(maxVideo, share - desired.size));
-    const visible = new Set();
-    for (const view of c.tileViews.values()) {
-      if (!c.visible || c.visible.has(view.tile)) visible.add(view.publication);
-    }
-    const rank = p => {
-      if (c.manualTracks.has(p.ID)) return 0;
-      if (document.hidden) return Infinity;
-      if (p.ID === c.mainVideo) return 1;
-      if (p.Source === 'screen') return 2;
-      return visible.has(p.ID) ? 3 : Infinity;
-    };
-    const muted = new Set((Participants || []).filter(p => p.Camera === 'muted').map(p => p.ID));
-    const videos = ready.filter(p => p.Kind === 'video' && rank(p) < Infinity &&
-      (p.Source === 'screen' || c.manualTracks.has(p.ID) || !muted.has(p.ParticipantID)));
-    videos.sort((a,b) => rank(a)-rank(b) || Number(c.subscribed.has(b.ID))-Number(c.subscribed.has(a.ID)) || a.ParticipantID.localeCompare(b.ParticipantID));
-    let selected = 0;
-    for (const p of videos) {
-      if (selected >= budget && rank(p) > 1) break;
-      desired.set(p.ID,p);
-      selected++;
-    }
-    return desired;
-  }
 
   function renderDemand(c) {
     const paused = new Set();

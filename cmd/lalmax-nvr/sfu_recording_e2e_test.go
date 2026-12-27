@@ -155,7 +155,7 @@ func TestNVRSFUBridgeRecordingPlanEndToEnd(t *testing.T) {
 		}
 		signal.Reset(syscall.SIGTERM)
 	})
-	require.Eventually(t, func() bool { return app.sfuRuntime.server.Ready() }, 10*time.Second, 20*time.Millisecond)
+	require.Eventually(t, func() bool { s := app.sfuRuntime.engine.Server(); return s != nil && s.Ready() }, 10*time.Second, 20*time.Millisecond)
 	origin := "http://" + cfg.Server.Listen
 	request := func(method, path, body string, want int, keys ...string) []byte {
 		t.Helper()

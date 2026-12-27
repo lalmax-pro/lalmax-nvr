@@ -67,7 +67,7 @@ func TestBridgeSourceTerminationReleasesResources(t *testing.T) {
 
 func TestBridgePublisherFailureReleasesResources(t *testing.T) {
 	service, _, _, grants, pub := setup(t)
-	service.publisher = failingPublisher{}
+	service.publisher = fixedPublisher(failingPublisher{})
 	handle, err := service.Start(context.Background(), "operator", pub)
 	if err != nil {
 		t.Fatal(err)
