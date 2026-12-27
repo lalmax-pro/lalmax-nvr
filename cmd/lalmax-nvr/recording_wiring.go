@@ -53,7 +53,8 @@ func (a *App) deviceEventActive(streamID, cameraID string) bool {
 }
 
 func (a *App) plannedSFURecording(streamID string) bool {
-	if enabled, _ := a.recPlanner.PlanEnabled(streamID); !enabled {
+	_, temporary := a.meetRecordings.Load(streamID)
+	if enabled, _ := a.recPlanner.PlanEnabled(streamID); !enabled && !temporary {
 		return false
 	}
 	if wanted, _ := a.recPlanner.ShouldRecord(streamID); !wanted || !a.mediaAuth.ActiveInternalPublisher(streamID) {

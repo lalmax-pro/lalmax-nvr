@@ -173,6 +173,7 @@
           <button id="refresh" type="button">重新连接</button>
         </div>
         <div id="audio-container"></div>
+        <div class="call" id="record-notice" hidden><span id="record-state" role="status"></span> <time id="record-elapsed"></time></div>
         <p id="error" role="alert" hidden></p>
         <div class="call controls" role="group" aria-label="会议控制">
           <button id="enable-audio" type="button" hidden>启用声音</button>
@@ -193,6 +194,10 @@
           <button id="open-tracks" type="button" title="成员 (P)" aria-keyshortcuts="P" aria-expanded="false" aria-controls="panel-tracks">
             <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="7" r="4"/><path d="M2 21v-2a4 4 0 0 1 4-4h6a4 4 0 0 1 4 4v2M16 3.5a4 4 0 0 1 0 7M22 21v-2a4 4 0 0 0-3-3.87"/></svg>
             <span>成员</span>
+          </button>
+          <button id="open-recording" class="nvr" type="button" aria-label="录制" aria-expanded="false" aria-controls="panel-recording">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="4" fill="currentColor"/></svg>
+            <span>录制</span>
           </button>
           <button id="open-devices" type="button" aria-expanded="false" aria-controls="panel-devices" aria-label="设备设置" title="设备设置">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h5m6 0h5M4 17h9m6 0h1"/><circle cx="12" cy="7" r="3"/><circle cx="16" cy="17" r="3"/></svg>
@@ -261,6 +266,15 @@
             </dl>
           </details>
         </div>
+        <section id="panel-recording" class="fields" hidden>
+          <label for="record-source">录制来源</label>
+          <select id="record-source"></select>
+          <p id="record-help">录制单路画面和同一来源的音频。请先告知参会者，开始后所有人可见录制提示。</p>
+          <button id="record-toggle" class="primary" type="button" disabled>开始录制</button>
+          <p id="record-status" role="status"></p>
+          <button id="record-files" type="button" hidden>查看本次录像</button>
+          <div id="record-list" class="fields"></div>
+        </section>
         <div id="panel-tracks" hidden>
           <div id="member-queue"></div>
           <p id="subscription-status" role="status" hidden></p>

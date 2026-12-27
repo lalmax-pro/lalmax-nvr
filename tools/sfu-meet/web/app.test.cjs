@@ -2677,3 +2677,43 @@ for (const state of ['ready','pending','approved']) test('reload revalidates '+s
   assert.notEqual(b.root.dataset.phase,'call');
   assert.equal(storage.size,0);
 });
+
+test('meeting recording binds the selected source and its audio without starting a player',async()=>{
+  const commands=[],requests=[];
+  let socket;
+  const {Socket,Peer}=meetingTransport(s=>{socket=s;},commands);
+  const {element,events}=meetLobby({
+    auth:inviteAuth,socket:Socket,peer:Peer,schedule(){},
+    fetch:async(path,options)=>{
+      if(path.endsWith('/rooms/'))return jsonResponse([{id:'default',generation:'gen'}]);
+      if(path.endsWith('/ticket'))return jsonResponse({ticket:'ok'});
+      requests.push([path,options]);
+      if(path.endsWith('/bridges/'))return jsonResponse({id:'output',stream_id:'output'});
+      if(path.endsWith('/stop')||options.method==='DELETE')return {ok:true,status:204};
+      return jsonResponse({state:'stopped'});
+    }
+  });
+  await events.pageshow();
+  element('join-form').listeners.submit({preventDefault(){}});
+  for(let i=0;i<8;i++)await tick();
+  const Participants=[{ID:'peer',Name:'成员'}];
+  const Publications=[{ID:'screen',Source:'screen',Kind:'video'},{ID:'audio',Source:'screen',Kind:'audio'},{ID:'mic',Source:'microphone',Kind:'audio'}]
+    .map(p=>({...p,RTPReady:true,ParticipantID:'peer'}));
+  const snapshot=Recording=>socket.onmessage({data:JSON.stringify({type:'snapshot',snapshot:{Generation:'gen',Participants,Publications,Recording}})});
+  snapshot();
+  element('open-recording').listeners.click();
+  await element('record-toggle').listeners.click();
+  assert.deepEqual(JSON.parse(requests[0][1].body),{publication_id:'screen',audio_publication_id:'audio',record:true});
+  assert.ok(requests[0][1].headers['Idempotency-Key']);
+  snapshot({PublicationID:'screen',StartedAt:0});
+  assert.match(element('record-state').textContent,/准备/);
+  snapshot({PublicationID:'screen',StartedAt:Date.now()});
+  assert.equal(element('record-state').textContent,'正在录制');
+  assert.equal(element('record-files').hidden,false);
+  await element('record-toggle').listeners.click();
+  assert.ok(requests.some(([path])=>path.endsWith('/output/stop')));
+  assert.ok(!requests.some(([path])=>path.includes('whep')));
+  snapshot();
+  assert.equal(element('record-notice').hidden,true);
+  element('leave').listeners.click();
+});

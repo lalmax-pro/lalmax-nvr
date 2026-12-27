@@ -36,11 +36,13 @@ type nvrSFUBridgeRouter struct {
 	closed    bool
 	authorize func(context.Context, string) error
 	requests  map[bridgeRequestKey]*bridgeRequest
+	record    func(string, func()) func()
 }
 
 type bridgeRequestKey struct{ principal, key string }
 type bridgeRequest struct {
 	video, audio string
+	record       bool
 	done         chan struct{}
 	status       sfubridge.Status
 	err          error
@@ -106,18 +108,24 @@ func (r *nvrSFUBridgeRouter) snapshot() []*nvrRoomBridgeEntry {
 	return out
 }
 func (r *nvrSFUBridgeRouter) Create(ctx context.Context, pubOwner, pub string) (sfubridge.Status, error) {
-	return r.create(ctx, pubOwner, pub, "")
+	return r.create(ctx, pubOwner, pub, "", false)
 }
 func (r *nvrSFUBridgeRouter) CreateAV(ctx context.Context, principal, video, audio string) (sfubridge.Status, error) {
 	if audio == "" || audio == video {
 		return sfubridge.Status{}, sfubridge.ErrInvalid
 	}
-	return r.create(ctx, principal, video, audio)
+	return r.create(ctx, principal, video, audio, false)
 }
 
 // CreateIdempotent retains the result for 24 hours after completion. A client
 // disconnect does not cancel an accepted operation; retries can recover its ID.
 func (r *nvrSFUBridgeRouter) CreateIdempotent(ctx context.Context, principal, video, audio, key string) (sfubridge.Status, error) {
+	return r.createOnce(ctx, principal, video, audio, key, false)
+}
+func (r *nvrSFUBridgeRouter) CreateRecording(ctx context.Context, principal, video, audio, key string) (sfubridge.Status, error) {
+	return r.createOnce(ctx, principal, video, audio, key, true)
+}
+func (r *nvrSFUBridgeRouter) createOnce(ctx context.Context, principal, video, audio, key string, record bool) (sfubridge.Status, error) {
 	if ctx == nil || principal == "" || video == "" || key == "" || (audio != "" && audio == video) {
 		return sfubridge.Status{}, sfubridge.ErrInvalid
 	}
@@ -140,7 +148,7 @@ func (r *nvrSFUBridgeRouter) CreateIdempotent(ctx context.Context, principal, vi
 		}
 	}
 	request := r.requests[k]
-	if request != nil && (request.video != video || request.audio != audio) {
+	if request != nil && (request.video != video || request.audio != audio || request.record != record) {
 		r.mu.Unlock()
 		return sfubridge.Status{}, sfubridge.ErrIdempotencyConflict
 	}
@@ -149,13 +157,13 @@ func (r *nvrSFUBridgeRouter) CreateIdempotent(ctx context.Context, principal, vi
 			r.mu.Unlock()
 			return sfubridge.Status{}, sfubridge.ErrLimit
 		}
-		request = &bridgeRequest{video: video, audio: audio, done: make(chan struct{})}
+		request = &bridgeRequest{video: video, audio: audio, record: record, done: make(chan struct{})}
 		r.requests[k] = request
 		// Keep the operation alive across HTTP disconnects, but bound its duration.
 		operationCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 		go func() {
 			defer cancel()
-			status, err := r.create(operationCtx, principal, video, audio)
+			status, err := r.create(operationCtx, principal, video, audio, record)
 			r.mu.Lock()
 			request.status, request.err, request.completed = status, err, time.Now()
 			close(request.done)
@@ -210,7 +218,7 @@ func (r *nvrSFUBridgeRouter) ResolveIdempotent(ctx context.Context, principal, k
 		return sfubridge.Status{}, sfubridge.ErrRequestPending
 	}
 }
-func (r *nvrSFUBridgeRouter) create(ctx context.Context, principal, pub, audio string) (sfubridge.Status, error) {
+func (r *nvrSFUBridgeRouter) create(ctx context.Context, principal, pub, audio string, record bool) (sfubridge.Status, error) {
 	if ctx == nil || principal == "" || pub == "" {
 		return sfubridge.Status{}, sfubridge.ErrInvalid
 	}
@@ -233,7 +241,26 @@ func (r *nvrSFUBridgeRouter) create(ctx context.Context, principal, pub, audio s
 	}
 	var status sfubridge.Status
 	var err error
-	if audio == "" {
+	if record {
+		registry, ok := match.registry.(*sfubridge.Registry)
+		if !ok || r.record == nil {
+			return sfubridge.Status{}, sfubridge.ErrClosed
+		}
+		ready, end, reserveErr := match.room.BeginRecording(pub)
+		if reserveErr != nil {
+			if errors.Is(reserveErr, sfu.ErrPublicationLimit) {
+				return sfubridge.Status{}, sfubridge.ErrLimit
+			}
+			return sfubridge.Status{}, reserveErr
+		}
+		status, err = registry.CreateRecording(ctx, principal, pub, audio, func(id string) func() {
+			release := r.record(id, ready)
+			return func() { release(); end() }
+		})
+		if err != nil {
+			end()
+		}
+	} else if audio == "" {
 		status, err = match.registry.Create(ctx, principal, pub)
 	} else {
 		status, err = match.registry.CreateAV(ctx, principal, pub, audio)
