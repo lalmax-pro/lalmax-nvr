@@ -72,8 +72,13 @@ async function remoteMeeting() {
     setAttribute(name, value) { this.attributes[name]=value; }
     querySelector() { return new Element(); }
     replaceChildren(...children) { this.children=children; }
-    append(...children) { this.children.push(...children); }
-    remove() {}
+    append(...children) {
+      this.children.push(...children);
+      for (const child of children) if (child instanceof Element) child.parent = this;
+    }
+    remove() {
+      if (this.parent) this.parent.children = this.parent.children.filter(node => node !== this);
+    }
     play() { this.playCalls=(this.playCalls||0)+1; return Promise.resolve(); }
   }
   const elements=new Map();
@@ -1459,7 +1464,9 @@ function meetLobby({ auth, fetch, mediaDevices, schedule = setTimeout, socket, p
   const element = id => {
     if (!elements.has(id)) elements.set(id, {
       id, value: '', checked: false, hidden: false, textContent: '', dataset: {}, listeners: {},
-      classList: { toggle() {} }, setAttribute() {}, removeAttribute() {}, children: [], append(...nodes) { this.children.push(...nodes); }, focus() {},
+      classList: { toggle() {} }, setAttribute(name, value) {
+        if (name.startsWith('data-')) this.dataset[name.slice(5)] = value;
+      }, removeAttribute() {}, children: [], append(...nodes) { this.children.push(...nodes); }, focus() {}, remove() {},
       addEventListener(type, fn) { this.listeners[type] = fn; },
       querySelector() { return element(id + '-span'); },
       replaceChildren(...nodes) { this.children = nodes; },
@@ -1489,7 +1496,7 @@ function meetLobby({ auth, fetch, mediaDevices, schedule = setTimeout, socket, p
     }
   };
   vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../../../internal/sfumeetui/web/app.js'),'utf8'),context);
-  return { element, events, root, location, credentials:()=>auth };
+  return { element, events, root, document:context.document, location, credentials:()=>auth };
 }
 
 test('Meet uses the NVR session to load rooms and never requests media on load', async () => {
@@ -1956,7 +1963,7 @@ async function liveMembers({host=false,mediaDevices,endRoom}={}){
     if(revision!==undefined)socket.participants=[{...invitedMember,Self:true,CaptureRevision:revision}];
   },commands);
   const room={id:'room1',generation:'gen',title:'例会',host:true};
-  const {events,root,element}=meetLobby({auth:inviteAuth,hash:host?'':inviteHash,socket:Socket,peer:Peer,mediaDevices,
+  const {events,root,element,document}=meetLobby({auth:inviteAuth,hash:host?'':inviteHash,socket:Socket,peer:Peer,mediaDevices,
     schedule(fn,ms){if(ms===3000)poll=fn;if(ms===1000)retry=fn;},
     fetch:async (path,options)=>{
       requests.push({path,method:options.method,body:options.body&&JSON.parse(options.body)});
@@ -1979,7 +1986,7 @@ async function liveMembers({host=false,mediaDevices,endRoom}={}){
     socket.onmessage({data:JSON.stringify({type:'snapshot',snapshot:{Generation:'gen',Participants,Publications}})});
   }
   snapshot({},host ? [{ID:'mic',Kind:'audio',ParticipantID:invitedMember.ID,Source:'microphone',Codec:'audio/opus'}] : []);
-  return {element,root,requests,commands,snapshot,
+  return {element,root,events,document,requests,commands,snapshot,
     remove(){removed=true;socket.close();socket.onclose();},
     async reconnect(nextRevision){
       revision=nextRevision;
@@ -2155,4 +2162,279 @@ for(const changed of [true,false]) test('guest reconnect '+(changed?'discards ca
   assert.equal(commands.filter(c=>c.type==='publish').length,changed?1:2);
   if(changed)assert.match(element('error').textContent,/权限.*重新开启/);
   element('leave').listeners.click();
+});
+
+function sendShortcut(events, key, options={}) {
+  let handled = false;
+  events.keydown({key,preventDefault(){handled=true;},...options});
+  return handled;
+}
+
+test('Meet shortcuts respect editing, composition, modifiers, dialogs and live permissions', async()=>{
+  const captures=[];
+  const {events,element,snapshot}=await liveMembers({mediaDevices:{
+    async getUserMedia(opts) {
+      const kind = Object.keys(opts)[0];
+      captures.push(kind);
+      return {getTracks:()=>[{kind,id:kind,enabled:true,stop(){}}]};
+    }
+  }});
+  const key=(k,opts)=>sendShortcut(events,k,opts);
+  for(const opts of [{target:{tagName:'INPUT'}},{target:{tagName:'SELECT'}},{target:{tagName:'TEXTAREA'}},
+    {target:{isContentEditable:true}},{isComposing:true},{keyCode:229},{repeat:true},{ctrlKey:true},
+    {metaKey:true},{altKey:true},{shiftKey:true},{defaultPrevented:true}]) assert.equal(key('m',opts),false);
+  element('moderation-dialog').open=true;
+  assert.equal(key('v'),false);
+  element('moderation-dialog').open=false;
+  assert.deepEqual(captures,[]);
+  assert.equal(key('m'),true);
+  assert.equal(key('m'),false);
+  for(let i=0;i<5;i++)await tick();
+  assert.equal(key('v'),true);
+  for(let i=0;i<5;i++)await tick();
+  assert.deepEqual(captures,['audio','video']);
+  snapshot({Role:'viewer'});
+  assert.equal(key('v'),false);
+  assert.equal(key('m'),false);
+  assert.equal(key('p'),true);
+  assert.equal(element('drawer').hidden,false);
+  assert.equal(key('Escape'),true);
+  assert.equal(element('drawer').hidden,true);
+  assert.equal(key('l'),false);
+  element('leave').listeners.click();
+  assert.equal(key('f'),false);
+});
+
+for(const native of [false,true]) test('view mode exits on Escape and leave, native fullscreen '+native,async()=>{
+  const {events,root,element,document}=await liveMembers();
+  root.requestFullscreen=async()=>{
+    if(!native)throw new Error('unavailable');
+    document.fullscreenElement=root;
+    events.fullscreenchange();
+  };
+  document.exitFullscreen=async()=>{document.fullscreenElement=null;events.fullscreenchange();};
+  assert.equal(sendShortcut(events,'f'),true);
+  await tick();
+  assert.equal(root.dataset.view,native?'fullscreen':'focus');
+  sendShortcut(events,'p');
+  sendShortcut(events,'Escape');
+  assert.equal(element('drawer').hidden,true);
+  assert.ok(root.dataset.view);
+  sendShortcut(events,'Escape');
+  await tick();
+  assert.ok(!root.dataset.view);
+  await element('view-fullscreen').listeners.click();
+  assert.ok(root.dataset.view);
+  element('leave').listeners.click();
+  await tick();
+  assert.ok(!root.dataset.view);
+  assert.ok(!document.fullscreenElement);
+});
+
+test('a late fullscreen request cannot strand the lobby in immersive mode',async()=>{
+  const {events,root,element,document}=await liveMembers();
+  let enter;
+  root.requestFullscreen=()=>new Promise(resolve=>{enter=()=>{document.fullscreenElement=root;events.fullscreenchange();resolve();};});
+  document.exitFullscreen=async()=>{document.fullscreenElement=null;events.fullscreenchange();};
+  sendShortcut(events,'f');
+  element('leave').listeners.click();
+  enter();
+  await tick();
+  assert.ok(!document.fullscreenElement);
+  assert.ok(!root.dataset.view);
+});
+
+async function viewingCall(t) {
+  const call = await remoteMeeting();
+  const {element, socket, publication} = call;
+  t.after(() => element('leave').listeners.click());
+  const stage = element('tiles');
+  const members = [{ID:'local',Name:'林青',Self:true},{ID:'remote',Name:'陈昕'}];
+  const camera = {...publication, RTPReady:false};
+  const screen = {...camera, ID:'share', ParticipantID:'local', Source:'screen'};
+  const snapshot = (Publications, Participants = members) => socket.onmessage({
+    data:JSON.stringify({type:'snapshot', snapshot:{Publications, Participants}})
+  });
+  const tile = (id, source = 'camera') => stage.children.find(node =>
+    node.attributes['data-member'] === id && node.attributes['data-source'] === source);
+  const pin = (id, source) => tile(id, source).children.find(node => node.className === 'tile-pin');
+  const main = () => stage.children.find(node => node.attributes['data-main'] === 'true');
+  return {...call, stage, members, camera, screen, snapshot, tile, pin, main};
+}
+
+test('viewing keeps a participant pinned across camera changes and restores automatic sharing on unpin', async t => {
+  const {stage, camera, screen, snapshot, tile, pin, main, element} = await viewingCall(t);
+  snapshot([camera]);
+  assert.equal(stage.attributes['data-layout'], 'grid');
+  const button = pin('remote');
+  button.listeners.click();
+  assert.equal(main(), tile('remote'));
+  assert.equal(button.attributes['aria-pressed'], 'true');
+  snapshot([screen]);
+  assert.equal(main(), tile('remote'));
+  snapshot([screen, {...camera, ID:'new-device'}]);
+  assert.equal(main(), tile('remote'));
+  assert.equal(pin('remote'), button);
+  button.listeners.click();
+  assert.equal(main(), tile('local','screen'));
+  assert.match(element('view-hint').textContent, /共享/);
+  snapshot([camera]);
+  assert.equal(stage.attributes['data-layout'], 'grid');
+  assert.equal(element('view-hint').textContent, '');
+});
+
+test('viewing returns to the previous layout and respects a manual grid for the current share', async t => {
+  const {stage, members, camera, screen, snapshot, tile, pin, main, element} = await viewingCall(t);
+  snapshot([camera]);
+  element('layout-focus').listeners.click();
+  assert.equal(main(), tile('remote'));
+  snapshot([camera, screen]);
+  assert.equal(main(), tile('local','screen'));
+  snapshot([camera]);
+  assert.equal(stage.attributes['data-layout'], 'focus');
+  assert.equal(main(), tile('remote'));
+  snapshot([screen]);
+  element('layout-grid').listeners.click();
+  snapshot([screen, camera]);
+  assert.equal(stage.attributes['data-layout'], 'grid');
+  snapshot([{...screen, ID:'next-share'}, camera]);
+  assert.equal(stage.attributes['data-layout'], 'focus');
+  pin('remote').listeners.click();
+  snapshot([{...screen, ID:'next-share'}], [members[0]]);
+  assert.match(element('view-hint').textContent, /共享/);
+  snapshot([], [members[0]]);
+  assert.equal(stage.attributes['data-layout'], 'grid');
+});
+
+test('ending a pinned screen restores the layout selected before sharing', async t => {
+  const {camera, screen, snapshot, tile, pin, main, element} = await viewingCall(t);
+  snapshot([camera]);
+  element('layout-focus').listeners.click();
+  snapshot([camera, screen]);
+  pin('local','screen').listeners.click();
+  snapshot([camera]);
+  assert.equal(main(), tile('remote'));
+  assert.equal(element('view-hint').textContent, '');
+});
+
+test('a rejected fullscreen exit is not retried indefinitely after leave', async () => {
+  const {events, root, element, document} = await liveMembers();
+  let attempts = 0;
+  document.fullscreenElement = root;
+  document.exitFullscreen = async () => {
+    if (++attempts <= 3) throw new Error('not active');
+    document.fullscreenElement = null;
+  };
+  events.fullscreenchange();
+  element('leave').listeners.click();
+  await tick();
+  assert.equal(attempts, 1);
+  assert.ok(!root.dataset.view);
+});
+
+test('viewing changes preserve active video and issue no negotiation or subscription commands', async t => {
+  const {commands, element, peer, publication, remoteVideo, waitFor, snapshot, pin, tile} = await viewingCall(t);
+  snapshot([publication]);
+  await waitFor(() => commands.filter(c => c.type === 'offer').length === 2);
+  peer.ontrack({transceiver:peer.transceiver,track:{kind:'video'}});
+  const video = remoteVideo();
+  const before = commands.length;
+  pin('remote').listeners.click();
+  snapshot([publication], [{ID:'remote',Name:'陈昕',Microphone:'muted'},{ID:'third'}]);
+  element('layout-grid').listeners.click();
+  assert.ok(tile('remote').children.includes(video));
+  assert.equal(video.playCalls, 1);
+  assert.equal(commands.length, before);
+});
+
+test('microphone activity follows live tracks without moving tiles or sampling screen audio', async () => {
+  let socket, sample, report, polls = 0;
+  const commands = [];
+  const {Socket, Peer} = meetingTransport(value => { socket = value; }, commands);
+  const microphone = {kind:'audio', id:'local', enabled:true, readyState:'live', stop() { this.readyState='ended'; }};
+  class AudioPeer extends Peer {
+    addTransceiver(track) {
+      if (track !== 'audio') return super.addTransceiver(track);
+      return {receiver:{track:{kind:'audio',id:'remote',readyState:'live',enabled:true}},stop() {}};
+    }
+    async getStats() { polls++; return report; }
+  }
+  const {element, events} = meetLobby({
+    auth:inviteAuth, socket:Socket, peer:AudioPeer,
+    mediaDevices:{getUserMedia:async()=>({getTracks:()=>[microphone]})},
+    schedule(fn, ms) { if (ms === 250) sample = fn; },
+    fetch:async path=>path.endsWith('/rooms/')
+      ? jsonResponse([{id:'default', generation:'gen'}])
+      : jsonResponse({ticket:'ticket'})
+  });
+  await events.pageshow();
+  element('join-form').listeners.submit({preventDefault() {}});
+  for(let i=0;i<6;i++) await tick();
+  assert.equal(polls, 0);
+  await element('mute').listeners.click();
+  const micID = 'p' + commands.find(cmd => cmd.type === 'publish').id;
+  const Participants = [{ID:'me',Role:'member',Self:true},{ID:'them',Role:'member'}];
+  const Publications = [
+    {ID:micID,Kind:'audio',Source:'microphone',ParticipantID:'me'},
+    {ID:'receive',Kind:'audio',Source:'microphone',ParticipantID:'them',RTPReady:true},
+    {ID:'screen',Kind:'audio',Source:'screen',ParticipantID:'me'}
+  ];
+  const snapshot = () => socket.onmessage({data:JSON.stringify({type:'snapshot',snapshot:{Generation:'gen',Participants,Publications}})});
+  snapshot();
+  for(let i=0;i<6;i++) await tick();
+  const cards = () => element('member-list').children;
+  const member = id => cards().find(node=>node.dataset.id === id);
+  const tiles = element('tiles');
+  const local = {dataset:{member:'me',source:'camera'}};
+  const remote = {dataset:{member:'them',source:'camera'}};
+  const screen = {dataset:{member:'them',source:'screen'}};
+  tiles.replaceChildren(local, remote, screen);
+  const levels = [
+    {type:'media-source',kind:'audio',trackIdentifier:'local',audioLevel:0},
+    {type:'inbound-rtp',kind:'audio',trackIdentifier:'remote',audioLevel:0.6},
+    {type:'media-source',kind:'audio',trackIdentifier:'system',audioLevel:1}
+  ];
+  report = levels;
+  assert.equal(typeof sample, 'function');
+  await sample();
+  assert.equal(polls, 1);
+  assert.equal(remote.dataset.speaking, 'true');
+  assert.equal(member('them').dataset.speaking, 'true');
+  assert.notEqual(local.dataset.speaking, 'true');
+  assert.notEqual(screen.dataset.speaking, 'true');
+  assert.deepEqual(tiles.children, [local,remote,screen]);
+  levels[1].audioLevel = 0;
+  await sample();
+  assert.equal(remote.dataset.speaking, 'true');
+  await sample();
+  await sample();
+  assert.notEqual(remote.dataset.speaking, 'true');
+  levels[0].audioLevel = 0.7;
+  levels[1].audioLevel = 0.5;
+  await sample();
+  assert.equal(local.dataset.speaking, 'true');
+  await element('mute').listeners.click();
+  levels[1].audioLevel = 0;
+  report = Promise.reject(new Error('statistics unavailable'));
+  await sample();
+  assert.notEqual(remote.dataset.speaking, 'true');
+  assert.equal(element('error').textContent, '');
+  levels[1].audioLevel = 0.5;
+  report = levels;
+  Participants[1].Microphone = 'muted';
+  snapshot();
+  await sample();
+  assert.notEqual(member('me').dataset.speaking, 'true');
+  assert.notEqual(member('them').dataset.speaking, 'true');
+  Participants[1].Microphone = 'on';
+  snapshot();
+  let finish;
+  report = new Promise(resolve=>{ finish=resolve; });
+  const pending = sample();
+  sample = null;
+  element('leave').listeners.click();
+  finish(levels);
+  await pending;
+  assert.equal(sample, null);
+  assert.notEqual(remote.dataset.speaking, 'true');
 });
