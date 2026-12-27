@@ -2714,6 +2714,13 @@ test('meeting recording binds the selected source and its audio without starting
   snapshot({PublicationID:'screen',StartedAt:Date.now()});
   assert.equal(element('record-state').textContent,'正在录制');
   assert.equal(element('record-files').hidden,false);
+  Publications.splice(1,1);
+  snapshot({PublicationID:'screen',StartedAt:Date.now(),Interrupted:true});
+  assert.match(element('record-state').textContent,/中断/);
+  assert.ok(!requests.some(([path])=>path.endsWith('/stop')));
+  snapshot();
+  assert.equal(element('record-toggle').textContent,'开始录制');
+  await element('record-toggle').listeners.click();
   await element('record-toggle').listeners.click();
   assert.ok(requests.some(([path])=>path.endsWith('/output/stop')));
   assert.ok(!requests.some(([path])=>path.includes('whep')));

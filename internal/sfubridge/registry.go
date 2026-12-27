@@ -90,11 +90,11 @@ func (r *Registry) CreateAV(ctx context.Context, principal, videoID, audioID str
 }
 
 // CreateRecording ties a transient recording request to the protected publisher.
-func (r *Registry) CreateRecording(ctx context.Context, principal, video, audio string, start func(string) func()) (Status, error) {
+func (r *Registry) CreateRecording(ctx context.Context, principal, video, audio string, start func(string, func()) func()) (Status, error) {
 	return r.create(ctx, principal, video, audio, start)
 }
 
-func (r *Registry) create(ctx context.Context, principal, publicationID, audioID string, start func(string) func()) (Status, error) {
+func (r *Registry) create(ctx context.Context, principal, publicationID, audioID string, start func(string, func()) func()) (Status, error) {
 	if ctx == nil || principal == "" || publicationID == "" {
 		return Status{}, ErrInvalid
 	}
@@ -111,7 +111,9 @@ func (r *Registry) create(ctx context.Context, principal, publicationID, audioID
 	r.mu.Unlock()
 	var handle *Handle
 	var err error
-	if audioID == "" {
+	if start != nil {
+		handle, err = r.service.start(ctx, principal, publicationID, audioID, true)
+	} else if audioID == "" {
 		handle, err = r.service.Start(ctx, principal, publicationID)
 	} else {
 		handle, err = r.service.StartAV(ctx, principal, publicationID, audioID)
@@ -131,7 +133,7 @@ func (r *Registry) create(ctx context.Context, principal, publicationID, audioID
 	r.entries[status.ID] = entry
 	var release func()
 	if start != nil {
-		release = start(handle.StreamID)
+		release = start(handle.StreamID, handle.Stop)
 	}
 	go r.observe(entry, release)
 	return status, nil

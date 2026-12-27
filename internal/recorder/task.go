@@ -463,6 +463,17 @@ func (m *TaskManager) IsExplicitDerived(streamID string) bool {
 	return m.explicitDerived[streamID] && m.tasks[streamID] != nil
 }
 
+// LastH264Write returns the last successful video sample write in Unix ms.
+// Zero means there is no current H264 writer with confirmed progress.
+func (m *TaskManager) LastH264Write(stream string) int64 {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if r, ok := m.tasks[stream].(*H264Recorder); ok {
+		return r.lastVideoWrite.Load()
+	}
+	return 0
+}
+
 func (m *TaskManager) RunningIDs() []string {
 	if m == nil {
 		return nil

@@ -125,7 +125,7 @@ func randomID() (string, error) {
 // handle must remain in a server-side ownership registry; do not expose Stop
 // without authorizing the requesting principal. requestCtx controls setup only.
 func (s *Service) Start(requestCtx context.Context, principal, publicationID string) (*Handle, error) {
-	return s.start(requestCtx, principal, publicationID, "")
+	return s.start(requestCtx, principal, publicationID, "", false)
 }
 
 // StartAV creates one output from same-participant video and audio tracks.
@@ -133,10 +133,10 @@ func (s *Service) StartAV(requestCtx context.Context, principal, videoID, audioI
 	if audioID == "" || audioID == videoID {
 		return nil, ErrInvalid
 	}
-	return s.start(requestCtx, principal, videoID, audioID)
+	return s.start(requestCtx, principal, videoID, audioID, false)
 }
 
-func (s *Service) start(requestCtx context.Context, principal, publicationID, audioID string) (*Handle, error) {
+func (s *Service) start(requestCtx context.Context, principal, publicationID, audioID string, recording bool) (*Handle, error) {
 	if requestCtx == nil || principal == "" || publicationID == "" {
 		return nil, ErrInvalid
 	}
@@ -247,7 +247,9 @@ func (s *Service) start(requestCtx context.Context, principal, publicationID, au
 		cancelBridge()
 	}
 	var done <-chan error
-	if audioID != "" {
+	if audioID != "" && recording {
+		done, err = session.StartAVRecording(requestCtx, lifetime, audioID, publicationID, target, publisher, s.validate)
+	} else if audioID != "" {
 		done, err = session.StartAVBridgeWithContexts(requestCtx, lifetime, audioID, publicationID, target, publisher)
 	} else if pub.Kind == "audio" {
 		done, err = session.StartOpusBridgeWithContexts(requestCtx, lifetime, publicationID, target, publisher)

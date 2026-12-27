@@ -10,7 +10,6 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -391,7 +390,7 @@ func newNVRSFURuntime(a *App) (*nvrSFURuntime, error) {
 	registry := newNVRSFUBridgeRouter(policy.check)
 	registry.history = policy.history
 	if a.recPlanner != nil {
-		registry.record = func(id string, ready func()) func() {
+		registry.record = func(id string, progress func(bool), stop func()) func() {
 			a.meetRecordings.Store(id, true)
 			a.recPlanner.SetManualRecording(id, true)
 			if a.recSched != nil {
@@ -400,15 +399,22 @@ func newNVRSFURuntime(a *App) (*nvrSFURuntime, error) {
 			done := make(chan struct{})
 			go func() {
 				ticker := time.NewTicker(250 * time.Millisecond)
+				last := time.Now()
 				defer ticker.Stop()
 				for {
 					select {
 					case <-done:
 						return
-					case <-ticker.C:
-						if slices.Contains(a.recTasks.RunningIDs(), id) {
-							ready()
+					case now := <-ticker.C:
+						if ms := a.recTasks.LastH264Write(id); ms > 0 && now.Sub(time.UnixMilli(ms)) < 5*time.Second {
+							last = time.UnixMilli(ms)
+							progress(true)
+						} else if now.Sub(last) >= 30*time.Second {
+							slog.Warn("Meet recording stopped after write timeout")
+							stop()
 							return
+						} else if now.Sub(last) >= 5*time.Second {
+							progress(false)
 						}
 					}
 				}

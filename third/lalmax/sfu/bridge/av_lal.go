@@ -26,10 +26,26 @@ type AVReferenceProvider func(context.Context, uint32) (AVReferences, error)
 // reports and ensure they come from a common clock. While reports are missing,
 // incoming packets are drained, not buffered. It starts at a video keyframe.
 func RunAVToLal(ctx context.Context, audio, video rtpforward.PacketSubscriber, publisher Publisher, stream string, reports AVReferenceProvider) error {
+	return RunRecoverableAV(ctx, audio, video, publisher, stream, reports, nil)
+}
+
+type RecoverAudio func() rtpforward.PacketSubscriber
+
+// RunRecoverableAV keeps one video clock and fills a missing recording input
+// with 20 ms Opus silence. Ordinary playback retains fail-fast semantics.
+func RunRecoverableAV(ctx context.Context, audio, video rtpforward.PacketSubscriber, publisher Publisher, stream string, reports AVReferenceProvider, recoverAudio RecoverAudio) error {
 	if ctx == nil || audio == nil || video == nil || audio == video || publisher == nil || stream == "" || reports == nil {
 		return ErrInvalidPublisher
 	}
-	defer audio.Close()
+	defer func() {
+		if audio != nil {
+			audio.Close()
+		}
+	}()
+	audioPackets := audio.Packets()
+	var retryAt time.Time
+	var interrupted bool
+	var silenceAt int64
 	defer video.Close()
 	if err := ctx.Err(); err != nil {
 		return err
@@ -87,6 +103,9 @@ func RunAVToLal(ctx context.Context, audio, video rtpforward.PacketSubscriber, p
 		if refs.Audio.Rate != 48000 || refs.Video.Rate != 90000 {
 			return ErrInvalidClock
 		}
+		if recoverAudio != nil && !isVideo && refs.AudioSSRC == 0 {
+			return nil
+		}
 		if isVideo && packet.SSRC != refs.VideoSSRC || !isVideo && packet.SSRC != refs.AudioSSRC {
 			return ErrSSRCChanged
 		}
@@ -131,6 +150,24 @@ func RunAVToLal(ctx context.Context, audio, video rtpforward.PacketSubscriber, p
 			}
 			lastVideoMS, videoTimestampSet = mappedMS, true
 		}
+		if recoverAudio != nil {
+			if isVideo && interrupted {
+				// Bound catch-up after a discontinuity. Never fabricate time
+				// beyond the video watermark or queue unbounded silence.
+				silenceAt = max(silenceAt, mappedMS-500)
+				for ; silenceAt <= mappedMS; silenceAt += 20 {
+					if err := queue.push(base.AvPacket{PayloadType: base.AvPacketPtOpus, Timestamp: silenceAt, Pts: silenceAt, Payload: []byte{0xf8, 0xff, 0xfe}}, time.Now(), false); err != nil {
+						return err
+					}
+				}
+			} else if !isVideo {
+				if interrupted && mappedMS < silenceAt {
+					return nil
+				}
+				interrupted = false
+				silenceAt = mappedMS + 20
+			}
+		}
 		frame.Timestamp = mappedMS
 		frame.Pts = frame.Timestamp
 		return queue.push(*frame, time.Now(), isVideo)
@@ -143,11 +180,26 @@ func RunAVToLal(ctx context.Context, audio, video rtpforward.PacketSubscriber, p
 			if clock == nil {
 				return ErrAVClockNotReady
 			}
-		case <-tick.C:
+		case now := <-tick.C:
+			if audio == nil && now.After(retryAt) {
+				retryAt = now.Add(500 * time.Millisecond)
+				if next := recoverAudio(); next != nil {
+					audio = next
+					audioPackets = audio.Packets()
+					aDecoder = &Opus{}
+				}
+			}
 			if err := queue.drain(time.Now(), false, feed); err != nil {
 				return err
 			}
-		case packet, ok := <-audio.Packets():
+		case packet, ok := <-audioPackets:
+			if recoverAudio != nil && (!ok || audio.Err() != nil) {
+				audio.Close()
+				audio = nil
+				audioPackets = nil
+				interrupted = true
+				continue
+			}
 			if !ok {
 				return audio.Err()
 			}

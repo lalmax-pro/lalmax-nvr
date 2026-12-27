@@ -114,3 +114,74 @@ func TestRunAVToLalUsesSenderClockAndReleasesSources(t *testing.T) {
 		t.Fatal("subscribers not released")
 	}
 }
+
+func TestRecordingAudioReplacementKeepsVideoClock(t *testing.T) {
+	aFan, _ := rtpforward.New(1, 8)
+	a, _ := aFan.Subscribe("first")
+	vFan, _ := rtpforward.New(1, 8)
+	defer vFan.Close()
+	v, _ := vFan.Subscribe("video")
+	nextFan, _ := rtpforward.New(1, 8)
+	defer nextFan.Close()
+	next, _ := nextFan.Subscribe("replacement")
+	session := &fakeLalSession{frames: make(chan base.AvPacket, 32)}
+	publisher := &fakePublisher{session: session, deleted: make(chan logic.ICustomizePubSessionContext, 1)}
+	refs := AVReferences{Audio: ClockReference{NTP: 100 << 32, RTP: 48000, Rate: 48000}, Video: ClockReference{NTP: 100 << 32, RTP: 90000, Rate: 90000}, AudioSSRC: 42, VideoSSRC: 42}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	recovered := make(chan struct{}, 1)
+	go func() {
+		done <- RunRecoverableAV(ctx, a, v, publisher, "record", func(context.Context, uint32) (AVReferences, error) { return refs, nil }, func() rtpforward.PacketSubscriber { recovered <- struct{}{}; return next })
+	}()
+	key := stap([]byte{0x67, 1}, []byte{0x68, 2}, []byte{0x65, 0xb0})
+	if err := vFan.WriteRTP(packet(1, 90000, true, key...)); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-session.frames:
+	case <-time.After(3 * time.Second):
+		t.Fatal("no initial frame")
+	}
+	aFan.Close()
+	select {
+	case <-recovered:
+	case <-time.After(time.Second):
+		t.Fatal("no retry")
+	}
+	if err := vFan.WriteRTP(packet(2, 99000, true, key...)); err != nil {
+		t.Fatal(err)
+	}
+	var silence bool
+	deadline := time.After(3 * time.Second)
+	for {
+		select {
+		case f := <-session.frames:
+			if f.PayloadType == base.AvPacketPtOpus {
+				silence = true
+				continue
+			}
+			if f.Timestamp != 100 || !silence {
+				t.Fatalf("missing continuity: %d %v", f.Timestamp, silence)
+			}
+		case <-deadline:
+			t.Fatal("missing continued video")
+		}
+		break
+	}
+	if err := nextFan.WriteRTP(packet(1, 57600, true, 0xf8, 0xff, 0xfe)); err != nil {
+		t.Fatal(err)
+	}
+	for {
+		select {
+		case f := <-session.frames:
+			if f.PayloadType == base.AvPacketPtOpus && f.Timestamp == 200 {
+				cancel()
+				<-done
+				return
+			}
+		case <-deadline:
+			t.Fatal("replacement not heard")
+		}
+	}
+}

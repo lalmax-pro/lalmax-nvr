@@ -136,9 +136,10 @@ type H264Recorder struct {
 	sps []byte
 	pps []byte
 
-	frameCh chan videoQueuedFrame
-	dropped atomic.Int64
-	lastPTS atomic.Int64 // tracks last RTP PTS for monotonicity check
+	frameCh        chan videoQueuedFrame
+	lastVideoWrite atomic.Int64
+	dropped        atomic.Int64
+	lastPTS        atomic.Int64 // tracks last RTP PTS for monotonicity check
 
 	Hub *model.StreamHub // Frame fan-out to multiple consumers (HLS, WebRTC, etc.)
 
@@ -1201,6 +1202,7 @@ func (r *H264Recorder) writeFrames(done chan struct{}) {
 			h264Logger.Error("failed to write sample", "camera_id", r.cfg.CameraID, "error", err)
 			continue
 		}
+		r.lastVideoWrite.Store(time.Now().UnixMilli())
 		if r.frameCount == 0 {
 			r.obs.Mark("media_ready", "")
 			r.obs.Mark("writing", "")

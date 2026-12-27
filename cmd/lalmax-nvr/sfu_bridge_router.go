@@ -37,7 +37,7 @@ type nvrSFUBridgeRouter struct {
 	closed    bool
 	authorize func(context.Context, string) error
 	requests  map[bridgeRequestKey]*bridgeRequest
-	record    func(string, func()) func()
+	record    func(string, func(bool), func()) func()
 }
 
 type bridgeRequestKey struct{ principal, key string }
@@ -257,9 +257,14 @@ func (r *nvrSFUBridgeRouter) create(ctx context.Context, principal, pub, audio s
 			}
 			return sfubridge.Status{}, reserveErr
 		}
-		status, err = registry.CreateRecording(ctx, principal, pub, audio, func(id string) func() {
-			r.history.record(generation, id, source)
-			release := r.record(id, ready)
+		status, err = registry.CreateRecording(ctx, principal, pub, audio, func(id string, stop func()) func() {
+			var first sync.Once
+			release := r.record(id, func(writing bool) {
+				if writing {
+					first.Do(func() { r.history.record(generation, id, source) })
+				}
+				ready(writing)
+			}, stop)
 			return func() { release(); end() }
 		})
 		if err != nil {
