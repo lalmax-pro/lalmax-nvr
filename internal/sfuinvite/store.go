@@ -59,8 +59,9 @@ type Queue struct {
 	Online    bool          `json:"online"`
 }
 type Grant struct {
-	HandRaised, MicBlocked bool
-	MicRevision            uint64
+	HandRaised, MicBlocked, CameraBlocked, CoHost bool
+	CameraRevision                                uint64
+	MicRevision                                   uint64
 	Key
 	UserID          int64
 	Role, Name, ID  string
@@ -81,8 +82,10 @@ type meeting struct {
 	dispatch sync.Mutex
 }
 type request struct {
-	hand, micBlocked bool
-	micRevision      uint64
+	individualMute                          bool
+	hand, micBlocked, cameraBlocked, coHost bool
+	cameraRevision                          uint64
+	micRevision                             uint64
 	Application
 	user            int64
 	client          [32]byte
@@ -261,20 +264,20 @@ func (m *meeting) prune(now time.Time) {
 }
 
 func (m *meeting) application(a Application) Application {
-	a.HostOnline = m.hosts > 0
+	a.HostOnline = m.online()
 	return a
 }
 
 func (s *Store) Queue(key Key, owner string) (Queue, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	m, err := s.owned(key, owner)
+	m, err := s.moderator(key, owner)
 	if err != nil {
 		return Queue{}, err
 	}
 	now := s.now()
 	m.prune(now)
-	q := Queue{Locked: m.locked, Muted: m.muted, Online: m.hosts > 0, Pending: []Application{}}
+	q := Queue{Locked: m.locked, Muted: m.muted, Online: m.online(), Pending: []Application{}}
 	if m.expiry.After(now) {
 		expires := m.expiry
 		q.ExpiresAt = &expires
@@ -323,7 +326,7 @@ func (s *Store) Apply(token string, userID int64, name, client string) (Applicat
 	if m.locked {
 		return Application{}, ErrLocked
 	}
-	if m.hosts == 0 {
+	if !m.online() {
 		return Application{}, ErrConflict
 	}
 	if count >= maxPerAccount || len(m.requests) >= maxApplications {
@@ -344,7 +347,7 @@ func (s *Store) Decide(key Key, owner, id, decision string) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	m, err := s.owned(key, owner)
+	m, err := s.moderator(key, owner)
 	if err != nil {
 		return err
 	}
@@ -354,7 +357,7 @@ func (s *Store) Decide(key Key, owner, id, decision string) error {
 	if r == nil {
 		return ErrGone
 	}
-	if r.Status != "pending" || m.hosts == 0 {
+	if r.Status != "pending" || !m.online() {
 		return ErrConflict
 	}
 	if decision == "deny" {
@@ -445,4 +448,56 @@ func (s *Store) Check(id string) (Grant, error) {
 		return Grant{}, err
 	}
 	return s.grant(m, r)
+}
+
+// Helpers below are called with the store mutex held. A delegated role is
+// scoped to the current attached application and never an NVR principal.
+func (m *meeting) online() bool {
+	if m.hosts > 0 {
+		return true
+	}
+	for _, r := range m.requests {
+		if r.Status == "approved" && r.coHost && r.apply != nil {
+			return true
+		}
+	}
+	return false
+}
+func (s *Store) moderator(key Key, principal string) (*meeting, error) {
+	m, err := s.owned(key, principal)
+	if err == nil || !strings.HasPrefix(principal, "assist:") {
+		return m, err
+	}
+	m = s.rooms[key]
+	if m == nil {
+		return nil, ErrGone
+	}
+	r := m.requests[strings.TrimPrefix(principal, "assist:")]
+	if r == nil || !r.until.After(s.now()) || !r.coHost || r.Role != "member" || r.Status != "approved" || r.apply == nil {
+		return nil, ErrDenied
+	}
+	return m, nil
+}
+
+// Assist verifies the account and browser binding, then authorizes the operation
+// again under the room lock so a detached or revoked device cannot act.
+func (s *Store) Assist(id string, user int64, client, operation, target, action string) (Queue, error) {
+	g, err := s.Admit(id, user, client)
+	if err != nil {
+		return Queue{}, err
+	}
+	if !g.CoHost {
+		return Queue{}, ErrDenied
+	}
+	principal := "assist:" + g.ID
+	switch operation {
+	case "queue":
+		return s.Queue(g.Key, principal)
+	case "decide":
+		return Queue{}, s.Decide(g.Key, principal, target, action)
+	case "moderate":
+		return Queue{}, s.Moderate(g.Key, principal, target, action)
+	default:
+		return Queue{}, ErrDenied
+	}
 }

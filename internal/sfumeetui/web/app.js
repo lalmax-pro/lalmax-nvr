@@ -246,7 +246,7 @@
   function setDrawer(name) {
     if (name === 'invites' && !current?.host) return;
     if ((name === 'bridges' && admission) || (name === 'devices' && !canCapture())) return;
-    if (current?.host && (name === 'tracks' || name === 'invites')) {
+    if ((current?.host || current?.self?.CoHost) && (name === 'tracks' || name === 'invites')) {
       $(name === 'tracks' ? 'member-queue' : 'invitation-queue').append($('approval-queue'));
     }
     const previous = opened;
@@ -731,7 +731,7 @@
     }
     if (c && !c.recovery) showCall(false);
     if (c) {
-      if (c.host) {
+      if (c.host || c.self?.CoHost) {
         $('invitation-queue').append($('approval-queue'));
         stopInvites(c);
       }
@@ -839,6 +839,8 @@
       badge.textContent = (roleNames[member.Role] || '成员') + ' · ' + member.ID.slice(0,6);
       if (member.CanShare && member.Role === 'member') badge.textContent += ' · 可共享';
       if (member.HandRaised) badge.textContent += ' · 已举手';
+      if (member.CoHost) badge.textContent += ' · 联席主持人';
+      if (member.CameraBlocked) badge.textContent += ' · 摄像头已限制';
       if (member.MicBlocked) badge.textContent += ' · 麦克风已限制';
       heading.append(label, badge);
       identity.append(avatar, heading);
@@ -857,7 +859,7 @@
         });
         card.append(transfer);
       }
-      if (c.host && !member.Self && ['member','viewer'].includes(member.Role)) {
+      if ((c.host || (c.self?.CoHost && !member.CoHost)) && !member.Self && ['member','viewer'].includes(member.Role)) {
         const actions = document.createElement('div');
         actions.className = 'member-actions';
         const add = (action, title) => {
@@ -869,15 +871,22 @@
           button.addEventListener('click', () => action === 'remove' ? askModeration(c, member) : moderate(c, member, action));
           actions.append(button);
         };
-        if (member.Role === 'viewer') add('member','允许发言');
-        else {
-          add('viewer', '限制发言');
+        if (member.Role === 'viewer') {
+          if(c.host) add('member','设为参会成员');
+        } else {
+          if (!member.MicBlocked) add('mute','静音并限制麦克风');
+          else if (c.host) add('allow_mic','允许开启麦克风');
+          if (!member.CameraBlocked) add('block_camera','关闭并限制摄像头');
+          else if (c.host) add('allow_camera','允许开启摄像头');
+          if (c.host) {
+            add('viewer','设为仅观看');
+            add(member.CoHost?'revoke_cohost':'cohost',member.CoHost?'撤销联席主持':'设为联席主持');
+          }
           if (member.CanShare) add('revoke_share', '撤销共享');
           else add('allow_share', '允许共享');
         }
-        if (member.Role==='member' && member.MicBlocked) add('member','允许开启麦克风');
         if (member.HandRaised) add('lower_hand','放下手');
-        add('remove', '移出');
+        if(c.host) add('remove', '移出该账号所有设备');
         card.append(actions);
       }
       const count = tracks.filter(p=>p.ParticipantID === member.ID).length;
@@ -898,7 +907,7 @@
       }
       return card;
     });
-    $('host-actions').hidden=!c.host;
+    $('host-actions').hidden=!c.host && !c.self?.CoHost;
     $('raise-hand').hidden=!admission;
     $('raise-hand').textContent=c.self?.HandRaised?'放下手':'举手申请发言';
     $('member-list').replaceChildren(...cards);
@@ -918,13 +927,13 @@
   $('lock-room').addEventListener('click',()=>moderate(current,{ID:''},current?.locked?'unlock':'lock'));
 
   async function moderate(c, member, action) {
-    if (!c?.host || current !== c || c.moderating) return;
+    if (!(c?.host || c?.self?.CoHost) || current !== c || c.moderating) return;
     c.moderating = member.ID || action;
     $('member-status').textContent = '正在处理…';
     render(c.snapshot,c);
     try {
       await invitePost(c, 'moderate', {id:member.ID, action});
-      if (current===c && c.host && !member.ID) await refreshInvites(c);
+      if (current===c && (c.host || c.self?.CoHost) && !member.ID) await refreshInvites(c);
       if (current === c) $('member-status').textContent = action === 'remove' ? '已移出该账号的所有设备。' : '已更新参会权限。';
     } catch (err) {
       if (current === c) $('member-status').textContent = [409,410].includes(err.status) ? '成员或会议状态已变化，请重新选择。' : '操作失败，请稍后重试。';
@@ -942,7 +951,7 @@
     $('moderation-message').textContent = member
       ? '将移出 ' + member.Name + ' 的所有设备，该账号无法使用原邀请再次加入。'
       : ending ? '所有成员将断开连接，邀请和入会授权将失效，会议桥接将停止。'
-        : '仅自己离开时，其他成员可以继续通话。你返回前将暂停入会申请和审批。';
+        : '其他成员可以继续通话。没有在线主持人或联席主持人时，入会审批将暂停。';
     $('leave-self').hidden = $('end-meeting').hidden = !choosing;
     const confirm = $('moderation-confirm');
     confirm.hidden = choosing;
@@ -1091,6 +1100,7 @@
     }
   }
   function invitePost(c, action, fields = {}) {
+    if (admission) return admissionPost('assist',{...admissionKey(),operation:action,target:fields.id||'',action:fields.action||fields.decision||''});
     const body = {room_id:c.roomID, generation:c.snapshot.Generation, ...fields};
     return roomRequest('/api/sfu/invites/' + action, {method:'POST', body:JSON.stringify(body)});
   }
@@ -1163,7 +1173,7 @@
     }));
   }
   async function refreshInvites(c) {
-    if (current!==c || !c.host) return;
+    if (current!==c || !(c.host || c.self?.CoHost)) return;
     clearTimeout(c.inviteTimer);
     const version = ++c.inviteVersion;
     try {
@@ -1173,7 +1183,7 @@
       c.mutedAll=!!queue.muted;
       $('lock-room').textContent=c.locked?'解锁会议':'锁定会议';
       $('mute-all').textContent=c.mutedAll?'解除全体静音':'全体静音';
-      showInviteExpiry(c, queue.expires_at);
+      if (c.host) showInviteExpiry(c, queue.expires_at);
       const pending = queue.pending || [];
       renderPending(c, pending);
       $('invite-queue-status').textContent = pending.length ? pending.length + ' 人等待审批' : '暂无申请';
@@ -1200,7 +1210,7 @@
     }
   }
   async function editInvite(c, action, fields) {
-    if (!c?.host || c !== current || c.editingInvite) return;
+    if (!(c?.host || (c?.self?.CoHost && action==='decide')) || c !== current || c.editingInvite) return;
     clearTimeout(c.inviteTimer);
     c.inviteVersion++;
     c.editingInvite = true;
@@ -1905,6 +1915,38 @@
     c.self = member;
     if (!admission && c.negotiated && member.Role) updateHost(c,member.Role==='host');
     if (admission) {
+      if (!!member.CoHost !== !!previous?.CoHost) {
+        c.inviteVersion ??= 0;
+        c.pendingIDs=null;
+        if(member.CoHost) {
+          $('member-queue').append($('approval-queue'));
+          void refreshInvites(c);
+        } else {
+          $('invitation-queue').append($('approval-queue'));
+          stopInvites(c);
+        }
+        $('member-status').textContent=member.CoHost?'已获得本场联席主持权限。':'联席主持权限已收回。';
+      }
+      const cameraRevision=member.CameraRevision || 0;
+      if (member.CameraBlocked || cameraRevision!==(admission.cameraRevision||0)) {
+        for(const track of c.stream?.getTracks() || []) {
+          if (track.kind!=='video') continue;
+          track.onended=null;
+          track.stop();
+          c.stream.removeTrack(track);
+          for (const [id,entry] of c.own) if (entry.track===track) {
+            c.pc?.removeTrack(entry.sender);
+            c.own.delete(id);
+          }
+        }
+        reflectDevice('video',null);
+        cameraDevice.disabled=false;
+        showError('主持人已限制摄像头，麦克风和共享不受影响。','cameraPolicy');
+      }
+      if(!member.CameraBlocked && (previous?.CameraBlocked || cameraRevision!==(admission.cameraRevision||0))) {
+        showError('可以自行开启摄像头。','cameraPolicy');
+      }
+      admission.cameraRevision=cameraRevision;
       const micRevision=member.MicRevision || 0;
       if (member.MicBlocked || micRevision!==(admission.micRevision || 0)) {
         for (const track of c.stream?.getTracks() || []) {
@@ -1964,7 +2006,7 @@
         }
         retireRevokedSenders(c, lostCapture);
       }
-      if (previous?.Role !== member.Role) cameraToggle.disabled = !c.negotiated || !canCapture();
+      if (previous?.Role !== member.Role || previous?.CameraBlocked!==member.CameraBlocked) cameraToggle.disabled = !c.negotiated || !canCapture() || !!member.CameraBlocked;
       if (previous?.Role!==member.Role || previous?.MicBlocked!==member.MicBlocked) mute.disabled=!c.negotiated||!canCapture()||!!member.MicBlocked;
     }
     updateShare(c);
@@ -2243,7 +2285,7 @@
     const p=await request(c,'publish',{kind:track.kind,source,codec:video?'video/H264':'audio/opus',track_id:track.id});
     if (current !== c) return null;
     if (source === 'screen' ? !c.screenSession : !canCapture()) return null;
-    if (source==='microphone' && (c.self?.MicBlocked || !c.stream?.getTracks().includes(track))) {
+    if ((source==='microphone' || source==='camera') && ((video?c.self?.CameraBlocked:c.self?.MicBlocked) || !c.stream?.getTracks().includes(track))) {
       try { await request(c,'unpublish',{publication_id:p.publication.ID}); } catch (err) { if (!isMediaRejection(err)) throw err; }
       return null;
     }
@@ -2425,6 +2467,7 @@
       updateShare(c);
       reportDevices(c);
       if(c.self?.MicBlocked) mute.disabled=true;
+      if(c.self?.CameraBlocked) cameraToggle.disabled=true;
       c.recoveredLink = retry?.invite;
       updateHost(c,c.self?.Role ? c.self.Role==='host' : !!roomInfo.get(c.roomID)?.host);
       if (c.snapshot) render(c.snapshot,c);
@@ -2510,8 +2553,9 @@
       return;
     }
     if (!c?.negotiated) return;
-    if(kind==='audio' && c.self?.MicBlocked) return;
-    const micRevision=c.self?.MicRevision;
+    const mic = kind==='audio';
+    if(mic ? c.self?.MicBlocked : c.self?.CameraBlocked) return;
+    const revision=mic ? c.self?.MicRevision : c.self?.CameraRevision;
     const existing = c.stream?.getTracks().find(t => t.kind === kind);
     if (existing?.readyState === 'ended') {
       existing.onended?.();
@@ -2533,7 +2577,7 @@
     try {
       const stream = await navigator.mediaDevices.getUserMedia({[kind]:deviceConstraint(input.select.value)});
       if (c !== current || c.captureEpoch !== epoch || !canCapture() ||
-          (kind==='audio' && (c.self?.MicBlocked || c.self?.MicRevision!==micRevision))) {
+          (mic ? c.self?.MicBlocked || c.self?.MicRevision!==revision : c.self?.CameraBlocked || c.self?.CameraRevision!==revision)) {
         stream.getTracks().forEach(t => t.stop());
         return;
       }
@@ -2553,7 +2597,7 @@
       if (c === current && epoch === c.captureEpoch) showError(mediaError(kind, err), kind);
     } finally {
       if (c === current && epoch === c.captureEpoch) {
-        button.disabled = kind==='audio' && !!c.self?.MicBlocked;
+        button.disabled = mic ? !!c.self?.MicBlocked : !!c.self?.CameraBlocked;
         input.select.disabled = false;
       }
     }
