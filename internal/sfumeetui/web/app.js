@@ -121,6 +121,7 @@
       404:'会议已关闭，请联系主持人获取新邀请。',
       409:'主持人暂离，请稍后再申请。',
       410:'邀请已失效或会议已结束，请联系主持人获取新邀请。',
+      423:'会议已锁定，请联系主持人。',
       429:'申请过于频繁，请稍后重试。',
       503:'会议服务暂不可用，请稍后重试。'
     })[code] || '无法连接会议服务，请稍后重试。';
@@ -748,6 +749,8 @@
   function closeCurrent() {
     const c = current; current = null;clearNetworkStats();
     if (c) {
+      clearTimeout(c.noteTimer);
+      $('attendance-note').textContent='';
       clearTimeout(c.recordTimer);
       $('record-notice').hidden = true;
       clearRecordingFiles();
@@ -763,6 +766,7 @@
         stopInvites(c);
       }
       if ($('moderation-dialog').open) $('moderation-dialog').close();
+      $('member-search').value='';
       $('member-list').replaceChildren();
       $('member-status').textContent = '';
       c.ticketRequest?.abort();
@@ -848,6 +852,8 @@
       const card = document.createElement('div');
       card.className = 'member-card';
       card.dataset.id = member.ID;
+      const needle = ($('member-search').value || '').trim().toLowerCase();
+      card.hidden = !((member.Name || '')+' '+member.ID.slice(0,6)).toLowerCase().includes(needle);
       const identity = document.createElement('div');
       identity.className = 'member-identity';
       const avatar = document.createElement('span');
@@ -860,6 +866,8 @@
       const badge = document.createElement('small');
       badge.textContent = (roleNames[member.Role] || '成员') + ' · ' + member.ID.slice(0,6);
       if (member.CanShare && member.Role === 'member') badge.textContent += ' · 可共享';
+      if (member.HandRaised) badge.textContent += ' · 已举手';
+      if (member.MicBlocked) badge.textContent += ' · 麦克风已限制';
       heading.append(label, badge);
       identity.append(avatar, heading);
       card.append(identity);
@@ -867,6 +875,16 @@
       state.textContent = ['microphone','camera'].map(kind => deviceLabel(member, kind, publications)).join(' · ');
       if (publications.some(p => p.ParticipantID === member.ID && p.Source === 'screen')) state.textContent += ' · 共享中';
       card.append(state);
+      if (c.host && !member.Self && member.Role === 'admin') {
+        const transfer=document.createElement('button');
+        transfer.type='button';
+        transfer.textContent='转移主持人';
+        transfer.disabled=!!c.moderating;
+        transfer.addEventListener('click',()=>{
+          if(window.confirm('将主持权限转给 '+member.Name+'（'+member.ID.slice(0,6)+'）？'))void moderate(c,member,'transfer');
+        });
+        card.append(transfer);
+      }
       if (c.host && !member.Self && ['member','viewer'].includes(member.Role)) {
         const actions = document.createElement('div');
         actions.className = 'member-actions';
@@ -885,6 +903,8 @@
           if (member.CanShare) add('revoke_share', '撤销共享');
           else add('allow_share', '允许共享');
         }
+        if (member.Role==='member' && member.MicBlocked) add('member','允许开启麦克风');
+        if (member.HandRaised) add('lower_hand','放下手');
         add('remove', '移出');
         card.append(actions);
       }
@@ -906,17 +926,33 @@
       }
       return card;
     });
+    $('host-actions').hidden=!c.host;
+    $('raise-hand').hidden=!admission;
+    $('raise-hand').textContent=c.self?.HandRaised?'放下手':'举手申请发言';
     $('member-list').replaceChildren(...cards);
     return destinations;
   }
 
+  $('member-search').addEventListener('input',()=>{
+    if(current?.snapshot) render(current.snapshot,current);
+  });
+  $('raise-hand').addEventListener('click',async()=>{
+    const c=current;
+    if(!admission || !c?.negotiated) return;
+    try { await admissionPost('hand',{...admissionKey(),raised:!c.self?.HandRaised}); }
+    catch { if(c===current) $('member-status').textContent='举手状态未更新，请重试。'; }
+  });
+  $('mute-all').addEventListener('click',()=>moderate(current,{ID:''},current?.mutedAll?'release_all':'mute_all'));
+  $('lock-room').addEventListener('click',()=>moderate(current,{ID:''},current?.locked?'unlock':'lock'));
+
   async function moderate(c, member, action) {
     if (!c?.host || current !== c || c.moderating) return;
-    c.moderating = member.ID;
+    c.moderating = member.ID || action;
     $('member-status').textContent = '正在处理…';
     render(c.snapshot,c);
     try {
       await invitePost(c, 'moderate', {id:member.ID, action});
+      if (current===c && c.host && !member.ID) await refreshInvites(c);
       if (current === c) $('member-status').textContent = action === 'remove' ? '已移出该账号的所有设备。' : '已更新参会权限。';
     } catch (err) {
       if (current === c) $('member-status').textContent = [409,410].includes(err.status) ? '成员或会议状态已变化，请重新选择。' : '操作失败，请稍后重试。';
@@ -1098,6 +1134,7 @@
   }
   function stopInvites(c) {
     clearTimeout(c.inviteTimer);
+    c.inviteVersion++;
     clearInviteLink(c);
     $('open-invites').hidden = $('invite-count').hidden = $('invite-active').hidden = true;
     $('invite-issue').disabled = true;
@@ -1154,11 +1191,16 @@
     }));
   }
   async function refreshInvites(c) {
+    if (current!==c || !c.host) return;
     clearTimeout(c.inviteTimer);
     const version = ++c.inviteVersion;
     try {
       const queue = await invitePost(c, 'queue');
       if (c !== current || version !== c.inviteVersion) return;
+      c.locked=!!queue.locked;
+      c.mutedAll=!!queue.muted;
+      $('lock-room').textContent=c.locked?'解锁会议':'锁定会议';
+      $('mute-all').textContent=c.mutedAll?'解除全体静音':'全体静音';
       showInviteExpiry(c, queue.expires_at);
       const pending = queue.pending || [];
       renderPending(c, pending);
@@ -1193,7 +1235,7 @@
     $('invite-status').textContent = '正在处理…';
     try {
       const result = await invitePost(c, action, fields);
-      if (c !== current) return;
+      if (c !== current || !c.host) return;
       if (action === 'issue') {
         showInviteLink(c, result);
         showInviteExpiry(c, result.expires_at);
@@ -1836,6 +1878,20 @@
   function render(snapshot, c) {
     // NVR bridge workers use reserved IDs and are not meeting participants.
     const members = [...(snapshot.Participants || [])].filter(p=>!nvrMode||!p.ID.startsWith('bridge_')).sort((a,b)=>a.ID.localeCompare(b.ID));
+    if (nvrMode && c.negotiated) {
+      const next=new Map(members.map(m=>[m.ID,m.Name || m.ID.slice(0,6)]));
+      if(c.present) {
+        const joined=[...next].filter(([id])=>!c.present.has(id)).map(([,name])=>name);
+        const gone=[...c.present].filter(([id])=>!next.has(id)).map(([,name])=>name);
+        const note=joined.length?joined.join('、')+' 已加入':gone.length?gone.join('、')+' 已离开':'';
+        if(note) {
+          $('attendance-note').textContent=note;
+          clearTimeout(c.noteTimer);
+          c.noteTimer=setTimeout(()=>{if(current===c)$('attendance-note').textContent='';},3500);
+        }
+      }
+      c.present=next;
+    }
     const publications = [...(snapshot.Publications || [])].sort((a,b)=>a.ID.localeCompare(b.ID));
     renderTiles(c, members, publications);
     c.desired = desiredSubscriptions(c);
@@ -1880,11 +1936,48 @@
     }
   }
 
+  function updateHost(c,host) {
+    if (admission || c.roomID==='default' || !!c.host===host) return;
+    c.host=host;
+    const room=roomInfo.get(c.roomID);
+    if(room)room.host=host;
+    if(host){
+      c.inviteVersion ??= 0;
+      $('open-invites').hidden=false;
+      void refreshInvites(c);
+    } else {
+      $('invitation-queue').append($('approval-queue'));
+      stopInvites(c);
+      if ($('moderation-dialog').open) $('moderation-dialog').close();
+    }
+  }
+
   function applyMemberState(c, member) {
     if (!nvrMode || !member) return;
     const previous = c.self;
     c.self = member;
+    if (!admission && c.negotiated && member.Role) updateHost(c,member.Role==='host');
     if (admission) {
+      const micRevision=member.MicRevision || 0;
+      if (member.MicBlocked || micRevision!==(admission.micRevision || 0)) {
+        for (const track of c.stream?.getTracks() || []) {
+          if(track.kind!=='audio')continue;
+          track.onended=null;
+          track.stop();
+          c.stream.removeTrack(track);
+          for(const [id,entry] of c.own) if(entry.track===track) {
+            c.pc?.removeTrack(entry.sender);
+            c.own.delete(id);
+          }
+        }
+        reflectDevice('audio',null);
+        micDevice.disabled=false;
+        showError('主持人已限制麦克风，摄像头和屏幕共享不受影响。','micPolicy');
+      }
+      if (!member.MicBlocked && (previous?.MicBlocked || micRevision!==(admission.micRevision || 0))) {
+        showError('可以自行开启麦克风。','micPolicy');
+      }
+      admission.micRevision=micRevision;
       const revision = member.CaptureRevision || 0;
       const restricted = revision !== admission.captureRevision;
       admission.captureRevision = revision;
@@ -1924,7 +2017,8 @@
         }
         retireRevokedSenders(c, lostCapture);
       }
-      if (previous?.Role !== member.Role) mute.disabled = cameraToggle.disabled = !c.negotiated || !canCapture();
+      if (previous?.Role !== member.Role) cameraToggle.disabled = !c.negotiated || !canCapture();
+      if (previous?.Role!==member.Role || previous?.MicBlocked!==member.MicBlocked) mute.disabled=!c.negotiated||!canCapture()||!!member.MicBlocked;
     }
     updateShare(c);
     reportDevices(c);
@@ -2190,6 +2284,10 @@
     const p=await request(c,'publish',{kind:track.kind,source,codec:video?'video/H264':'audio/opus',track_id:track.id});
     if (current !== c) return null;
     if (source === 'screen' ? !c.screenSession : !canCapture()) return null;
+    if (source==='microphone' && (c.self?.MicBlocked || !c.stream?.getTracks().includes(track))) {
+      try { await request(c,'unpublish',{publication_id:p.publication.ID}); } catch (err) { if (!isMediaRejection(err)) throw err; }
+      return null;
+    }
     if (source !== 'screen' && track.readyState === 'ended') {
       c.stream.removeTrack(track);
       reportDevices(c, track.kind);
@@ -2367,13 +2465,9 @@
       mute.disabled = cameraToggle.disabled = !canCapture();
       updateShare(c);
       reportDevices(c);
-      if (roomInfo.get(c.roomID)?.host && c.roomID !== 'default') {
-        c.host = true;
-        c.recoveredLink = retry?.invite;
-        c.inviteVersion = 0;
-        $('open-invites').hidden = false;
-        void refreshInvites(c);
-      }
+      if(c.self?.MicBlocked) mute.disabled=true;
+      c.recoveredLink = retry?.invite;
+      updateHost(c,c.self?.Role ? c.self.Role==='host' : !!roomInfo.get(c.roomID)?.host);
       if (c.snapshot) render(c.snapshot,c);
       watchDevice(c, 'audio');
       watchDevice(c, 'video');
@@ -2457,6 +2551,8 @@
       return;
     }
     if (!c?.negotiated) return;
+    if(kind==='audio' && c.self?.MicBlocked) return;
+    const micRevision=c.self?.MicRevision;
     const existing = c.stream?.getTracks().find(t => t.kind === kind);
     if (existing?.readyState === 'ended') {
       existing.onended?.();
@@ -2477,7 +2573,8 @@
     clearError(kind);
     try {
       const stream = await navigator.mediaDevices.getUserMedia({[kind]:deviceConstraint(input.select.value)});
-      if (c !== current || c.captureEpoch !== epoch || !canCapture()) {
+      if (c !== current || c.captureEpoch !== epoch || !canCapture() ||
+          (kind==='audio' && (c.self?.MicBlocked || c.self?.MicRevision!==micRevision))) {
         stream.getTracks().forEach(t => t.stop());
         return;
       }
@@ -2497,7 +2594,7 @@
       if (c === current && epoch === c.captureEpoch) showError(mediaError(kind, err), kind);
     } finally {
       if (c === current && epoch === c.captureEpoch) {
-        button.disabled = false;
+        button.disabled = kind==='audio' && !!c.self?.MicBlocked;
         input.select.disabled = false;
       }
     }

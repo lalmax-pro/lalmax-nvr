@@ -38,6 +38,9 @@ type Key struct{ Namespace, ID string }
 
 // Participant contains identity supplied by the authorized caller.
 type Participant struct {
+	MicBlocked      bool   `json:",omitempty"`
+	MicRevision     uint64 `json:",omitempty"`
+	HandRaised      bool   `json:",omitempty"`
 	ID, Name        string
 	CaptureRevision uint64 `json:",omitempty"`
 	Role            string `json:",omitempty"`
@@ -303,9 +306,11 @@ func (r *Room) JoinSession(p Participant) (string, error) {
 }
 
 type ParticipantAccess struct {
-	Role                 string
-	CanPublish, CanShare bool
-	CaptureRevision      uint64
+	MicBlocked, HandRaised bool
+	MicRevision            uint64
+	Role                   string
+	CanPublish, CanShare   bool
+	CaptureRevision        uint64
 }
 
 // SetSessionAccess removes disallowed publications and updates the participant
@@ -317,13 +322,17 @@ func (r *Room) SetSessionAccess(id, session string, access ParticipantAccess) ([
 		return nil, err
 	}
 	p := r.participants[id]
+	p.MicBlocked, p.MicRevision, p.HandRaised = access.MicBlocked, access.MicRevision, access.HandRaised
+	if access.MicBlocked {
+		p.Microphone = "off"
+	}
 	p.Role, p.CanShare, p.CaptureRevision = access.Role, access.CanShare, access.CaptureRevision
 	if !access.CanPublish {
 		p.Microphone, p.Camera = "off", "off"
 	}
 	var removed []string
 	for pubID, pub := range r.publications {
-		if pub.ParticipantID == id && (!access.CanPublish || (pub.Source == "screen" && !access.CanShare)) {
+		if pub.ParticipantID == id && (!access.CanPublish || (pub.Source == "microphone" && access.MicBlocked) || (pub.Source == "screen" && !access.CanShare)) {
 			r.removePublication(pubID)
 			removed = append(removed, pubID)
 		}

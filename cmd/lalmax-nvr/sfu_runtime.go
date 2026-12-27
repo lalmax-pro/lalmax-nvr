@@ -174,6 +174,9 @@ func (p *nvrSFUPolicy) Authorize(ctx context.Context, r access.Request) error {
 		if grant.Role == "viewer" && (r.Operation == access.Publish || r.Operation == access.Unpublish) {
 			return sfuinvite.ErrDenied
 		}
+		if r.Operation == access.Publish && r.Source == "microphone" && grant.MicBlocked {
+			return sfuinvite.ErrDenied
+		}
 		if r.Operation == access.Publish && r.Source == "screen" && !grant.CanShare {
 			return sfuinvite.ErrDenied
 		}
@@ -575,6 +578,7 @@ func newNVRSFUSignaling(policy *nvrSFUPolicy, tickets *nvrSFUTickets, negotiate 
 				if guest {
 					return policy.invites.Attach(key, guestID, func(grant sfuinvite.Grant) {
 						permissions := sfu.ParticipantAccess{
+							MicRevision: grant.MicRevision, MicBlocked: grant.MicBlocked, HandRaised: grant.HandRaised,
 							Role: grant.Role, CanPublish: grant.Role == "member",
 							CanShare: grant.CanShare, CaptureRevision: grant.CaptureRevision,
 						}
@@ -584,8 +588,16 @@ func newNVRSFUSignaling(policy *nvrSFUPolicy, tickets *nvrSFUTickets, negotiate 
 						}
 					})
 				}
-				if identity.Participant.Role == "host" {
-					return policy.invites.HostJoined(key, identity.Principal), nil
+				if policy.invites != nil && key.RoomID != nvrSFURoom.ID {
+					return policy.invites.AttachAdmin(key, identity.Participant.ID, identity.Principal, identity.Participant.Name, func(host bool) {
+						role := "admin"
+						if host {
+							role = "host"
+						}
+						if session.SetAccess(sfu.ParticipantAccess{Role: role, CanPublish: true, CanShare: true}) != nil {
+							cancel()
+						}
+					})
 				}
 				return nil, nil
 			},

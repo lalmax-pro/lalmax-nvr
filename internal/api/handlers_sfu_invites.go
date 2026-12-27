@@ -32,6 +32,8 @@ func sfuInviteError(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusGone, "invitation or meeting unavailable")
 	case errors.Is(err, sfuinvite.ErrLimit):
 		writeError(w, http.StatusTooManyRequests, "invitation limit reached")
+	case errors.Is(err, sfuinvite.ErrLocked):
+		writeError(w, http.StatusLocked, "meeting locked")
 	case errors.Is(err, sfuinvite.ErrConflict):
 		writeError(w, http.StatusConflict, "meeting state changed")
 	default:
@@ -243,6 +245,22 @@ func (h *Handler) applySFUInvite(w http.ResponseWriter, r *http.Request) {
 type sfuApplicationRequest struct {
 	ID     string `json:"id"`
 	Client string `json:"client"`
+}
+
+func (h *Handler) raiseSFUHand(w http.ResponseWriter, r *http.Request) {
+	var input struct {
+		sfuApplicationRequest
+		Raised bool `json:"raised"`
+	}
+	user := h.sfuGuestRequest(w, r, &input)
+	if user == nil {
+		return
+	}
+	if err := h.sfuInvites.RaiseHand(input.ID, user.ID, input.Client, input.Raised); err != nil {
+		sfuInviteError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func (h *Handler) getSFUApplication(w http.ResponseWriter, r *http.Request) {

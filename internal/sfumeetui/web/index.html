@@ -178,6 +178,7 @@
           <button id="refresh" type="button">重新连接</button>
         </div>
         <div id="audio-container"></div>
+        <p id="attendance-note" class="call" role="status"></p>
         <div class="call" id="record-notice" hidden><span id="record-state" role="status"></span> <time id="record-elapsed"></time></div>
         <p id="error" role="alert" hidden></p>
         <div class="call controls" role="group" aria-label="会议控制">
@@ -297,6 +298,12 @@
           <p id="subscription-status" role="status" hidden></p>
           <section id="roster" hidden>
             <h3>在线成员</h3>
+            <input id="member-search" type="search" aria-label="查找成员" placeholder="搜索姓名或设备短号">
+            <div id="host-actions" class="field-row" hidden>
+              <button type="button" id="mute-all">全体静音</button>
+              <button type="button" id="lock-room">锁定会议</button>
+            </div>
+            <button type="button" id="raise-hand" hidden>举手申请发言</button>
             <p id="member-status" role="status"></p>
             <div id="member-list"></div>
           </section>
