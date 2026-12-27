@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="color-scheme" content="light dark">
   <title>SFU Meet · 音视频会议</title>
   <link rel="stylesheet" href="./style.css">
@@ -257,8 +257,17 @@
           </div>
           <p id="invite-status" role="status"></p>
         </div>
-        <div id="panel-devices" hidden><div id="call-devices"></div></div>
+        <div id="panel-devices" hidden><div id="call-devices"></div><button type="button" id="flip-camera" hidden>切换前后摄像头</button></div>
         <div id="panel-network" hidden>
+          <label for="receive-quality">接收画质</label>
+          <select id="receive-quality">
+            <option value="auto">自动</option>
+            <option value="hd">高清优先 · 集中看主画面</option>
+            <option value="smooth">流畅 · 节省流量</option>
+            <option value="audio">仅接收音频</option>
+          </select>
+          <p>仅影响接收，不会关闭你的麦克风或摄像头。</p>
+          <p>网络质量 · <span id="network-grade">—</span></p>
           <details id="network-stats">
             <summary>媒体统计</summary>
             <p id="network-status">加入会议后可查看。</p>

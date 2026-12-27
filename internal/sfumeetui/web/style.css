@@ -666,3 +666,6 @@ html:is([data-view="fullscreen"], [data-view="focus"]) .heading { margin-bottom:
 #panel-center article p { margin: 5px 0; }
 #panel-center article button, #center-live button { margin: 4px 4px 4px 0; max-width: 100%; }
 #record-list a { color: var(--accent); }
+
+#receive-quality, #flip-camera { width: 100%; margin-block: 8px; min-height: 44px; }
+#panel-network > p { font-size: 13px; line-height: 1.6; overflow-wrap: anywhere; }

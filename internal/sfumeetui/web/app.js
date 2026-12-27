@@ -31,7 +31,7 @@
     } catch(_) { /* Device enumeration is optional until permission is granted. */ }
   }
 
-  async function switchDevice(kind,select) {
+  async function switchDevice(kind,select,facing) {
     if (!canCapture()) return;
     const c=current;
     if(!c?.negotiated)return;
@@ -46,7 +46,7 @@
     let replacement;
     select.disabled=true;
     try {
-      const stream=await navigator.mediaDevices.getUserMedia({[kind]:deviceConstraint(selected)});
+      const stream=await navigator.mediaDevices.getUserMedia({[kind]:facing ? {facingMode:{exact:facing}} : deviceConstraint(selected)});
       const tracks=stream.getTracks();replacement=tracks.find(t=>t.kind===kind);
       for(const track of tracks)if(track!==replacement)track.stop();
       if(!replacement)throw new Error('未找到所选设备');
@@ -58,7 +58,10 @@
       if(!stillActive()){replacement.stop();return;}
       old.onended = null;
       replacement.enabled=old.enabled;
-      c.stream.removeTrack(old);c.stream.addTrack(replacement);entry.track=replacement;c.deviceSelection[kind]=selected;old.stop();
+      c.stream.removeTrack(old);c.stream.addTrack(replacement);entry.track=replacement;
+      c.deviceSelection[kind]=facing ? replacement.getSettings?.().deviceId || '' : selected;
+      select.value=c.deviceSelection[kind];
+      old.stop();
       if(c.snapshot)render(c.snapshot,c);
       clearError(kind);
       watchDevice(c, kind);
@@ -69,8 +72,14 @@
         select.value = previous;
         showError('设备切换失败。' + mediaError(kind, err), kind);
       }
-    } finally { if (stillActive()) select.disabled = false; }
+    } finally { if (current===c && c.negotiated) select.disabled = false; }
   }
+  $('flip-camera').addEventListener('click', () => {
+    const camera = current?.stream?.getVideoTracks()[0];
+    if (!camera?.enabled || cameraDevice.disabled) return;
+    const facing = camera.getSettings?.().facingMode === 'environment' ? 'user' : 'environment';
+    return switchDevice('video',cameraDevice,facing);
+  });
   const root = document.documentElement;
   const inviteStorage = 'sfu_pending_invite';
   const resumeKey = 'sfu_meet_resume';
@@ -682,7 +691,7 @@
 
   function clearNetworkStats(message='加入会议后可查看。') {
     networkGeneration++;clearTimeout(networkTimer);networkTimer=null;networkPrevious=new Map();
-    for(const id of ['network-send','network-receive','network-loss','network-rtt','network-layers','network-layer-state'])$(id).textContent='—';
+    for(const id of ['network-grade','network-send','network-receive','network-loss','network-rtt','network-layers','network-layer-state'])$(id).textContent='—';
     networkStatus.textContent=message;
   }
   function networkRate(kbps) { return kbps>=1000?`${(kbps/1000).toFixed(2)} Mbps`:`${kbps.toFixed(0)} kbps`; }
@@ -729,6 +738,10 @@
     $('network-layers').textContent=orderedLayers.length?orderedLayers.map(([rid,layer])=>`${rid} ${layer.known?networkRate(layer.kbps):'等待采样'}`).join(' · '):'—';
     $('network-layer-state').textContent=orderedLayers.length?orderedLayers.map(([rid,layer])=>`${rid} ${[layer.active===undefined?null:(layer.active?'已启用':'已暂停'),layer.hasFrames?`${layer.framesEncoded} 帧`:null,layer.width&&layer.height?`${layer.width}×${layer.height}`:null,layer.quality?`限制 ${layer.quality}`:null].filter(Boolean).join(' · ')||'无编码统计'}`).join(' / '):'—';
     $('network-loss').textContent=lossKnown&&packets>0?`${(lost*100/packets).toFixed(1)}%`:'—';$('network-rtt').textContent=rtt===undefined?'—':`${(rtt*1000).toFixed(0)} ms`;
+    const loss = packets ? lost / packets : undefined;
+    $('network-grade').textContent = loss === undefined && rtt === undefined ? '—'
+      : loss >= .05 || rtt >= .4 ? '较差，建议切换流畅或仅接收音频'
+      : loss >= .02 || rtt >= .2 ? '一般' : '良好';
     networkStatus.textContent=hasMedia?'每 2 秒更新 · 丢包率为接收方向':'暂无媒体流';
   }
   function startNetworkStats(c) {
@@ -739,7 +752,7 @@
     const collect=async()=>{
       if(generation!==networkGeneration || current!==c || !networkPanel.open)return;
       try {const report=await c.pc.getStats();if(generation!==networkGeneration || current!==c || !networkPanel.open)return;updateNetworkStats(report);}
-      catch(_){if(generation!==networkGeneration || current!==c || !networkPanel.open)return;networkPrevious=new Map();for(const id of ['network-send','network-receive','network-loss','network-rtt','network-layers','network-layer-state'])$(id).textContent='—';networkStatus.textContent='暂时无法获取统计。';}
+      catch(_){if(generation!==networkGeneration || current!==c || !networkPanel.open)return;networkPrevious=new Map();for(const id of ['network-grade','network-send','network-receive','network-loss','network-rtt','network-layers','network-layer-state'])$(id).textContent='—';networkStatus.textContent='暂时无法获取统计。';}
       networkTimer=setTimeout(collect,2000);
     };
     void collect();
@@ -817,7 +830,9 @@
       } else {
         button.textContent = pending ? '正在' + action : action;
       }
-      button.disabled = !c.negotiated || !p.RTPReady || pending;
+      const audioOnly = p.Kind === 'video' && quality.value === 'audio' && !subscribed;
+      if (audioOnly) button.textContent = '仅音频';
+      button.disabled = audioOnly || !c.negotiated || !p.RTPReady || pending;
       button.setAttribute('aria-pressed', String(subscribed));
       button.setAttribute('aria-label', `${button.textContent} ${title.textContent} ${p.ID.slice(0,8)}`);
       button.addEventListener('click', () => {
@@ -1894,6 +1909,8 @@
     }
     const publications = [...(snapshot.Publications || [])].sort((a,b)=>a.ID.localeCompare(b.ID));
     renderTiles(c, members, publications);
+    const localVideo = c.stream?.getTracks().find(t=>t.kind==='video' && t.readyState!=='ended');
+    $('flip-camera').hidden = !localVideo?.enabled || !localVideo.getSettings?.().facingMode;
     c.desired = desiredSubscriptions(c);
     renderTracks(snapshot,c,members);
     renderDemand(c);
@@ -2159,17 +2176,37 @@
     }, {threshold:0.1});
   }
 
+  function resumeMedia() {
+    const c = current;
+    if (!c?.negotiated || document.hidden) return;
+    if (c.ws.readyState === 3 || ['failed','closed'].includes(c.pc.connectionState)) {
+      fail(c,new Error('恢复会议时连接已断开'),true);
+      return;
+    }
+    if (c.pc.connectionState === 'disconnected') c.pc.onconnectionstatechange();
+    for (const player of c.media.values()) {
+      if (player.paused && !player.muted) player.play().catch(() => {
+        if (current === c && player.isConnected !== false) $('enable-audio').hidden=false;
+      });
+    }
+  }
+  window.addEventListener('online',resumeMedia);
   document.addEventListener?.('visibilitychange', () => {
+    resumeMedia();
     if (current) refreshDemand(current);
   });
+  const quality = $('receive-quality');
+  quality.addEventListener('change', () => { if (current) refreshDemand(current); });
 
   function desiredSubscriptions(c) {
     const {Publications,Participants,SubscriptionLimit} = c.snapshot;
     if (![...c.failedSubscriptions.values()].includes('codec')) clearError('codec');
     const ready = (Publications || []).filter(p => p.RTPReady && !c.own.has(p.ID) && !c.disabledTracks.has(p.ID));
     const desired = new Map(ready.filter(p => p.Kind === 'audio').map(p => [p.ID,p]));
+    if (quality.value === 'audio') return desired;
+    const maxVideo = quality.value === 'smooth' ? 2 : quality.value === 'hd' ? 1 : 8;
     const share = SubscriptionLimit ? Math.floor(SubscriptionLimit / Math.max(1,Participants?.length || 0)) : Infinity;
-    const budget = Math.max(0, Math.min(8, share - desired.size));
+    const budget = Math.max(0, Math.min(maxVideo, share - desired.size));
     const visible = new Set();
     for (const view of c.tileViews.values()) {
       if (!c.visible || c.visible.has(view.tile)) visible.add(view.publication);
@@ -2205,7 +2242,7 @@
     }
     const status = $('subscription-status');
     status.hidden = !paused.size;
-    status.textContent = paused.size ? `${paused.size} 路视频按需暂停。固定画面可优先观看，也可在轨道列表手动订阅。` : '';
+    status.textContent = paused.size && quality.value === 'audio' ? '仅接收音频。可在网络诊断中恢复视频。' : paused.size ? `${paused.size} 路视频按需暂停。固定画面可优先观看，也可在轨道列表手动订阅。` : '';
     if ([...c.failedSubscriptions.values()].includes('subscription_limit')) showError('房间订阅已达上限，部分媒体未接收。请在成员面板重试。','capacity');
     else clearError('capacity');
   }
@@ -2230,6 +2267,17 @@
     }
   }
   async function syncSubscriptions(c) {
+    const low = quality.value === 'smooth';
+    if (low !== !!c.lowData && !c.noLayerControl) {
+      try {
+        await request(c,'video_data',{low_data:low});
+        c.lowData = low;
+      } catch (err) {
+        if (!err.commandRejected) throw err;
+        c.noLayerControl = true;
+        showError('当前服务不支持切换视频分层，仍会限制接收路数。','quality');
+      }
+    }
     let changed = false;
     for (const [id,entry] of c.subscribed) {
       if (c.desired.has(id)) continue;

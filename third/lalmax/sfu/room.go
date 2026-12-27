@@ -265,6 +265,7 @@ type Room struct {
 	watchers         map[chan Event]struct{}
 	rtpPublications  map[string]*rtpforward.LayeredFanout
 	videoFocus       map[string]string
+	lowData          map[string]bool
 	rtpSubscriptions map[subscriptionKey]*rtpforward.LayeredSubscriber
 	senderReports    map[string]map[uint32]SenderReport
 }
@@ -389,6 +390,7 @@ func (r *Room) leaveLocked(id, session string, checkSession bool) error {
 	}
 	delete(r.sessions, id)
 	delete(r.participants, id)
+	delete(r.lowData, id)
 	if len(r.participants) == 0 {
 		r.idleSince = time.Now()
 	}
@@ -443,6 +445,7 @@ func (r *Room) closeLocked() {
 	clear(r.rtpPublications)
 	clear(r.rtpSubscriptions)
 	clear(r.videoFocus)
+	clear(r.lowData)
 	clear(r.senderReports)
 	clear(r.participants)
 	clear(r.sessions)

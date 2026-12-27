@@ -187,6 +187,12 @@ func (s *Session) SetDevices(ctx context.Context, microphone, camera string) err
 func (s *Session) Subscribe(ctx context.Context, id string) error {
 	return s.withPolicy(ctx, Request{Operation: Subscribe, PublicationID: id}, func() error { return s.room.SubscribeSession(s.scope.ParticipantID, s.generation, id) })
 }
+func (s *Session) SetLowData(ctx context.Context, enabled bool) error {
+	return s.withPolicy(ctx, Request{Operation: Subscribe}, func() error {
+		return s.room.SetLowData(s.scope.ParticipantID, s.generation, enabled)
+	})
+}
+
 func (s *Session) SetVideoFocus(ctx context.Context, id string) error {
 	return s.withPolicy(ctx, Request{Operation: Subscribe, PublicationID: id}, func() error {
 		return s.room.SetVideoFocus(s.scope.ParticipantID, s.generation, id)
