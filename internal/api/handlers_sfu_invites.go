@@ -312,3 +312,26 @@ func (h *Handler) createSFUGuestTicket(w http.ResponseWriter, r *http.Request) {
 	}
 	h.writeSFUTicket(w, ticket)
 }
+
+func (h *Handler) assistSFUMeeting(w http.ResponseWriter, r *http.Request) {
+	var input struct {
+		sfuApplicationRequest
+		Operation string `json:"operation"`
+		Target    string `json:"target"`
+		Action    string `json:"action"`
+	}
+	user := h.sfuGuestRequest(w, r, &input)
+	if user == nil {
+		return
+	}
+	q, err := h.sfuInvites.Assist(input.ID, user.ID, input.Client, input.Operation, input.Target, input.Action)
+	if err != nil {
+		sfuInviteError(w, err)
+		return
+	}
+	if input.Operation == "queue" {
+		writeJSON(w, 200, q)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}

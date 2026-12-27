@@ -6,7 +6,7 @@ import (
 )
 
 func (m *meeting) grantFor(r *request) Grant {
-	return Grant{HandRaised: r.hand, MicRevision: r.micRevision, MicBlocked: r.micBlocked, Key: m.Key, UserID: r.user, ID: r.ID, Role: r.Role, Name: r.Name, CanShare: r.CanShare, CaptureRevision: r.captureRevision}
+	return Grant{CameraRevision: r.cameraRevision, CameraBlocked: r.cameraBlocked, CoHost: r.coHost, HandRaised: r.hand, MicRevision: r.micRevision, MicBlocked: r.micBlocked, Key: m.Key, UserID: r.user, ID: r.ID, Role: r.Role, Name: r.Name, CanShare: r.CanShare, CaptureRevision: r.captureRevision}
 }
 
 func (s *Store) dispatch(key Key, change func(*meeting) ([]func(), error)) error {
@@ -53,6 +53,7 @@ func (s *Store) Attach(key Key, id string, apply func(Grant)) (func(), error) {
 			defer s.mu.Unlock()
 			r.apply = nil
 			r.hand = false
+			r.coHost = false
 		})
 		return []func(){r.notification(m.grantFor(r))}, nil
 	})
@@ -67,9 +68,19 @@ func (r *request) notification(g Grant) func() {
 func (s *Store) Moderate(key Key, owner, id, action string) error {
 	return s.dispatch(key, func(m *meeting) ([]func(), error) {
 		if m.owner != owner {
-			return nil, ErrDenied
+			if _, err := s.moderator(key, owner); err != nil {
+				return nil, err
+			}
+			switch action {
+			case "lock", "unlock", "mute_all", "release_all", "lower_hand", "mute", "block_camera", "allow_share", "revoke_share":
+			default:
+				return nil, ErrDenied
+			}
+			if id != "" && (m.requests[id] == nil || m.requests[id].coHost) {
+				return nil, ErrDenied
+			}
 		}
-		if m.hosts == 0 {
+		if !m.online() {
 			return nil, ErrConflict
 		}
 		switch action {
@@ -82,7 +93,7 @@ func (s *Store) Moderate(key Key, owner, id, action string) error {
 			m.muted = action == "mute_all"
 			var notify []func()
 			for _, guest := range m.requests {
-				if guest.Status != "approved" || guest.micBlocked == m.muted {
+				if guest.Status != "approved" || guest.individualMute || guest.micBlocked == m.muted {
 					continue
 				}
 				guest.micBlocked = m.muted
@@ -99,7 +110,7 @@ func (s *Store) Moderate(key Key, owner, id, action string) error {
 		if r == nil {
 			return nil, ErrGone
 		}
-		if m.hosts == 0 || r.Status != "approved" || r.apply == nil {
+		if !m.online() || r.Status != "approved" || r.apply == nil {
 			return nil, ErrConflict
 		}
 		if action == "remove" {
@@ -107,13 +118,42 @@ func (s *Store) Moderate(key Key, owner, id, action string) error {
 		}
 		before := m.grantFor(r)
 		switch action {
+		case "cohost", "revoke_cohost":
+			if r.Role != "member" {
+				return nil, ErrConflict
+			}
+			r.coHost = action == "cohost"
+		case "mute", "allow_mic", "block_camera", "allow_camera":
+			if r.Role != "member" {
+				return nil, ErrConflict
+			}
+			switch action {
+			case "mute":
+				r.individualMute = true
+				if !r.micBlocked {
+					r.micRevision++
+				}
+				r.micBlocked = true
+			case "allow_mic":
+				r.individualMute = false
+				r.micBlocked = false
+			case "block_camera":
+				if !r.cameraBlocked {
+					r.cameraRevision++
+				}
+				r.cameraBlocked = true
+			case "allow_camera":
+				r.cameraBlocked = false
+			}
 		case "viewer":
+			r.coHost = false
 			if r.Role != "viewer" {
 				r.captureRevision++
 			}
 			r.Role = "viewer"
 			r.CanShare = false
 		case "member":
+			r.individualMute = false
 			r.hand = false
 			r.micBlocked = false
 			r.Role = "member"

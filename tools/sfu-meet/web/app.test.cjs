@@ -2768,6 +2768,14 @@ test('host microphone restriction preserves camera and release requires manual c
   assert.equal(requests.at(-1).path,'/api/sfu/admission/hand');
   snapshot({MicRevision:1,HandRaised:true});
   assert.equal(element('raise-hand').textContent,'放下手');
+  snapshot({CameraBlocked:true,CameraRevision:1,MicRevision:1,CoHost:true});
+  assert.equal(element('camera-toggle').disabled,true);
+  assert.equal(tracks[0].readyState,'ended');
+  assert.equal(element('host-actions').hidden,false);
+  assert.equal(requests.at(-1).path,'/api/sfu/admission/assist');
+  snapshot({CameraRevision:1,MicRevision:1});
+  assert.equal(element('camera-toggle').disabled,false);
+  assert.equal(element('host-actions').hidden,true);
   assert.equal(element('mute').disabled,false);
   assert.equal(tracks.length,2);
   element('leave').listeners.click();

@@ -38,6 +38,9 @@ type Key struct{ Namespace, ID string }
 
 // Participant contains identity supplied by the authorized caller.
 type Participant struct {
+	CameraBlocked   bool   `json:",omitempty"`
+	CameraRevision  uint64 `json:",omitempty"`
+	CoHost          bool   `json:",omitempty"`
 	MicBlocked      bool   `json:",omitempty"`
 	MicRevision     uint64 `json:",omitempty"`
 	HandRaised      bool   `json:",omitempty"`
@@ -313,6 +316,8 @@ func (r *Room) JoinSession(p Participant) (string, error) {
 }
 
 type ParticipantAccess struct {
+	CameraBlocked, CoHost  bool
+	CameraRevision         uint64
 	MicBlocked, HandRaised bool
 	MicRevision            uint64
 	Role                   string
@@ -329,6 +334,10 @@ func (r *Room) SetSessionAccess(id, session string, access ParticipantAccess) ([
 		return nil, err
 	}
 	p := r.participants[id]
+	p.CameraBlocked, p.CameraRevision, p.CoHost = access.CameraBlocked, access.CameraRevision, access.CoHost
+	if access.CameraBlocked {
+		p.Camera = "off"
+	}
 	p.MicBlocked, p.MicRevision, p.HandRaised = access.MicBlocked, access.MicRevision, access.HandRaised
 	if access.MicBlocked {
 		p.Microphone = "off"
@@ -339,7 +348,7 @@ func (r *Room) SetSessionAccess(id, session string, access ParticipantAccess) ([
 	}
 	var removed []string
 	for pubID, pub := range r.publications {
-		if pub.ParticipantID == id && (!access.CanPublish || (pub.Source == "microphone" && access.MicBlocked) || (pub.Source == "screen" && !access.CanShare)) {
+		if pub.ParticipantID == id && (!access.CanPublish || (pub.Source == "camera" && access.CameraBlocked) || (pub.Source == "microphone" && access.MicBlocked) || (pub.Source == "screen" && !access.CanShare)) {
 			r.removePublication(pubID)
 			removed = append(removed, pubID)
 		}
@@ -359,6 +368,12 @@ func (r *Room) SetSessionDevices(id, session, microphone, camera string) error {
 		return err
 	}
 	p := r.participants[id]
+	if p.MicBlocked {
+		microphone = "off"
+	}
+	if p.CameraBlocked {
+		camera = "off"
+	}
 	if p.Microphone != microphone || p.Camera != camera {
 		p.Microphone, p.Camera = microphone, camera
 		r.participants[id] = p

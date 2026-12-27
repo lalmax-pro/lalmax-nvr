@@ -198,6 +198,9 @@ func (p *nvrSFUPolicy) Authorize(ctx context.Context, r access.Request) error {
 		if grant.Role == "viewer" && (r.Operation == access.Publish || r.Operation == access.Unpublish) {
 			return sfuinvite.ErrDenied
 		}
+		if r.Operation == access.Publish && r.Source == "camera" && grant.CameraBlocked {
+			return sfuinvite.ErrDenied
+		}
 		if r.Operation == access.Publish && r.Source == "microphone" && grant.MicBlocked {
 			return sfuinvite.ErrDenied
 		}
@@ -610,7 +613,7 @@ func newNVRSFUSignaling(policy *nvrSFUPolicy, tickets *nvrSFUTickets, negotiate 
 				if guest {
 					return policy.invites.Attach(key, guestID, func(grant sfuinvite.Grant) {
 						permissions := sfu.ParticipantAccess{
-							MicRevision: grant.MicRevision, MicBlocked: grant.MicBlocked, HandRaised: grant.HandRaised,
+							CameraRevision: grant.CameraRevision, CameraBlocked: grant.CameraBlocked, CoHost: grant.CoHost, MicRevision: grant.MicRevision, MicBlocked: grant.MicBlocked, HandRaised: grant.HandRaised,
 							Role: grant.Role, CanPublish: grant.Role == "member",
 							CanShare: grant.CanShare, CaptureRevision: grant.CaptureRevision,
 						}

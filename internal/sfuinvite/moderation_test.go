@@ -187,3 +187,42 @@ func TestMeetingControls(t *testing.T) {
 	require.False(t, grant.MicBlocked)
 	require.EqualValues(t, 1, grant.MicRevision)
 }
+
+func TestAssistantScopeAndOfflineHost(t *testing.T) {
+	s := New()
+	s.Register(office, host)
+	link, err := s.Issue(office, host, "主持人", 15)
+	require.NoError(t, err)
+	leave := s.HostJoined(office, host)
+	a, err := s.Apply(link.Token, 2, "协助者", tab)
+	require.NoError(t, err)
+	require.NoError(t, s.Decide(office, host, a.ID, "member"))
+	detach, err := s.Attach(office, a.ID, func(Grant) {})
+	require.NoError(t, err)
+	call := func(op, target, act string) error { _, err := s.Assist(a.ID, 2, tab, op, target, act); return err }
+	require.ErrorIs(t, call("queue", "", ""), ErrDenied)
+	require.NoError(t, s.Moderate(office, host, a.ID, "cohost"))
+	_, err = s.Assist(a.ID, 3, tab, "queue", "", "")
+	require.ErrorIs(t, err, ErrDenied)
+	leave()
+	b, err := s.Apply(link.Token, 3, "成员", tab)
+	require.NoError(t, err)
+	require.NoError(t, call("decide", b.ID, "member"))
+	_, err = s.Attach(office, b.ID, func(Grant) {})
+	require.NoError(t, err)
+	require.NoError(t, call("moderate", b.ID, "block_camera"))
+	g, err := s.Check(b.ID)
+	require.NoError(t, err)
+	require.True(t, g.CameraBlocked)
+	require.NoError(t, call("moderate", b.ID, "mute"))
+	require.NoError(t, call("moderate", "", "mute_all"))
+	require.NoError(t, call("moderate", "", "release_all"))
+	limited, _ := s.Check(b.ID)
+	require.True(t, limited.MicBlocked)
+	require.False(t, g.MicBlocked)
+	for _, action := range []string{"transfer", "cohost", "remove", "allow_camera"} {
+		require.ErrorIs(t, call("moderate", b.ID, action), ErrDenied)
+	}
+	detach()
+	require.ErrorIs(t, call("queue", "", ""), ErrDenied)
+}

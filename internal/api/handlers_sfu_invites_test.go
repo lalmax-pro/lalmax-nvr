@@ -192,6 +192,12 @@ func TestSFUInviteModeration(t *testing.T) {
 	require.NoError(t, err)
 	defer detach()
 
+	assist := request[:len(request)-1] + `,"operation":"queue"}`
+	post("chen", "admission/assist", assist, 403)
+	post("host", path, moderate("cohost"), 204)
+	post("chen", "admission/assist", assist, 200)
+	post("host", path, moderate("revoke_cohost"), 204)
+	post("chen", "admission/assist", assist, 403)
 	post("", path, moderate("remove"), 401)
 	post("chen", path, moderate("remove"), 403)
 	post("admin", path, moderate("remove"), 403)
