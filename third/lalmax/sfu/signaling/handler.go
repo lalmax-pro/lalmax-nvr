@@ -51,6 +51,7 @@ type Handler struct {
 	OnConnect func(*access.Session) (detach func(), err error)
 }
 type command struct {
+	LowData       bool   `json:"low_data"`
 	ID            string `json:"id"`
 	Type          string `json:"type"`
 	Kind          string `json:"kind"`
@@ -241,6 +242,8 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				}
 			case "unpublish":
 				err = session.Unpublish(ctx, c.PublicationID)
+			case "video_data":
+				err = session.SetLowData(ctx, c.LowData)
 			case "video_focus":
 				err = session.SetVideoFocus(ctx, c.PublicationID)
 			case "subscribe":

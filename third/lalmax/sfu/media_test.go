@@ -305,6 +305,17 @@ func TestCameraBudgetFollowsViewerFocus(t *testing.T) {
 		t.Fatal("private focus changed the room snapshot")
 	}
 	check("h", "l")
+	if err := r.SetLowData("viewer", "stale", true); !errors.Is(err, ErrStaleSession) {
+		t.Fatal(err)
+	}
+	if err := r.SetLowData("viewer", viewer, true); err != nil {
+		t.Fatal(err)
+	}
+	check("l", "l")
+	if err := r.SetLowData("viewer", viewer, false); err != nil {
+		t.Fatal(err)
+	}
+	check("h", "l")
 	if err := r.SetVideoFocus("viewer", viewer, ""); err != nil {
 		t.Fatal(err)
 	}

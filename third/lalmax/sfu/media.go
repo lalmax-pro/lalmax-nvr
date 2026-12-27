@@ -222,6 +222,24 @@ func (r *Room) SetVideoFocus(participantID, session, publicationID string) error
 	return nil
 }
 
+// SetLowData restricts camera layer selection for this receiving session only.
+func (r *Room) SetLowData(id, session string, enabled bool) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if err := r.checkSessionLocked(id, session); err != nil {
+		return err
+	}
+	if enabled {
+		if r.lowData == nil {
+			r.lowData = map[string]bool{}
+		}
+		r.lowData[id] = true
+	} else {
+		delete(r.lowData, id)
+	}
+	return nil
+}
+
 func cameraBudget(bitrate, audio, screens, cameras int, focused bool) (int, int) {
 	const audioReserve = 48000
 	budget := (max(bitrate, 0) - audio*audioReserve) / (screens + 1)
@@ -269,6 +287,7 @@ func (r *Room) UpdateSubscriberBandwidth(participantID string, bitrate int) erro
 			}
 		}
 	}
+	lowData := r.lowData[participantID]
 	r.mu.Unlock()
 	main, other := cameraBudget(bitrate, audio, screens, len(cameras), focus != nil)
 	var firstErr error
@@ -276,6 +295,9 @@ func (r *Room) UpdateSubscriberBandwidth(participantID string, bitrate int) erro
 		target := other
 		if sub == focus {
 			target = main
+		}
+		if lowData {
+			target = min(target, layerselect.RequiredBitrate(layerselect.LowMaxBitrate))
 		}
 		if err := sub.SetTargetBitrate(uint64(target)); err != nil && !errors.Is(err, rtpforward.ErrLayerSubscriberClosed) && firstErr == nil {
 			firstErr = err

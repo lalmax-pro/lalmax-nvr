@@ -870,6 +870,7 @@ test('network diagnostics sample deltas only while open and ignore results after
   assert.equal(element('network-layer-state').textContent,'l 已启用 · 60 帧 · 320×180 / m 已启用 · 37 帧 · 640×360 / h 已启用 · 0 帧 · 1280×720 · 限制 bandwidth');
   assert.equal(element('network-receive').textContent,'20 kbps');
   assert.equal(element('network-loss').textContent,'2.0%');
+  assert.equal(element('network-grade').textContent,'一般');
   next=pendingTimer;pendingTimer=null;next.fn();
   await waitFor(()=>peer.calls===3 && pendingTimer);
   assert.equal(element('network-send').textContent,'—','an error must not leave stale values');
@@ -2760,4 +2761,40 @@ test('host microphone restriction preserves camera and release requires manual c
   assert.equal(element('mute').disabled,false);
   assert.equal(tracks.length,2);
   element('leave').listeners.click();
+});
+
+test('receive quality changes keep audio, restore pinned choices and signal low data per viewer', async t=>{
+  const {element,active,visible,commands,requests,waitFor,button}=await demandCall(t,5);
+  const quality=element('receive-quality');
+  const choose=value=>{quality.value=value;quality.listeners.change();};
+  visible('1','2','3');
+  await waitFor(()=>active().length===3);
+  choose('hd');
+  await waitFor(()=>active().length===1);
+  choose('smooth');
+  await waitFor(()=>active().length===2);
+  button(4).listeners.click();
+  await waitFor(()=>active().includes('v4'));
+  choose('audio');
+  await waitFor(()=>active().length===0);
+  assert.match(element('subscription-status').textContent,/仅接收音频/);
+  choose('auto');
+  await waitFor(()=>active().length===4);
+  assert.deepEqual(commands.filter(c=>c.type==='video_data').map(c=>c.low_data),[true,false]);
+  assert.equal(requests('unsubscribe').some(id=>id.startsWith('a')),false);
+});
+
+test('flipping a mobile camera replaces the track on the same sender',async()=>{
+  const d=await deviceCall('video');
+  d.original.getSettings=()=>({facingMode:'user'});
+  d.replacement.getSettings=()=>({facingMode:'environment',deviceId:'cam-1'});
+  const pending=d.element('flip-camera').listeners.click();
+  await d.waitFor(()=>d.releaseSwap);
+  assert.equal(d.calls.at(-1).video.facingMode.exact,'environment');
+  d.releaseSwap();
+  await pending;
+  assert.equal(d.sender.track,d.replacement);
+  assert.equal(d.element(d.selectID).value,'cam-1');
+  assert.equal(d.element(d.selectID).disabled,false);
+  assert.equal(d.commands.filter(c=>c==='publish').length,1);
 });
