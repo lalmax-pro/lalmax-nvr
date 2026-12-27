@@ -13,7 +13,7 @@ import (
 type cameraFreezeState struct {
 	lastFrameTime atomic.Value // stores time.Time
 	isRecording   atomic.Bool
-	frozen        bool
+	frozen        atomic.Bool
 	freezeSince   time.Time
 }
 
@@ -24,6 +24,7 @@ type FreezeDetector struct {
 	freezeTimeout   time.Duration
 	cameraOverrides map[string]time.Duration // per-camera freeze timeout overrides
 	cameras         map[string]*cameraFreezeState
+	resumed         chan struct{}
 	eventHandler    func(cameraID string, event model.HealthEvent)
 }
 
@@ -33,23 +34,30 @@ func NewFreezeDetector(freezeTimeout time.Duration, handler func(string, model.H
 		freezeTimeout:   freezeTimeout,
 		cameraOverrides: make(map[string]time.Duration),
 		cameras:         make(map[string]*cameraFreezeState),
+		resumed:         make(chan struct{}, 1),
 		eventHandler:    handler,
 	}
 }
 
 // OnFrame returns a callback for the camera's StreamHub subscription.
-// MUST be non-blocking — only stores the current timestamp.
+// Keep storage and MQTT work off the frame delivery goroutine.
 func (f *FreezeDetector) OnFrame(cameraID string) func(pts int64, au [][]byte) {
-	state := f.getOrCreateState(cameraID)
+	f.mu.Lock()
+	state := f.getOrCreateStateLocked(cameraID)
+	f.mu.Unlock()
 	return func(pts int64, au [][]byte) {
 		state.lastFrameTime.Store(time.Now())
+		if state.frozen.Load() {
+			// One wakeup covers all cameras. Check reads their latest timestamps.
+			select {
+			case f.resumed <- struct{}{}:
+			default:
+			}
+		}
 	}
 }
 
-// getOrCreateState returns the state for a camera, creating one if it doesn't exist.
-func (f *FreezeDetector) getOrCreateState(cameraID string) *cameraFreezeState {
-	f.mu.Lock()
-	defer f.mu.Unlock()
+func (f *FreezeDetector) getOrCreateStateLocked(cameraID string) *cameraFreezeState {
 	if _, ok := f.cameras[cameraID]; !ok {
 		s := &cameraFreezeState{}
 		s.lastFrameTime.Store(time.Now())
@@ -61,24 +69,31 @@ func (f *FreezeDetector) getOrCreateState(cameraID string) *cameraFreezeState {
 // SetRecording updates the recording state for a camera.
 // When recording starts, the frame timer is reset to prevent false positives.
 func (f *FreezeDetector) SetRecording(cameraID string, recording bool) {
-	state := f.getOrCreateState(cameraID)
-	wasRecording := state.isRecording.Load()
-	state.isRecording.Store(recording)
-	if recording && !wasRecording {
-		state.lastFrameTime.Store(time.Now())
-		state.frozen = false
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	state := f.getOrCreateStateLocked(cameraID)
+	if state.isRecording.Swap(recording) != recording {
+		state.frozen.Store(false)
+		if recording {
+			state.lastFrameTime.Store(time.Now())
+		}
 	}
 }
 
-// Check is called periodically to detect freezes.
-// Only checks cameras that are currently recording.
+// Check runs periodically to detect stalls and recoveries.
 func (f *FreezeDetector) Check() {
+	f.check(false)
+}
+
+// A recovery wakeup must not change the detection cadence of other cameras.
+func (f *FreezeDetector) check(recoveryOnly bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
 	now := time.Now()
 	for cameraID, state := range f.cameras {
-		if !state.isRecording.Load() {
+		frozen := state.frozen.Load()
+		if !state.isRecording.Load() || (recoveryOnly && !frozen) {
 			continue
 		}
 
@@ -87,15 +102,27 @@ func (f *FreezeDetector) Check() {
 			continue
 		}
 
-		elapsed := now.Sub(lastFrame)
+		if frozen {
+			if lastFrame.After(state.freezeSince) {
+				f.recoverLocked(cameraID, state, lastFrame)
+			}
+			continue
+		}
 
+		elapsed := now.Sub(lastFrame)
 		timeout := f.freezeTimeout
 		if t, ok := f.cameraOverrides[cameraID]; ok && t > 0 {
 			timeout = t
 		}
 
-		if !state.frozen && elapsed > timeout {
-			state.frozen = true
+		if elapsed > timeout {
+			state.frozen.Store(true)
+			// A frame could have arrived between the timestamp read and arming
+			// the wakeup. In that case there is no longer a stall to report.
+			if state.lastFrameTime.Load().(time.Time).After(lastFrame) {
+				state.frozen.Store(false)
+				continue
+			}
 			state.freezeSince = lastFrame
 			meta, _ := json.Marshal(map[string]any{"frozen_for": elapsed.String()})
 			f.eventHandler(cameraID, model.HealthEvent{
@@ -116,12 +143,18 @@ func (f *FreezeDetector) OnFrameReceived(cameraID string) {
 	defer f.mu.Unlock()
 
 	state, ok := f.cameras[cameraID]
-	if !ok || !state.frozen {
+	if !ok || !state.isRecording.Load() || !state.frozen.Load() {
 		return
 	}
 
-	frozenDuration := time.Since(state.freezeSince)
-	state.frozen = false
+	now := time.Now()
+	state.lastFrameTime.Store(now)
+	f.recoverLocked(cameraID, state, now)
+}
+
+func (f *FreezeDetector) recoverLocked(cameraID string, state *cameraFreezeState, receivedAt time.Time) {
+	frozenDuration := receivedAt.Sub(state.freezeSince)
+	state.frozen.Store(false)
 	meta, _ := json.Marshal(map[string]any{"frozen_duration": frozenDuration.String()})
 	f.eventHandler(cameraID, model.HealthEvent{
 		CameraID:  cameraID,
