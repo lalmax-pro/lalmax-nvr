@@ -8,6 +8,8 @@
   <link rel="stylesheet" href="./style.css">
   <script src="./media.js" defer></script>
   <script src="./replay.js" defer></script>
+  <script src="./center.js" defer></script>
+  <script src="./diagnostics.js" defer></script>
   <script src="./app.js" defer></script>
 </head>
 <body>
@@ -275,6 +277,8 @@
           </select>
           <p>仅影响接收，不会关闭你的麦克风或摄像头。</p>
           <p>网络质量 · <span id="network-grade">—</span></p>
+          <button id="export-diagnostics" type="button">下载本次通话诊断</button>
+          <p id="diagnostics-feedback" role="status">仅保存连接指标，不包含身份、地址或媒体内容。</p>
           <div id="server-diagnostics" hidden>
             <button type="button" id="check-server">检查会议服务</button>
             <p id="server-summary" role="status"></p>

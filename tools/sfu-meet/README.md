@@ -21,3 +21,19 @@ Click the connection indicator to open “网络诊断” during a meeting to sa
 When signaling closes or the peer connection fails, the page retries up to three times and joins the same room generation with a fresh session. A disconnected peer gets 10 seconds to recover before the page starts reconnecting; recovery during that grace period keeps the current connection. Live microphone and camera tracks retain their mute state; screen sharing must be started again. Leaving cancels pending retries and releases capture. This is a new connection, not server-side session resumption; real network interruption and long-running recovery still need validation.
 
 The demo periodically requests upstream video keyframes to support late subscribers; this is a local-demo fallback, not subscriber RTCP feedback routing. The existing [signaling protocol](../../third/lalmax/sfu/signaling/README.md) describes its control messages and SDP renegotiation. Trickle ICE, active permission revocation and persistent rooms are not implemented. This standalone server does not provide GroupBridge or recording. The [NVR meeting page](../../docs/zh/sfu-nvr.md) uses the same UI with the current tab’s NVR login and additional room and bridge controls.
+
+### Browser regression checks
+
+Run from the repository root with the project Node version, FFmpeg (libx264) and Playwright. The optional browser suite serves the embedded page and synthetic media on a temporary loopback port. All NVR responses and the browser login are fixtures. No local NVR configuration, camera or microphone is used.
+
+```sh
+deps=$(mktemp -d)
+npm install --prefix "$deps" playwright@1.61.1
+"$deps/node_modules/.bin/playwright" install webkit
+NODE_PATH="$deps/node_modules" node tools/sfu-meet/web/browser.cjs chrome
+NODE_PATH="$deps/node_modules" node tools/sfu-meet/web/browser.cjs webkit
+```
+
+The Chrome command uses an installed Chrome channel. Both runs check the home page, preflight, lazy recording access, advancing to the second segment, cleanup and direct invitation entry at desktop, portrait and landscape sizes. For signaling, device and reconnect simulations, run `node --test tools/sfu-meet/web/app.test.cjs`.
+
+The network panel can export a local JSON report during a call. It includes relative timings, subscription and recovery counters, the latest sampled network metrics and recording interruptions. Missing samples are null. No raw RTC statistics, server address, device names, room or participant identifiers are exported.

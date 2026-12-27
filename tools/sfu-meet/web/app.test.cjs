@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const vm = require('node:vm');
 const fs = require('node:fs');
 const path = require('node:path');
-const meetScript = ['media.js','replay.js','app.js'].map(name =>
+const meetScript = ['media.js','replay.js','center.js','diagnostics.js','app.js'].map(name =>
   fs.readFileSync(path.join(__dirname, '../../../internal/sfumeetui/web', name), 'utf8')
 ).join('\n');
 
@@ -2998,4 +2998,24 @@ test('foreground probe coalesces and times out into reconnect when signaling sta
   await tick();
   assert.match(element('status-text').textContent,/重连/);
   element('leave').listeners.click();
+});
+
+test('diagnostic reports whitelist numeric samples and fixed enums only',()=>{
+  const script=fs.readFileSync(path.join(__dirname,'../../../internal/sfumeetui/web/diagnostics.js'),'utf8');
+  const api=vm.runInNewContext(script+'\nMeetDiagnostics');
+  const d=api.start();
+  api.recording(d,true);
+  api.recording(d,true);
+  api.recording(d,false);
+  api.recording(d,true);
+  d.reason='secret host address';
+  const report=api.report({diagnostics:d,subscribed:new Map([['secret',{}]]),failedSubscriptions:new Map(),
+    roomID:'secret',networkSample:{loss:.073,rtt:.13,values:{layer:'secret'},sent:'secret'},
+    pc:{connectionState:'connected',localDescription:'secret'}},'secret');
+  assert.equal(report.recording_interruptions,2);
+  assert.equal(report.subscriptions,1);
+  assert.equal(report.inbound_loss_percent,7.3);
+  assert.equal(report.rtt_ms,130);
+  assert.equal(report.first_remote_video_ms,null);
+  assert.doesNotMatch(JSON.stringify(report),/secret/);
 });

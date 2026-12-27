@@ -128,7 +128,7 @@ func TestRejectsNonLoopbackAndSpoofedHost(t *testing.T) {
 
 func TestEmbeddedWebAssets(t *testing.T) {
 	_, origin := setup(t)
-	for _, tc := range []struct{ path, contentType, contains string }{{"/", "text/html", "SFU Meet"}, {"/media.js", "text/javascript", "MeetMedia"}, {"/app.js", "text/javascript", "RTCPeerConnection"}, {"/style.css", "text/css", ".layout"}} {
+	for _, tc := range []struct{ path, contentType, contains string }{{"/", "text/html", "SFU Meet"}, {"/center.js", "text/javascript", "createMeetCenter"}, {"/diagnostics.js", "text/javascript", "MeetDiagnostics"}, {"/media.js", "text/javascript", "MeetMedia"}, {"/app.js", "text/javascript", "RTCPeerConnection"}, {"/style.css", "text/css", ".layout"}} {
 		resp, err := http.Get(origin + tc.path)
 		if err != nil {
 			t.Fatal(err)
