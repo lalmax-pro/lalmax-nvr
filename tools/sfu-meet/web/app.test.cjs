@@ -3,6 +3,9 @@ const assert = require('node:assert/strict');
 const vm = require('node:vm');
 const fs = require('node:fs');
 const path = require('node:path');
+const meetScript = ['media.js','app.js'].map(name =>
+  fs.readFileSync(path.join(__dirname, '../../../internal/sfumeetui/web', name), 'utf8')
+).join('\n');
 
 // Exercise the actual page event handlers with a screen track that ends while
 // the server is still acknowledging its publication.
@@ -50,7 +53,7 @@ test('screen stopped during publication is removed without leaving the room', as
     MediaStream: class { constructor(tracks) { this.tracks = tracks; } },
     setTimeout, clearTimeout, Map, Promise, Error,
   };
-  vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../../../internal/sfumeetui/web/app.js'), 'utf8'), context);
+  vm.runInNewContext(meetScript, context);
   element('join-form').listeners.submit({ preventDefault() {} });
   const waitFor = async predicate => {
     for (let i = 0; i < 100; i++) { if (predicate()) return; await new Promise(resolve => setTimeout(resolve, 5)); }
@@ -103,7 +106,7 @@ async function remoteMeeting(options = {}) {
     addTransceiver() { return this.transceiver={stop() {}}; } close() {}
   }
   const context={...options,document:{...options.document,getElementById:element,createElement:tag=>{const value=new Element();if(tag==='video')remoteVideo=value;return value;}},window:{addEventListener(){}},location:{protocol:'http:',host:'127.0.0.1'},navigator:{},fetch:async()=>({ok:true}),WebSocket:Socket,RTCPeerConnection:Peer,MediaStream:class{},setTimeout,clearTimeout,Map,Set,Promise,Error};
-  vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../../../internal/sfumeetui/web/app.js'),'utf8'),context);
+  vm.runInNewContext(meetScript,context);
   element('join-form').listeners.submit({preventDefault(){}});
   const waitFor=async predicate=>{for(let i=0;i<100;i++){if(predicate())return;await new Promise(resolve=>setTimeout(resolve,5));}assert.fail('operation timed out');};
   await waitFor(()=>!element('share').disabled);
@@ -208,7 +211,7 @@ test('NVR uses one-time ticket and cleans bridge created after leaving', async (
     throw new Error(`unexpected fetch ${url}`);
   };
   const context={document:{documentElement:{dataset:{mode:'nvr'}},getElementById:element,createElement:()=>new Element()},window:{addEventListener(){}},location:{protocol:'https:',host:'nvr.test'},navigator:{},sessionStorage:{getItem:()=> 'encoded-credentials',setItem() {}},fetch,WebSocket:Socket,RTCPeerConnection:Peer,MediaStream:class{},AbortController,crypto:require('node:crypto').webcrypto,setTimeout,clearTimeout,Map,Set,Promise,Error,encodeURIComponent};
-  vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../../../internal/sfumeetui/web/app.js'),'utf8'),context);
+  vm.runInNewContext(meetScript,context);
   element('join-form').listeners.submit({preventDefault(){}});
   const waitFor=async predicate=>{for(let i=0;i<300;i++){if(predicate())return;await new Promise(resolve=>setTimeout(resolve,5));}assert.fail('operation timed out');};
   await waitFor(()=>!element('share').disabled);
@@ -277,7 +280,7 @@ async function deviceCall(kind, {alreadyGone = false} = {}) {
     async setRemoteDescription(){} close(){}
   }
   const context={document:{getElementById:element,createElement:()=>new Element()},window:{addEventListener(){}},location:{protocol:'http:',host:'127.0.0.1'},navigator:{mediaDevices},fetch:async()=>({ok:true}),WebSocket:Socket,RTCPeerConnection:Peer,MediaStream:Stream,setTimeout,clearTimeout,Map,Set,Promise,Error};
-  vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../../../internal/sfumeetui/web/app.js'),'utf8'),context);
+  vm.runInNewContext(meetScript,context);
   const waitFor=async predicate=>{for(let i=0;i<100;i++){if(predicate())return;await new Promise(resolve=>setTimeout(resolve,5));}assert.fail('operation timed out');};
   await waitFor(()=>element(selectID).children.length===4);
   element(selectID).value='cam-0';
@@ -418,7 +421,7 @@ test('NVR room controls create, join and close the selected generation', async (
   class Socket {static OPEN=1;constructor(){this.readyState=1;setImmediate(()=>this.onmessage({data:JSON.stringify({type:'snapshot',snapshot:{Participants:[],Publications:[]}})}));}send(data){const msg=JSON.parse(data);setImmediate(()=>this.onmessage({data:JSON.stringify({type:'result',id:msg.id,sdp:'answer'})}));}close(){this.readyState=3;}}
   class Peer {constructor(){this.iceGatheringState='complete';this.connectionState='connected';}createDataChannel(){} async createOffer(){return{sdp:'offer'};}async setLocalDescription(){this.localDescription={sdp:'offer'};}async setRemoteDescription(){}close(){}}
   const context={document:{documentElement:{dataset:{mode:'nvr'}},getElementById:element,createElement:()=>new Element()},window:{addEventListener(){},confirm:()=>true},location:{protocol:'https:',host:'nvr.test'},navigator:{},sessionStorage:{getItem:()=> 'encoded',setItem(){}},fetch,WebSocket:Socket,RTCPeerConnection:Peer,MediaStream:class{},AbortController,crypto:require('node:crypto').webcrypto,setTimeout,clearTimeout,Map,Set,Promise,Error,encodeURIComponent};
-  vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../../../internal/sfumeetui/web/app.js'),'utf8'),context);
+  vm.runInNewContext(meetScript,context);
   const waitFor=async predicate=>{for(let i=0;i<100;i++){if(predicate())return;await new Promise(resolve=>setTimeout(resolve,5));}assert.fail('operation timed out');};
   element('nvr-room').value='default';element('nvr-room-new').value='room-1';element('nvr-room-create').listeners.click();
   await waitFor(()=>element('nvr-room').value==='room-1' && !element('join').disabled);
@@ -454,7 +457,7 @@ test('NVR bridge management lists, stops and removes only after terminal state',
     throw new Error(`unexpected request ${url}`);
   };
   const context={document:{documentElement:{dataset:{mode:'nvr'}},getElementById:element,createElement:()=>new Element()},window:{addEventListener(){}},location:{protocol:'https:',host:'nvr.test'},navigator:{},sessionStorage:{getItem:()=> 'encoded',setItem(){}},fetch,WebSocket:class{},RTCPeerConnection:class{},MediaStream:class{},AbortController,setTimeout,clearTimeout,Map,Set,Promise,Error,encodeURIComponent};
-  vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../../../internal/sfumeetui/web/app.js'),'utf8'),context);
+  vm.runInNewContext(meetScript,context);
   const waitFor=async predicate=>{for(let i=0;i<100;i++){if(predicate())return;await new Promise(resolve=>setTimeout(resolve,5));}assert.fail('operation timed out');};
   assert.equal(calls.length,0);
   element('drawer-close').focus=()=>{};
@@ -505,7 +508,7 @@ test('stopping a bridge in management also closes its local player', async () =>
     throw new Error(`unexpected request ${url}`);
   };
   const context={document:{documentElement:{dataset:{mode:'nvr'}},getElementById:element,createElement:()=>new Element()},window:{addEventListener(){}},location:{protocol:'https:',host:'nvr.test'},navigator:{},sessionStorage:{getItem:()=> 'encoded',setItem(){}},fetch,WebSocket:Socket,RTCPeerConnection:Peer,MediaStream:class{},AbortController,crypto:require('node:crypto').webcrypto,setTimeout,clearTimeout,Map,Set,Promise,Error,encodeURIComponent};
-  vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../../../internal/sfumeetui/web/app.js'),'utf8'),context);
+  vm.runInNewContext(meetScript,context);
   const waitFor=async predicate=>{for(let i=0;i<100;i++){if(predicate())return;await new Promise(resolve=>setTimeout(resolve,5));}assert.fail('operation timed out');};
   element('join-form').listeners.submit({preventDefault(){}});await waitFor(()=>!element('share').disabled);
   socket.snapshot([{ID:'pub-1',ParticipantID:'remote',Source:'microphone',Kind:'audio',Codec:'audio/opus',RTPReady:true}]);
@@ -561,7 +564,7 @@ test('NVR reconnects with a new ticket, preserves muted capture and cancels on l
   const schedule=(fn,ms)=>{if(ms===1000||ms===2000||ms===4000){retryCallback=fn;return 'retry';}return setTimeout(fn,ms);};
   const cancel=id=>{if(id==='retry')retryCallback=null;else clearTimeout(id);};
   const context={Date:{now:()=>now},document:{documentElement:{dataset:{mode:'nvr'}},getElementById:element,createElement:()=>new Element()},window:{addEventListener(){}},location:{protocol:'https:',host:'nvr.test'},navigator:{mediaDevices:{async getUserMedia(){captures++;return new Stream([microphone]);},async getDisplayMedia(){return new Stream([screen]);}}},sessionStorage:{getItem:()=> 'encoded',setItem(){}},fetch,WebSocket:Socket,RTCPeerConnection:Peer,MediaStream:Stream,AbortController,setTimeout:schedule,clearTimeout:cancel,Map,Set,Promise,Error,encodeURIComponent};
-  vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../../../internal/sfumeetui/web/app.js'),'utf8'),context);
+  vm.runInNewContext(meetScript,context);
   const waitFor=async predicate=>{for(let i=0;i<100;i++){if(predicate())return;await new Promise(resolve=>setTimeout(resolve,5));}assert.fail('operation timed out');};
   element('nvr-room').value='default';element('microphone').checked=true;
   element('join-form').listeners.submit({preventDefault(){}});await waitFor(()=>!element('share').disabled);
@@ -624,7 +627,7 @@ test('media disconnect recovers briefly and reconnects only after its grace peri
   };
   const cancel=id=>{if(id==='retry')retryCallback=null;else if(id?.kind==='media')id.active=false;else clearTimeout(id);};
   const context={document:{getElementById:element,createElement:()=>new Element()},window:{addEventListener(){}},location:{protocol:'http:',host:'localhost'},navigator:{},fetch:async()=>({ok:true}),WebSocket:Socket,RTCPeerConnection:Peer,MediaStream:class{},setTimeout:schedule,clearTimeout:cancel,Map,Set,Promise,Error};
-  vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../../../internal/sfumeetui/web/app.js'),'utf8'),context);
+  vm.runInNewContext(meetScript,context);
   const waitFor=async predicate=>{for(let i=0;i<200;i++){if(predicate())return;await new Promise(resolve=>setTimeout(resolve,5));}assert.fail('operation timed out');};
   element('join-form').listeners.submit({preventDefault(){}});await waitFor(()=>!element('share').disabled);
   peers[0].transition('disconnected');peers[0].transition('disconnected');assert.equal(deadlines.length,1);
@@ -661,7 +664,7 @@ test('reconnect refuses a replacement room generation before publishing', async 
   const schedule=(fn,ms)=>{if(ms===1000){retryCallback=fn;return 'retry';}return setTimeout(fn,ms);};
   const cancel=id=>{if(id==='retry')retryCallback=null;else clearTimeout(id);};
   const context={document:{getElementById:element,createElement:()=>new Element()},window:{addEventListener(){}},location:{protocol:'http:',host:'localhost'},navigator:{},fetch:async()=>({ok:true}),WebSocket:Socket,RTCPeerConnection:Peer,MediaStream:class{},setTimeout:schedule,clearTimeout:cancel,Map,Set,Promise,Error};
-  vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../../../internal/sfumeetui/web/app.js'),'utf8'),context);
+  vm.runInNewContext(meetScript,context);
   const waitFor=async predicate=>{for(let i=0;i<100;i++){if(predicate())return;await new Promise(resolve=>setTimeout(resolve,5));}assert.fail('operation timed out');};
   element('join-form').listeners.submit({preventDefault(){}});await waitFor(()=>!element('share').disabled);
   sockets[0].disconnect();const retry=retryCallback;retryCallback=null;retry();
@@ -688,7 +691,7 @@ test('failed reconnect stops after three attempts and enables manual join', asyn
   const schedule=(fn,ms)=>{if([1000,2000,4000].includes(ms)){delays.push(ms);retryCallback=fn;return 'retry';}return setTimeout(fn,ms);};
   const cancel=id=>{if(id==='retry')retryCallback=null;else clearTimeout(id);};
   const context={document:{getElementById:element,createElement:()=>new Element()},window:{addEventListener(){}},location:{protocol:'http:',host:'localhost'},navigator:{},fetch:async()=>({ok:true}),WebSocket:Socket,RTCPeerConnection:Peer,MediaStream:class{},setTimeout:schedule,clearTimeout:cancel,Map,Set,Promise,Error};
-  vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../../../internal/sfumeetui/web/app.js'),'utf8'),context);
+  vm.runInNewContext(meetScript,context);
   const waitFor=async predicate=>{for(let i=0;i<100;i++){if(predicate())return;await new Promise(resolve=>setTimeout(resolve,5));}assert.fail('operation timed out');};
   element('join-form').listeners.submit({preventDefault(){}});await waitFor(()=>!element('share').disabled);firstSocket.disconnect();
   for(let attempt=1;attempt<=3;attempt++){
@@ -738,7 +741,7 @@ for (const failure of ['offline','timeout']) test(`NVR reconnect retries cleanup
   const schedule=(fn,ms)=>{if(ms===1000){retryCallback=fn;return 'retry';}if(ms===5000){timeoutCallback=fn;return 'bridge-timeout';}return setTimeout(fn,ms);};
   const cancel=id=>{if(id==='retry')retryCallback=null;else if(id==='bridge-timeout')timeoutCallback=null;else clearTimeout(id);};
   const context={document:{documentElement:{dataset:{mode:'nvr'}},getElementById:element,createElement:()=>new Element()},window:{addEventListener(){}},location:{protocol:'https:',host:'nvr.test'},navigator:{},sessionStorage:{getItem:()=> 'encoded',setItem(){}},fetch,WebSocket:Socket,RTCPeerConnection:Peer,MediaStream:class{},AbortController,crypto:require('node:crypto').webcrypto,setTimeout:schedule,clearTimeout:cancel,Map,Set,Promise,Error,encodeURIComponent};
-  vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../../../internal/sfumeetui/web/app.js'),'utf8'),context);
+  vm.runInNewContext(meetScript,context);
   const waitFor=async predicate=>{for(let i=0;i<200;i++){if(predicate())return;await new Promise(resolve=>setTimeout(resolve,5));}assert.fail('operation timed out');};
   element('join-form').listeners.submit({preventDefault(){}});await waitFor(()=>!element('share').disabled);
   sockets[0].snapshot([{ID:'pub-1',ParticipantID:'remote',Source:'microphone',Kind:'audio',Codec:'audio/opus',RTPReady:true}]);
@@ -800,7 +803,7 @@ for (const outcome of ['pending-then-found','missing','mismatched','manual-stop'
   const schedule=(fn,ms)=>{if(ms===1000&&sockets.length===1){retryCallback=fn;return 'retry';}return setTimeout(fn,[100,500,1000].includes(ms)?0:ms);};
   const cancel=id=>{if(id==='retry')retryCallback=null;else clearTimeout(id);};
   const context={document:{documentElement:{dataset:{mode:'nvr'}},getElementById:element,createElement:()=>new Element()},window:{addEventListener(){}},location:{protocol:'https:',host:'nvr.test'},navigator:{},sessionStorage:{getItem:()=> 'encoded',setItem(){}},fetch,WebSocket:Socket,RTCPeerConnection:Peer,MediaStream:class{},AbortController,crypto:require('node:crypto').webcrypto,setTimeout:schedule,clearTimeout:cancel,Map,Set,Promise,Error,encodeURIComponent};
-  vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../../../internal/sfumeetui/web/app.js'),'utf8'),context);
+  vm.runInNewContext(meetScript,context);
   const waitFor=async predicate=>{for(let i=0;i<300;i++){if(predicate())return;await new Promise(resolve=>setTimeout(resolve,5));}assert.fail('operation timed out');};
   element('join-form').listeners.submit({preventDefault(){}});await waitFor(()=>!element('share').disabled);
   sockets[0].snapshot([{ID:'pub-1',ParticipantID:'remote',Source:'microphone',Kind:'audio',Codec:'audio/opus',RTPReady:true}]);
@@ -854,7 +857,7 @@ test('network diagnostics sample deltas only while open and ignore results after
   const timer=(fn,delay)=>{if(delay===2000){pendingTimer={fn};return pendingTimer;}return setTimeout(fn,delay);};
   const clear=id=>{if(id===pendingTimer){pendingTimer=null;return;}clearTimeout(id);};
   const context={document:{getElementById:element,createElement:()=>new Element()},window:{addEventListener(){}},location:{protocol:'http:',host:'127.0.0.1'},navigator:{},fetch:async()=>({ok:true}),WebSocket:Socket,RTCPeerConnection:Peer,MediaStream:class{},setTimeout:timer,clearTimeout:clear,Map,Set,Promise,Error};
-  vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../../../internal/sfumeetui/web/app.js'),'utf8'),context);
+  vm.runInNewContext(meetScript,context);
   const waitFor=async predicate=>{for(let i=0;i<200;i++){if(predicate())return;await new Promise(resolve=>setTimeout(resolve,5));}assert.fail('operation timed out');};
   element('join-form').listeners.submit({preventDefault(){}});
   await waitFor(()=>!element('share').disabled);
@@ -939,7 +942,7 @@ for (const action of ['meeting', 'management']) for (const failure of ['network 
   const schedule=(fn,ms)=>{if(ms===5000){deadline=fn;return 'player-timeout';}return setTimeout(fn,ms);};
   const cancel=id=>{if(id==='player-timeout')deadline=null;else clearTimeout(id);};
   const context={document:{documentElement:{dataset:{mode:'nvr'}},getElementById:element,createElement:()=>new Element()},window:{addEventListener(){}},location:{protocol:'https:',host:'nvr.test'},navigator:{},sessionStorage:{getItem:()=> 'encoded',setItem(){}},fetch,WebSocket:Socket,RTCPeerConnection:Peer,MediaStream:class{},AbortController,crypto:require('node:crypto').webcrypto,setTimeout:schedule,clearTimeout:cancel,Map,Set,Promise,Error,encodeURIComponent};
-  vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../../../internal/sfumeetui/web/app.js'),'utf8'),context);
+  vm.runInNewContext(meetScript,context);
   const waitFor=async predicate=>{for(let i=0;i<100;i++){if(predicate())return;await new Promise(resolve=>setTimeout(resolve,5));}assert.fail('operation timed out');};
   element('join-form').listeners.submit({preventDefault(){}});await waitFor(()=>!element('share').disabled);
   socket.snapshot([{ID:'pub-1',ParticipantID:'remote',Source:'microphone',Kind:'audio',Codec:'audio/opus',RTPReady:true}]);
@@ -1017,7 +1020,7 @@ for (const point of ['meeting-stop','meeting-status-body','meeting-delete','mana
   const schedule=(fn,ms)=>{if(ms===5000){const id={fn};deadline=id;return id;}return setTimeout(fn,ms);};
   const cancel=id=>{if(id&&typeof id==='object'&&'fn' in id){if(deadline===id)deadline=null;}else clearTimeout(id);};
   const context={document:{documentElement:{dataset:{mode:'nvr'}},getElementById:element,createElement:()=>new Element()},window:{addEventListener(){}},location:{protocol:'https:',host:'nvr.test'},navigator:{},sessionStorage:{getItem:()=> 'encoded',setItem(){}},fetch,WebSocket:Socket,RTCPeerConnection:Peer,MediaStream:class{},AbortController,crypto:require('node:crypto').webcrypto,setTimeout:schedule,clearTimeout:cancel,Map,Set,Promise,Error,encodeURIComponent};
-  vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../../../internal/sfumeetui/web/app.js'),'utf8'),context);
+  vm.runInNewContext(meetScript,context);
   const waitFor=async predicate=>{for(let i=0;i<100;i++){if(predicate())return;await new Promise(resolve=>setTimeout(resolve,5));}assert.fail('operation timed out');};
   element('join-form').listeners.submit({preventDefault(){}});await waitFor(()=>!element('share').disabled);
   socket.snapshot([{ID:'pub-1',ParticipantID:'remote',Source:'microphone',Kind:'audio',Codec:'audio/opus',RTPReady:true}]);
@@ -1102,7 +1105,7 @@ for (const scenario of ['request-timeout','body-timeout','error-body-timeout','a
   };
   const cancel=id=>{if(timers.has(id))timers.delete(id);else if(id!=='backoff')clearTimeout(id);};
   const context={document:{documentElement:{dataset:{mode:'nvr'}},getElementById:element,createElement:()=>new Element()},window:{addEventListener(){}},location:{protocol:'https:',host:'nvr.test'},navigator:{},sessionStorage:{getItem:()=> 'encoded',setItem(){}},fetch,WebSocket:Socket,RTCPeerConnection:Peer,MediaStream:class{},AbortController,crypto:require('node:crypto').webcrypto,setTimeout:schedule,clearTimeout:cancel,Map,Set,Promise,Error,encodeURIComponent};
-  vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../../../internal/sfumeetui/web/app.js'),'utf8'),context);
+  vm.runInNewContext(meetScript,context);
   const waitFor=async predicate=>{for(let i=0;i<200;i++){if(predicate())return;await new Promise(resolve=>setTimeout(resolve,5));}assert.fail('operation timed out');};
   element('join-form').listeners.submit({preventDefault(){}});await waitFor(()=>!element('share').disabled);
   socket.snapshot([{ID:'pub-1',ParticipantID:'remote',Source:'microphone',Kind:'audio',Codec:'audio/opus',RTPReady:true}]);
@@ -1185,7 +1188,7 @@ for (const scenario of ['request-timeout','answer-timeout','leave-during-answer'
   const schedule=(fn,ms)=>{if(ms===12000||ms===5000){const timer={fn,ms};timers.add(timer);return timer;}return setTimeout(fn,ms===500?0:ms);};
   const cancel=id=>{if(timers.has(id))timers.delete(id);else clearTimeout(id);};
   const context={document:{documentElement:{dataset:{mode:'nvr'}},getElementById:element,createElement:()=>new Element()},window:{addEventListener(){}},location:{protocol:'https:',host:'nvr.test'},navigator:{},sessionStorage:{getItem:()=> 'encoded',setItem(){}},fetch,WebSocket:Socket,RTCPeerConnection:Peer,MediaStream:class{},AbortController,crypto:require('node:crypto').webcrypto,setTimeout:schedule,clearTimeout:cancel,Map,Set,Promise,Error,encodeURIComponent};
-  vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../../../internal/sfumeetui/web/app.js'),'utf8'),context);
+  vm.runInNewContext(meetScript,context);
   const waitFor=async predicate=>{for(let i=0;i<200;i++){if(predicate())return;await new Promise(resolve=>setTimeout(resolve,5));}assert.fail('operation timed out');};
   element('join-form').listeners.submit({preventDefault(){}});await waitFor(()=>!element('share').disabled);
   socket.snapshot([{ID:'pub-1',ParticipantID:'remote',Source:'microphone',Kind:'audio',Codec:'audio/opus',RTPReady:true}]);
@@ -1273,7 +1276,7 @@ for (const scenario of ['default-video-only','screen-av','missing-audio','audio-
     }
     requested=options;if(scenario==='leave-before-capture')return await new Promise(resolve=>{releaseCapture=()=>resolve(display);});return display;}}};
   const context={document:{getElementById:element,createElement:()=>new Element()},window:{addEventListener(){}},location:{protocol:'http:',host:'localhost'},navigator,fetch:async()=>({ok:true}),WebSocket:Socket,RTCPeerConnection:Peer,MediaStream:Stream,AbortController,setTimeout,clearTimeout,Map,Set,Promise,Error};
-  vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../../../internal/sfumeetui/web/app.js'),'utf8'),context);
+  vm.runInNewContext(meetScript,context);
   const waitFor=async predicate=>{for(let i=0;i<200;i++){if(predicate())return;await new Promise(resolve=>setTimeout(resolve,5));}assert.fail('operation timed out');};
   element('microphone').checked=true;element('share-audio').checked=scenario!=='default-video-only';
   element('join-form').listeners.submit({preventDefault(){}});await waitFor(()=>!element('share').disabled);
@@ -1376,7 +1379,7 @@ for (const scenario of ['screen-pair','camera-pair','no-screen-audio']) test(`br
     throw new Error(`unexpected request ${url}`);
   };
   const context={document:{documentElement:{dataset:{mode:'nvr'}},getElementById:element,createElement:()=>new Element()},window:{addEventListener(){}},location:{protocol:'https:',host:'nvr.test'},navigator:{},sessionStorage:{getItem:()=> 'encoded',setItem(){}},fetch,WebSocket:Socket,RTCPeerConnection:Peer,MediaStream:class{},AbortController,crypto:require('node:crypto').webcrypto,setTimeout,clearTimeout,Map,Set,Promise,Error,encodeURIComponent};
-  vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../../../internal/sfumeetui/web/app.js'),'utf8'),context);
+  vm.runInNewContext(meetScript,context);
   const waitFor=async predicate=>{for(let i=0;i<200;i++){if(predicate())return;await new Promise(resolve=>setTimeout(resolve,5));}assert.fail('operation timed out');};
   element('join-form').listeners.submit({preventDefault(){}});await waitFor(()=>!element('share').disabled);
   const pub=(id,kind,source,owner='owner')=>({ID:id,ParticipantID:owner,Kind:kind,Source:source,Codec:kind==='audio'?'audio/opus':'video/H264',RTPReady:true});
@@ -1429,7 +1432,7 @@ for (const scenario of ['video-ended','audio-ended','during-create','temporarily
     throw new Error(`unexpected request ${url}`);
   };
   const context={document:{documentElement:{dataset:{mode:'nvr'}},getElementById:element,createElement:()=>new Element()},window:{addEventListener(){}},location:{protocol:'https:',host:'nvr.test'},navigator:{},sessionStorage:{getItem:()=> 'encoded',setItem(){}},fetch,WebSocket:Socket,RTCPeerConnection:Peer,MediaStream:Stream,AbortController,crypto:require('node:crypto').webcrypto,setTimeout,clearTimeout,Map,Set,Promise,Error,encodeURIComponent};
-  vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../../../internal/sfumeetui/web/app.js'),'utf8'),context);
+  vm.runInNewContext(meetScript,context);
   const waitFor=async predicate=>{for(let i=0;i<200;i++){if(predicate())return;await new Promise(resolve=>setTimeout(resolve,5));}assert.fail('operation timed out');};
   element('join-form').listeners.submit({preventDefault(){}});await waitFor(()=>!element('share').disabled);
   const video={ID:'screen-video',ParticipantID:'owner',Kind:'video',Source:'screen',Codec:'video/H264',RTPReady:true};
@@ -1497,7 +1500,7 @@ function meetLobby({ auth, codecs, fetch, mediaDevices, schedule = setTimeout, s
       getTracks(){return [...this.tracks];}
     }
   };
-  vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../../../internal/sfumeetui/web/app.js'),'utf8'),context);
+  vm.runInNewContext(meetScript,context);
   return { element, events, root, document:context.document, location, credentials:()=>auth };
 }
 
@@ -2797,4 +2800,20 @@ test('flipping a mobile camera replaces the track on the same sender',async()=>{
   assert.equal(d.element(d.selectID).value,'cam-1');
   assert.equal(d.element(d.selectID).disabled,false);
   assert.equal(d.commands.filter(c=>c==='publish').length,1);
+});
+
+test('server diagnostics load only on demand and report unavailable recording separately',async()=>{
+  const calls=[];
+  const {element,events}=meetLobby({auth:inviteAuth,fetch:async path=>{
+    calls.push(path);
+    if(path.endsWith('/rooms/'))return jsonResponse([{id:'default',generation:'gen'}]);
+    return jsonResponse({media_ready:false,rooms:2,participants:3,publications:4,subscriptions:8,subscription_limit:512,bridges:0,recordings:0});
+  }});
+  await events.pageshow();
+  assert.equal(element('server-diagnostics').hidden,false);
+  assert.ok(!calls.includes('/api/sfu/diagnostics'));
+  await element('check-server').listeners.click();
+  assert.equal(calls.at(-1),'/api/sfu/diagnostics');
+  assert.match(element('server-summary').textContent,/桥接和录制暂不可用.*3 台设备.*8\/512/);
+  assert.equal(element('check-server').disabled,false);
 });

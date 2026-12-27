@@ -51,7 +51,15 @@ func TestSFURoomRoutes(t *testing.T) {
 	h.SetSFURoomManager(m)
 	h.SetSFUTicketIssuer(issuer)
 	router := h.Routes()
-	rec := sfuRequest(router, "POST", "/api/sfu/rooms/", `{"id":"room"}`, "application/json")
+	rec := sfuRequest(router, "GET", "/sfu-meet/media.js", "", "")
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "MeetMedia") {
+		t.Fatal("missing Meet media script", rec.Code)
+	}
+	rec = sfuRequest(router, "GET", "/api/sfu/diagnostics", "", "")
+	if rec.Code != 200 || rec.Header().Get("Cache-Control") != "no-store" || strings.Contains(rec.Body.String(), "secret") || !strings.Contains(rec.Body.String(), `"participants":1`) || !strings.Contains(rec.Body.String(), `"bridges":1`) {
+		t.Fatal(rec.Code, rec.Body)
+	}
+	rec = sfuRequest(router, "POST", "/api/sfu/rooms/", `{"id":"room"}`, "application/json")
 	if rec.Code != http.StatusCreated || m.principal != "user:42" || m.id != "room" {
 		t.Fatalf("create: %d %s", rec.Code, rec.Body.String())
 	}
@@ -79,6 +87,10 @@ func TestSFURoomRoutes(t *testing.T) {
 	viewer := NewHandler(nil, nil, noopAuthMW(), nil, nil, "", nil, nil)
 	viewer.SetMultiUserAuthMW(middleware.InjectUser(&model.User{ID: 1, Role: model.RoleUser, Enabled: true}))
 	viewer.SetSFURoomManager(m)
+	rec = sfuRequest(viewer.Routes(), "GET", "/api/sfu/diagnostics", "", "")
+	if rec.Code != 403 {
+		t.Fatal("unexpected diagnostics access", rec.Code)
+	}
 	rec = sfuRequest(viewer.Routes(), "GET", "/api/sfu/rooms/", "", "")
 	if rec.Code != http.StatusForbidden {
 		t.Fatalf("viewer: %d", rec.Code)

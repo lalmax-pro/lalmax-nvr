@@ -30,6 +30,17 @@ type OutputStore interface {
 	ListSFUBridgeOutputIDs(context.Context) ([]string, error)
 }
 
+// PublisherFactory binds one output to one media server. Cancellation of the
+// returned context retires that server's bridges without closing the room.
+type PublisherFactory func() (bridge.Publisher, context.Context)
+
+func fixedPublisher(p bridge.Publisher) PublisherFactory {
+	if p == nil {
+		return nil
+	}
+	return func() (bridge.Publisher, context.Context) { return p, context.Background() }
+}
+
 type Service struct {
 	mu        sync.Mutex
 	closed    bool
@@ -42,7 +53,7 @@ type Service struct {
 	closeDone chan struct{}
 	room      *sfu.Room
 	policy    access.Authorizer
-	publisher bridge.Publisher
+	publisher PublisherFactory
 	grants    *auth.MediaAuthorizer
 	validate  SourceValidator
 	outputs   OutputStore
@@ -50,6 +61,10 @@ type Service struct {
 
 // New requires a trusted policy and source validator; no permissive defaults are supplied.
 func New(room *sfu.Room, policy access.Authorizer, publisher bridge.Publisher, grants *auth.MediaAuthorizer, validate SourceValidator, limit int) (*Service, error) {
+	return newService(room, policy, fixedPublisher(publisher), grants, validate, limit)
+}
+
+func newService(room *sfu.Room, policy access.Authorizer, publisher PublisherFactory, grants *auth.MediaAuthorizer, validate SourceValidator, limit int) (*Service, error) {
 	if room == nil || policy == nil || publisher == nil || grants == nil || validate == nil || limit < 1 || limit > 1024 {
 		return nil, ErrInvalid
 	}
@@ -61,6 +76,11 @@ func New(room *sfu.Room, policy access.Authorizer, publisher bridge.Publisher, g
 // All application playback and publish paths must use the same authorizer, and
 // startup must fail closed if the identity store cannot be read.
 func NewPersistent(ctx context.Context, room *sfu.Room, policy access.Authorizer, publisher bridge.Publisher, grants *auth.MediaAuthorizer, validate SourceValidator, limit int, outputs OutputStore) (*Service, error) {
+	return NewPersistentWithFactory(ctx, room, policy, fixedPublisher(publisher), grants, validate, limit, outputs)
+}
+
+// NewPersistentWithFactory supports replaceable embedded media servers.
+func NewPersistentWithFactory(ctx context.Context, room *sfu.Room, policy access.Authorizer, publisher PublisherFactory, grants *auth.MediaAuthorizer, validate SourceValidator, limit int, outputs OutputStore) (*Service, error) {
 	if ctx == nil || outputs == nil || grants == nil {
 		return nil, ErrInvalid
 	}
@@ -71,7 +91,7 @@ func NewPersistent(ctx context.Context, room *sfu.Room, policy access.Authorizer
 	for _, id := range ids {
 		grants.RestoreInternalStream(id)
 	}
-	service, err := New(room, policy, publisher, grants, validate, limit)
+	service, err := newService(room, policy, publisher, grants, validate, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -216,14 +236,23 @@ func (s *Service) start(requestCtx context.Context, principal, publicationID, au
 			return nil, fmt.Errorf("record output identity: %w", err)
 		}
 	}
-	lifetime, cancel := context.WithCancel(s.ctx)
+	publisher, owner := s.publisher()
+	if publisher == nil || owner == nil || owner.Err() != nil {
+		return nil, ErrClosed
+	}
+	lifetime, cancelBridge := context.WithCancel(s.ctx)
+	stopWatching := context.AfterFunc(owner, cancelBridge)
+	cancel := func() {
+		stopWatching()
+		cancelBridge()
+	}
 	var done <-chan error
 	if audioID != "" {
-		done, err = session.StartAVBridgeWithContexts(requestCtx, lifetime, audioID, publicationID, target, s.publisher)
+		done, err = session.StartAVBridgeWithContexts(requestCtx, lifetime, audioID, publicationID, target, publisher)
 	} else if pub.Kind == "audio" {
-		done, err = session.StartOpusBridgeWithContexts(requestCtx, lifetime, publicationID, target, s.publisher)
+		done, err = session.StartOpusBridgeWithContexts(requestCtx, lifetime, publicationID, target, publisher)
 	} else {
-		done, err = session.StartH264BridgeWithContexts(requestCtx, lifetime, publicationID, target, s.publisher)
+		done, err = session.StartH264BridgeWithContexts(requestCtx, lifetime, publicationID, target, publisher)
 	}
 	if err != nil {
 		cancel()

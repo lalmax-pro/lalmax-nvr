@@ -57,7 +57,7 @@ func TestNVRSFUAuthenticatedThreeMemberDynamicSubscription(t *testing.T) {
 		}
 		signal.Reset(syscall.SIGTERM)
 	})
-	require.Eventually(t, func() bool { return app.sfuRuntime.server.Ready() }, 10*time.Second, 20*time.Millisecond)
+	require.Eventually(t, func() bool { s := app.sfuRuntime.engine.Server(); return s != nil && s.Ready() }, 10*time.Second, 20*time.Millisecond)
 
 	origin := "http://" + cfg.Server.Listen
 	issueTicket := func() string {

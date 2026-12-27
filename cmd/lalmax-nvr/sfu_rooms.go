@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/lalmax-pro/lalmax-nvr/internal/media"
 	"github.com/lalmax-pro/lalmax-nvr/internal/sfubridge"
 	"github.com/lalmax-pro/lalmax-nvr/internal/sfuinvite"
 	"github.com/q191201771/lalmax/sfu"
@@ -56,6 +57,15 @@ func (a *nvrSFURoomAdmin) resolve(id string) (sfu.Key, string, bool) {
 	snap := room.Snapshot()
 	return snap.Key, snap.Generation, true
 }
+func (a *nvrSFURoomAdmin) MediaReady() bool {
+	engine, ok := a.policy.app.mediaEngine.(*media.EmbeddedLalmax)
+	if !ok {
+		return false
+	}
+	server := engine.Server()
+	return server != nil && server.Ready()
+}
+
 func (a *nvrSFURoomAdmin) ListRooms(ctx context.Context, principal string) ([]sfu.Snapshot, error) {
 	if err := a.authorize(ctx, principal); err != nil {
 		return nil, err

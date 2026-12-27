@@ -12,7 +12,7 @@ import (
 // The page is public like the NVR SPA; all signaling and bridge operations
 // require NVR authentication and an issued single-use ticket.
 func (h *Handler) serveSFUMeet(w http.ResponseWriter, r *http.Request) {
-	names := map[string]string{"/sfu-meet/": "web/index.html", "/sfu-meet/app.js": "web/app.js", "/sfu-meet/style.css": "web/style.css"}
+	names := map[string]string{"/sfu-meet/": "web/index.html", "/sfu-meet/media.js": "web/media.js", "/sfu-meet/app.js": "web/app.js", "/sfu-meet/style.css": "web/style.css"}
 	name, ok := names[r.URL.Path]
 	if !ok {
 		http.NotFound(w, r)

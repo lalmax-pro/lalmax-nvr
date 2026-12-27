@@ -29,6 +29,7 @@ import (
 	lalmaxserver "github.com/q191201771/lalmax/server"
 	"github.com/q191201771/lalmax/sfu"
 	"github.com/q191201771/lalmax/sfu/access"
+	"github.com/q191201771/lalmax/sfu/bridge"
 	"github.com/q191201771/lalmax/sfu/signaling"
 	"github.com/q191201771/lalmax/sfu/webrtcbridge"
 )
@@ -60,7 +61,7 @@ type nvrSFURuntime struct {
 	tickets     *nvrSFUTickets
 	policy      *nvrSFUPolicy
 	engine      *media.EmbeddedLalmax
-	server      *lalmaxserver.LalMaxServer
+	outputs     *nvrSFUOutputs
 	idleTimeout time.Duration
 }
 
@@ -84,16 +85,40 @@ func (a *App) sfuRecordingSourceTime(ctx context.Context, streamID string) (bool
 	return a.db.IsSFUBridgeOutput(ctx, streamID)
 }
 
+// A single binding is shared by all room registries. Sample the server under
+// the lock so concurrent starts cannot restore an already retired binding.
+type nvrSFUOutputs struct {
+	mu      sync.Mutex
+	current func() *lalmaxserver.LalMaxServer
+	server  *lalmaxserver.LalMaxServer
+	owner   context.Context
+	retire  context.CancelFunc
+}
+
+func (o *nvrSFUOutputs) bind() (bridge.Publisher, context.Context) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	server := o.current()
+	if o.owner == nil || o.server != server {
+		if o.retire != nil {
+			o.retire()
+		}
+		o.server = server
+		o.owner, o.retire = context.WithCancel(context.Background())
+	}
+	return &nvrSFUPublisher{current: o.current, server: server}, o.owner
+}
+
 // The bridge is tied to the media-server instance on which it was created.
 // Never register on an unready or replacement server: changing the owner while
 // a custom session is alive could remove or feed the wrong Group.
 type nvrSFUPublisher struct {
-	engine *media.EmbeddedLalmax
-	server *lalmaxserver.LalMaxServer
+	current func() *lalmaxserver.LalMaxServer
+	server  *lalmaxserver.LalMaxServer
 }
 
 func (p *nvrSFUPublisher) AddCustomizePubSession(stream string) (logic.ICustomizePubSessionContext, error) {
-	if p.engine.Server() != p.server || !p.server.Ready() {
+	if p.server == nil || p.current() != p.server || !p.server.Ready() {
 		return nil, errors.New("SFU media server unavailable")
 	}
 	return p.server.AddCustomizePubSession(stream)
@@ -345,9 +370,9 @@ func newNVRSFURuntime(a *App) (*nvrSFURuntime, error) {
 	}
 	policy := &nvrSFUPolicy{history: &meetAttendance{db: a.db}, app: a, generation: room.Snapshot().Generation, rooms: rooms, invites: sfuinvite.New()}
 	roomAdmin := newNVRSFURoomAdmin(rooms, room, policy)
-	server := embedded.Server()
+	outputs := &nvrSFUOutputs{current: embedded.Server}
 	newRegistry := func(ctx context.Context, target *sfu.Room) (nvrRoomBridge, error) {
-		service, err := sfubridge.NewPersistent(ctx, target, policy, &nvrSFUPublisher{engine: embedded, server: server}, a.mediaAuth, nvrSFUValidateBridge, 8, a.db)
+		service, err := sfubridge.NewPersistentWithFactory(ctx, target, policy, outputs.bind, a.mediaAuth, nvrSFUValidateBridge, 8, a.db)
 		if err != nil {
 			return nil, err
 		}
@@ -454,7 +479,7 @@ func newNVRSFURuntime(a *App) (*nvrSFURuntime, error) {
 	tickets := newNVRSFUTickets(policy)
 	tickets.resolveRoom = roomAdmin.resolve
 	guarded := newNVRSFUSignaling(policy, tickets, factory.NewNegotiator)
-	return &nvrSFURuntime{rooms: rooms, room: room, roomAdmin: roomAdmin, registry: registry, signal: guarded, tickets: tickets, policy: policy, engine: embedded, server: server, idleTimeout: idleTimeout}, nil
+	return &nvrSFURuntime{rooms: rooms, room: room, roomAdmin: roomAdmin, registry: registry, signal: guarded, tickets: tickets, policy: policy, engine: embedded, outputs: outputs, idleTimeout: idleTimeout}, nil
 }
 
 // Signaling normally joins the room before upgrading. Validate a retry first
@@ -617,9 +642,7 @@ func newNVRSFUSignaling(policy *nvrSFUPolicy, tickets *nvrSFUTickets, negotiate 
 }
 
 // Start monitors account revocation and embedded media server replacement.
-// A replacement invalidates the bound publisher; close the runtime rather
-// than silently sending frames into an old server. A full NVR restart is
-// required to construct a new runtime after an embedded media restart.
+// Room signaling and WebRTC sessions do not depend on bridge output health.
 func (s *nvrSFURuntime) Start(ctx context.Context) {
 	go func() {
 		ticker := time.NewTicker(5 * time.Second)
@@ -630,12 +653,7 @@ func (s *nvrSFURuntime) Start(ctx context.Context) {
 				return
 			case <-ticker.C:
 				s.registry.PruneFinished(time.Now().Add(-5 * time.Minute))
-				if s.engine.Server() != s.server {
-					closeCtx, done := context.WithTimeout(context.Background(), 15*time.Second)
-					_ = s.Close(closeCtx)
-					done()
-					return
-				}
+				s.outputs.bind()
 				checkCtx, done := context.WithTimeout(ctx, 3*time.Second)
 				_ = s.registry.RevalidateOwners(checkCtx, s.policy.check)
 				done()
