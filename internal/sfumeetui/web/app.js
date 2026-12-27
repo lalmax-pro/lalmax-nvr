@@ -251,13 +251,8 @@
     }
     const previous = opened;
     if (['center','recording'].includes(previous) && name !== previous) {
-      clearRecordingFiles();
-      if (previous === 'center') {
-        centerVersion++;
-        $('panel-recording').append($('record-list'));
-        historyRows=[];
-        $('center-history').replaceChildren();
-      }
+      if (previous==='center') center?.close();
+      else clearRecordingFiles();
     }
     opened = name;
     if (root) root.dataset.home = String(name === 'center');
@@ -274,7 +269,7 @@
     if (name) {
       $('drawer-title').textContent = panels[name];
       $('drawer-close').focus();
-      if (name === 'center') void loadCenter(initial);
+      if (name === 'center') void center?.open(initial);
       if (name === 'recording' && current) {
         if (!current.snapshot?.Recording) $('record-source').value = '';
         updateRecording(current);
@@ -669,6 +664,7 @@
     const report=networkStats(stats,c.networkBaseline || new Map());
     c.networkBaseline=report.next;
     c.networkSample=report;
+    c.sampleTime=Date.now();
     if (quality.value!=='auto') return;
     const previous=receiveMode(c);
     c.adaptive=MeetMedia.adaptReceive(c.adaptive,report);
@@ -1299,139 +1295,10 @@
     });
   }
 
-  let centerVersion = 0, historyOffset = 0;
-  let historyRows = [];
-  if (nvrMode && !admission) {
-    for (const id of ['center-code','guest-code']) {
-      $(id).addEventListener('submit',event=>{
-        event.preventDefault();
-        const input=$(id).querySelector('input');
-        const token=input.value.trim().split('#invite=').pop();
-        if (!/^[a-f0-9]{64}$/.test(token)) {
-          input.setCustomValidity('请检查邀请链接或邀请码');
-          input.reportValidity();
-          return;
-        }
-        // Never follow the host embedded in pasted text.
-        location.hash='invite='+token;
-      });
-      $(id).querySelector('input')?.addEventListener?.('input',event=>event.target.setCustomValidity(''));
-    }
-    $('center-prepare').addEventListener('click',()=>{setDrawer(''); $('nvr-room').focus();});
-    $('center-refresh').addEventListener('click',()=>void loadCenter());
-    $('history-filter').addEventListener('input',renderHistory);
-    $('history-recorded').addEventListener('change',renderHistory);
-    $('history-next').addEventListener('click',()=>void historyPage(historyOffset+50));
-    $('history-prev').addEventListener('click',()=>void historyPage(Math.max(0,historyOffset-50)));
-    $('center-create').addEventListener('click',()=>{
-      setDrawer('');
-      $('room-actions').open=true;
-      $('nvr-room-title').focus();
-    });
-  }
-
-  function clearHistory() {
-    clearRecordingFiles();
-    $('panel-recording').append($('record-list'));
-    $('center-history').replaceChildren();
-  }
-  async function loadCenter(initial=false) {
-    const version=++centerVersion;
-    const live=$('center-live'), history=$('center-history');
-    clearHistory();
-    historyRows=[];
-    $('history-prev').disabled=$('history-next').disabled=true;
-    $('center-refresh').disabled=true;
-    live.textContent=history.textContent='正在加载…';
-    if (!initial) await roomAction('refresh');
-    $('center-refresh').disabled=false;
-    if (version!==centerVersion) return;
-    live.replaceChildren();
-    for (const room of roomInfo.values()) {
-      if (!room.participants || roomsUnavailable) continue;
-      const button=document.createElement('button');
-      button.type='button';
-      button.textContent=(room.title || room.id)+' · '+room.participants+' 人'+(room.host?' · 我主持':'');
-      button.addEventListener('click',()=>{
-        if (roomInfo.get(room.id)?.generation!==room.generation) return;
-        $('nvr-room').value=room.id;
-        $('nvr-room-status').textContent='';
-        updateRoomControls();
-        setDrawer('');
-        join.focus();
-      });
-      live.append(button);
-    }
-    if (!live.children.length) live.textContent=roomsUnavailable?'暂时无法获取房间。':'暂无进行中的会议。';
-    await historyPage(0);
-  }
-
-  async function historyPage(offset) {
-    const version=++centerVersion;
-    clearHistory();
-    historyRows=[];
-    $('history-prev').disabled=$('history-next').disabled=true;
-    $('history-page').textContent='正在加载…';
-    try {
-      const rows=await roomRequest('/api/sfu/history'+(offset?'?offset='+offset:''));
-      if(version!==centerVersion) return;
-
-      historyRows=rows;
-      historyOffset=offset;
-      $('history-prev').disabled=offset===0;
-      $('history-next').disabled=rows.length<50;
-      renderHistory();
-    } catch {
-      if(version===centerVersion) $('history-page').textContent='会议历史暂不可用，请刷新重试。';
-    }
-  }
-  function renderHistory() {
-    clearHistory();
-    const history=$('center-history');
-    const query=($('history-filter').value||'').trim().toLowerCase();
-    const rows=historyRows.filter(row=>(!$('history-recorded').checked || row.recordings?.length) &&
-      [row.title,row.room_id,new Date(row.started_at).toLocaleDateString()].join(' ').toLowerCase().includes(query));
-    $('history-page').textContent='第 '+(historyOffset/50+1)+' 页 · '+rows.length+' 场';
-    if(!rows.length)history.textContent=historyRows.length?'本页没有匹配的会议。':historyOffset?'没有更早的会议。':'还没有结束的会议。';
-    for(const row of rows) {
-        const card=document.createElement('article');
-        const title=document.createElement('strong'),meta=document.createElement('p');
-        title.textContent=row.title || row.room_id;
-        const duration=Math.max(1,Math.ceil((row.ended_at-row.started_at)/60000));
-        meta.textContent=new Date(row.started_at).toLocaleString()+' · '+(row.interrupted?'服务中断，时长未知':duration+' 分钟')+' · 峰值 '+row.peak+' 台设备';
-        card.append(title,meta);
-        for(const [i,record] of (row.recordings || []).entries()) {
-          const play=document.createElement('button');
-          play.type='button';
-          play.textContent=(record.source==='screen'?'屏幕共享':'摄像头')+' · 查看录像 '+(i+1);
-          play.addEventListener('click',()=>{
-            card.append($('record-list'));
-            void showFiles(record.stream_id);
-          });
-          card.append(play);
-        }
-        if (row.id) {
-          const remove=document.createElement('button');
-          remove.type='button';
-          remove.className='ghost';
-          remove.textContent='删除摘要';
-          remove.addEventListener('click',async()=>{
-            if (!window.confirm('删除「'+title.textContent+'」的会议摘要？录像文件仍会保留。')) return;
-            const version=centerVersion;
-            remove.disabled=true;
-            try {
-              await roomRequest('/api/sfu/history/'+encodeURIComponent(row.id),{method:'DELETE'});
-              if (version===centerVersion) await historyPage(historyOffset);
-            } catch {
-              remove.disabled=false;
-              if (version===centerVersion) $('history-page').textContent='删除失败，请重试。';
-            }
-          });
-          card.append(remove);
-        }
-        history.append(card);
-    }
-  }
+  const center=nvrMode && !admission ? createMeetCenter({
+    rooms:()=>roomInfo, unavailable:()=>roomsUnavailable, roomAction, updateRoomControls,
+    setDrawer, roomRequest, clearRecordingFiles, showFiles
+  }) : null;
 
   function roomBlocked() {
     if (admission) return admission.status !== 'approved';
@@ -1560,6 +1427,7 @@
     const snapshot = c.snapshot;
     if (!nvrMode || !snapshot) return;
     const rec = snapshot.Recording;
+    MeetDiagnostics.recording(c.diagnostics,rec?.Interrupted);
     $('record-notice').hidden = !rec;
     $('record-state').textContent = !rec ? '' : rec.Interrupted ? '录像写入中断，等待恢复' : rec.StartedAt ? '正在录制' : '正在准备录制';
     clearTimeout(c.recordTimer);
@@ -2165,7 +2033,7 @@
         }
       };
       ws.onerror=()=>{if(!initialized){clearTimeout(timeout);reject(new Error('无法连接信令服务'));}};
-      ws.onclose=()=>{clearTimeout(timeout);if(!initialized){reject(new Error('信令连接已关闭'));return;}if(current===c)fail(c,new Error('信令连接已断开'),true);};
+      ws.onclose=()=>{clearTimeout(timeout);if(!initialized){reject(new Error('信令连接已关闭'));return;}if(current===c)fail(c,new Error('信令连接已断开'),true,'signaling');};
     });
   }
   function request(c,type,fields={}) {
@@ -2180,10 +2048,12 @@
     const offer=await c.pc.createOffer();await c.pc.setLocalDescription(offer);await gather(c.pc);
     const answer=await request(c,'offer',{sdp:c.pc.localDescription.sdp});await c.pc.setRemoteDescription({type:'answer',sdp:answer.sdp});
   }
-  function fail(c,err,connectionLost=false) {
+  function fail(c,err,connectionLost=false,reason='other') {
     if(current!==c || c.ending)return;
     if((c.recovery||(c.negotiated&&c.snapshot?.Generation&&(connectionLost||c.ws?.readyState!==WebSocket.OPEN))) && !err.terminal) {
       const r=c.recovery||{stream:c.stream,roomID:c.roomID,generation:c.snapshot.Generation,disabledTracks:new Set(c.disabledTracks),manualTracks:new Set(c.manualTracks),attempt:c.connectedAt != null && Date.now()-c.connectedAt >= 5000 ? 0 : (c.attempt || 0),screenStopped:!!c.screen,hadBridge:nvrMode&&c.bridges.size>0,bridgeCleanup:nvrMode?[...c.bridges.values()].map(bridge=>({context:c,bridge})):[]};
+      r.diagnostics=c.diagnostics;
+      r.diagnostics.reason=reason;
       if (c.host) r.invite = c.link;
       c.stream=null;c.recovery=r;closeCurrent();recovery=r;
       if(r.attempt<3){
@@ -2253,7 +2123,7 @@
       c.probing=true;
       request(c,'ping').catch(err=>{
         // A rejection from older servers still proves the socket is responsive.
-        if (current===c && !err.commandRejected && !document.hidden) fail(c,err,true);
+        if (current===c && !err.commandRejected && !document.hidden) fail(c,err,true,'timeout');
       }).finally(()=>{c.probing=false;});
     }
     for (const player of c.media.values()) {
@@ -2479,6 +2349,27 @@
       reflectDevice(kind, track);
     }
   }
+  function markConnected(c) {
+    c.connectedAt ??= Date.now();
+    c.diagnostics.connected ??= c.connectedAt-c.diagnostics.start;
+    if (c.diagnostics.attempts && !c.countedRecovery) {
+      c.countedRecovery=true;
+      c.diagnostics.recovered++;
+    }
+  }
+  $('export-diagnostics').addEventListener('click',()=>{
+    const feedback=$('diagnostics-feedback');
+    if (!current) {
+      feedback.textContent='请在通话期间下载诊断。';
+      return;
+    }
+    try {
+      MeetDiagnostics.download(current,receiveMode(current));
+      feedback.textContent='已请求下载本次通话的连接指标。';
+    } catch {
+      feedback.textContent='浏览器未能启动下载，请检查下载权限。';
+    }
+  });
   async function connect(retry = null) {
     if (roomBlocked() || inputs.audio.request || inputs.video.request) return;
     if (nvrMode && !sessionStorage.getItem('nvr_auth')) return requireLogin();
@@ -2490,6 +2381,9 @@
     leave.disabled = false;
     $('room-actions').open = false;
     const c={pending:new Map(),requestID:0,subscribed:new Map(),failedSubscriptions:new Map(),manualTracks:new Set(retry?.manualTracks),own:new Map(),media:new Map(),disabledTracks:new Set(retry?.disabledTracks||[]),bridges:new Map(),queue:Promise.resolve(),negotiated:false,syncPending:false,syncRunning:false,disconnectTimer:null,recovery:retry,roomID:retry?.roomID,deviceSelection:{audio:micDevice.value,video:cameraDevice.value}};
+    c.diagnostics=retry?.diagnostics || MeetDiagnostics.start();
+    if (retry) c.diagnostics.attempts++;
+    $('diagnostics-feedback').textContent='仅保存连接指标，不包含身份、地址或媒体内容。';
     watchVisibility(c);
     current=c;if(retry){c.stream=retry.stream;leave.disabled=false;recoveryControls(retry);}if(nvrMode)updateRoomControls();
     try {
@@ -2543,17 +2437,17 @@
         if(['connected','failed','closed'].includes(pc.connectionState)){clearTimeout(c.disconnectTimer?.id);c.disconnectTimer=null;}
         if(pc.connectionState==='connected'){
           clearTimeout(c.connectTimer);
-          c.connectedAt ??= Date.now();
+          markConnected(c);
           state('媒体连接正常',true);
         }
-        else if(pc.connectionState==='failed')fail(c,new Error('媒体连接失败'),true);
+        else if(pc.connectionState==='failed')fail(c,new Error('媒体连接失败'),true,'media');
         else if(pc.connectionState==='disconnected'){
           if (c.connectedAt != null && Date.now()-c.connectedAt >= 5000) c.attempt = 0;
           c.connectedAt = null;
           state('媒体连接中断');
           if(c.disconnectTimer===null){
             const timer={id:null};c.disconnectTimer=timer;
-            timer.id=setTimeout(()=>{if(current!==c||c.disconnectTimer!==timer)return;c.disconnectTimer=null;if(pc.connectionState!=='connected'&&pc.connectionState!=='closed')fail(c,new Error('媒体连接中断超时'),true);},10000);
+            timer.id=setTimeout(()=>{if(current!==c||c.disconnectTimer!==timer)return;c.disconnectTimer=null;if(pc.connectionState!=='connected'&&pc.connectionState!=='closed')fail(c,new Error('媒体连接中断超时'),true,'timeout');},10000);
           }
         }
       };
@@ -2563,7 +2457,11 @@
             showError('浏览器阻止自动播放，请点击“启用声音”。', 'playback');
             $('enable-audio').hidden = false;
           });}
-        else {const video=document.createElement('video');video.autoplay=true;video.muted=true;video.playsInline=true;video.srcObject=new MediaStream([event.track]);c.media.set(id,video);if(c.snapshot)render(c.snapshot,c);}
+        else {const video=document.createElement('video');video.autoplay=true;video.muted=true;video.playsInline=true;
+          video.onloadeddata=()=>{
+            if (c===current && c.media.get(id)===video) c.diagnostics.video ??= Date.now()-c.diagnostics.start;
+          };
+          video.srcObject=new MediaStream([event.track]);c.media.set(id,video);if(c.snapshot)render(c.snapshot,c);}
         event.track.onended=()=>{
           if (c.subscribed.get(id)?.transceiver !== event.transceiver) return;
           c.media.get(id)?.remove();
@@ -2579,10 +2477,10 @@
       if (current !== c) return;
       c.negotiated = true;
       c.attempt = retry?.attempt || 0;
-      if (pc.connectionState === 'connected') c.connectedAt ??= Date.now();
+      if (pc.connectionState === 'connected') markConnected(c);
       else {
         c.connectTimer = setTimeout(() => {
-          if (current === c && pc.connectionState !== 'connected') fail(c,new Error('媒体连接建立超时'),true);
+          if (current === c && pc.connectionState !== 'connected') fail(c,new Error('媒体连接建立超时'),true,'timeout');
         }, 15000);
       }
       startActivity(c);

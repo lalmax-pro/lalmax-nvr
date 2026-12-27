@@ -439,6 +439,8 @@ func (h *Handler) Routes() http.Handler {
 	})
 	r.Get("/sfu-meet/", h.serveSFUMeet)
 	r.Get("/sfu-meet/media.js", h.serveSFUMeet)
+	r.Get("/sfu-meet/center.js", h.serveSFUMeet)
+	r.Get("/sfu-meet/diagnostics.js", h.serveSFUMeet)
 	r.Get("/sfu-meet/replay.js", h.serveSFUMeet)
 	r.Get("/sfu-meet/replay-worker.js", h.serveSFUMeet)
 	r.Get("/sfu-meet/app.js", h.serveSFUMeet)

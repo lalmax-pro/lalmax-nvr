@@ -208,7 +208,7 @@ func newDemoHandlerWithCapacity(origin, secret string, maxParticipants, maxSubsc
 			w.WriteHeader(http.StatusMethodNotAllowed)
 			return
 		}
-		names := map[string]string{"/": "web/index.html", "/media.js": "web/media.js", "/replay.js": "web/replay.js", "/app.js": "web/app.js", "/style.css": "web/style.css"}
+		names := map[string]string{"/": "web/index.html", "/center.js": "web/center.js", "/diagnostics.js": "web/diagnostics.js", "/media.js": "web/media.js", "/replay.js": "web/replay.js", "/app.js": "web/app.js", "/style.css": "web/style.css"}
 		name, ok := names[r.URL.Path]
 		if !ok {
 			http.NotFound(w, r)
@@ -219,7 +219,7 @@ func newDemoHandlerWithCapacity(origin, secret string, maxParticipants, maxSubsc
 			http.Error(w, "unavailable", http.StatusInternalServerError)
 			return
 		}
-		if name == "web/app.js" || name == "web/media.js" || name == "web/replay.js" {
+		if strings.HasSuffix(name, ".js") {
 			w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
 		}
 		if name == "web/style.css" {
