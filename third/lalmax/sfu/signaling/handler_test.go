@@ -77,6 +77,12 @@ func TestWebSocketControlAndFilteredSnapshots(t *testing.T) {
 	}
 	defer viewer.Close()
 	_ = readType(t, viewer, "snapshot")
+	if err = viewer.WriteJSON(command{ID: "resume", Type: "ping"}); err != nil {
+		t.Fatal(err)
+	}
+	if result := readType(t, viewer, "result"); result.ID != "resume" || result.Error != "" {
+		t.Fatal(result)
+	}
 	if err = viewer.WriteJSON(command{ID: "disabled", Type: "devices", Microphone: "off", Camera: "off"}); err != nil {
 		t.Fatal(err)
 	}

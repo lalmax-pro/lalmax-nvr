@@ -183,6 +183,9 @@
         <div id="audio-container"></div>
         <p id="attendance-note" class="call" role="status"></p>
         <div class="call" id="record-notice" hidden><span id="record-state" role="status"></span> <time id="record-elapsed"></time></div>
+        <p id="adaptive-notice" class="call" role="status" hidden>网络不稳定，已自动切换流畅，网络恢复后将自动调回。</p>
+        <button type="button" id="restore-audio" hidden>启用系统默认麦克风</button>
+        <button type="button" id="restore-video" hidden>启用系统默认摄像头</button>
         <p id="error" role="alert" hidden></p>
         <div class="call controls" role="group" aria-label="会议控制">
           <button id="enable-audio" type="button" hidden>启用声音</button>
