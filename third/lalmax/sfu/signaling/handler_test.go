@@ -202,3 +202,50 @@ func TestGenerationBoundIdentityCannotJoinRecreatedRoom(t *testing.T) {
 		t.Fatalf("snapshot: %+v", got)
 	}
 }
+
+func TestVideoFocusRequiresSubscriptionAndLimitCanBeRetried(t *testing.T) {
+	h, _ := newHandler(t)
+	h.Rooms = sfu.NewManager()
+	room, err := h.Rooms.CreateWithLimits(sfu.Key{Namespace: "test", ID: "room"}, sfu.RoomLimits{MaxSubscriptions: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := room.Join(sfu.Participant{ID: "source"}); err != nil {
+		t.Fatal(err)
+	}
+	camera, err := room.Publish("source", "video", "camera", "video/H264")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mic, err := room.Publish("source", "audio", "microphone", "audio/opus")
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(h)
+	defer srv.Close()
+	viewer, _, err := dial(t, srv.URL, "viewer", "https://trusted.example")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer viewer.Close()
+	if snap := readType(t, viewer, "snapshot").Snapshot; snap.SubscriptionLimit != 1 {
+		t.Fatalf("limit %d", snap.SubscriptionLimit)
+	}
+	send := func(action, id, want string) {
+		t.Helper()
+		if err := viewer.WriteJSON(command{ID: "v", Type: action, PublicationID: id}); err != nil {
+			t.Fatal(err)
+		}
+		if got := readType(t, viewer, "result").Error; got != want {
+			t.Fatalf("%s got %q, want %q", action, got, want)
+		}
+	}
+	send("video_focus", camera.ID, "operation_failed")
+	send("subscribe", mic.ID, "")
+	send("video_focus", mic.ID, "operation_failed")
+	send("subscribe", camera.ID, "subscription_limit")
+	send("unsubscribe", mic.ID, "")
+	send("subscribe", camera.ID, "")
+	send("video_focus", camera.ID, "")
+	send("video_focus", "", "")
+}

@@ -27,6 +27,11 @@ const (
 	upgradeStability       = 2 * time.Second
 )
 
+// RequiredBitrate includes the selection headroom for a preset encoding.
+func RequiredBitrate(capBPS uint64) int {
+	return int((capBPS*100 + selectionBudgetPercent - 1) / selectionBudgetPercent)
+}
+
 // PresetMaxBitrate returns the configured cap for the browser sender's
 // standard camera encodings. Unknown RIDs are not assigned an estimated cap.
 func PresetMaxBitrate(rid string) (uint64, bool) {

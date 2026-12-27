@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/pion/rtp"
+	"github.com/q191201771/lalmax/sfu/layerselect"
 	"github.com/q191201771/lalmax/sfu/rtpforward"
 )
 
@@ -198,9 +199,46 @@ func (r *Room) OpenSubscriptionRTP(participantID, session, publicationID string)
 	return sub, nil
 }
 
-// UpdateSubscriberBandwidth applies one subscriber's GCC estimate to every
-// open publication subscription. A zero estimate safely selects the lowest
-// available RID.
+func (r *Room) SetVideoFocus(participantID, session, publicationID string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.closed {
+		return ErrRoomClosed
+	}
+	if err := r.checkSessionLocked(participantID, session); err != nil {
+		return err
+	}
+	if publicationID == "" {
+		delete(r.videoFocus, participantID)
+		return nil
+	}
+	if _, ok := r.subscriptions[subscriptionKey{participantID, publicationID}]; !ok || r.publications[publicationID].Kind != "video" {
+		return ErrSubscriptionNotFound
+	}
+	if r.videoFocus == nil {
+		r.videoFocus = make(map[string]string)
+	}
+	r.videoFocus[participantID] = publicationID
+	return nil
+}
+
+func cameraBudget(bitrate, audio, screens, cameras int, focused bool) (int, int) {
+	const audioReserve = 48000
+	budget := (max(bitrate, 0) - audio*audioReserve) / (screens + 1)
+	if cameras == 0 || budget <= 0 {
+		return 0, 0
+	}
+	equal := budget / cameras
+	if !focused || cameras == 1 {
+		return equal, equal
+	}
+	low := layerselect.RequiredBitrate(layerselect.LowMaxBitrate)
+	high := layerselect.RequiredBitrate(layerselect.HighMaxBitrate)
+	main := max(equal, min(high, budget-low*(cameras-1)))
+	return main, (budget - main) / (cameras - 1)
+}
+
+// UpdateSubscriberBandwidth shares one transport estimate among this viewer's cameras.
 func (r *Room) UpdateSubscriberBandwidth(participantID string, bitrate int) error {
 	r.mu.Lock()
 	if r.closed {
@@ -211,22 +249,39 @@ func (r *Room) UpdateSubscriberBandwidth(participantID string, bitrate int) erro
 		r.mu.Unlock()
 		return ErrParticipantNotFound
 	}
-	subs := make([]*rtpforward.LayeredSubscriber, 0)
+	var focus *rtpforward.LayeredSubscriber
+	var cameras []*rtpforward.LayeredSubscriber
+	audio, screens := 0, 0
 	for key, sub := range r.rtpSubscriptions {
-		if key.participantID == participantID {
-			subs = append(subs, sub)
+		if key.participantID != participantID || sub.Err() != nil {
+			continue
+		}
+		p := r.publications[key.publicationID]
+		switch {
+		case p.Kind == "audio":
+			audio++
+		case p.Source == "screen":
+			screens++
+		default:
+			cameras = append(cameras, sub)
+			if r.videoFocus[participantID] == key.publicationID {
+				focus = sub
+			}
 		}
 	}
 	r.mu.Unlock()
-	if bitrate < 0 {
-		bitrate = 0
-	}
-	for _, sub := range subs {
-		if err := sub.SetTargetBitrate(uint64(bitrate)); err != nil && !errors.Is(err, rtpforward.ErrLayerSubscriberClosed) {
-			return err
+	main, other := cameraBudget(bitrate, audio, screens, len(cameras), focus != nil)
+	var firstErr error
+	for _, sub := range cameras {
+		target := other
+		if sub == focus {
+			target = main
+		}
+		if err := sub.SetTargetBitrate(uint64(target)); err != nil && !errors.Is(err, rtpforward.ErrLayerSubscriberClosed) && firstErr == nil {
+			firstErr = err
 		}
 	}
-	return nil
+	return firstErr
 }
 
 // SubscriptionLayer reports the source RID currently selected for this
@@ -251,6 +306,9 @@ func (r *Room) SubscriptionLayer(participantID, session, publicationID string) (
 }
 
 func (r *Room) closeRTPSubscriptionLocked(key subscriptionKey) {
+	if r.videoFocus[key.participantID] == key.publicationID {
+		delete(r.videoFocus, key.participantID)
+	}
 	if sub := r.rtpSubscriptions[key]; sub != nil {
 		sub.Close()
 		delete(r.rtpSubscriptions, key)
