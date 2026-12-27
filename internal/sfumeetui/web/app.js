@@ -243,7 +243,7 @@
       panels.center = '会议中心';
     }
   let opened = '';
-  function setDrawer(name) {
+  function setDrawer(name, initial = false) {
     if (name === 'invites' && !current?.host) return;
     if ((name === 'bridges' && admission) || (name === 'devices' && !canCapture())) return;
     if ((current?.host || current?.self?.CoHost) && (name === 'tracks' || name === 'invites')) {
@@ -255,10 +255,16 @@
       if (previous === 'center') {
         centerVersion++;
         $('panel-recording').append($('record-list'));
+        historyRows=[];
         $('center-history').replaceChildren();
       }
     }
     opened = name;
+    if (root) root.dataset.home = String(name === 'center');
+    if (name === 'center') {
+      stopPreview();
+      updateJoin();
+    }
     for (const id of Object.keys(panels)) {
       $('panel-' + id).hidden = name !== id;
       $('open-' + id).setAttribute('aria-expanded', String(name === id));
@@ -268,7 +274,7 @@
     if (name) {
       $('drawer-title').textContent = panels[name];
       $('drawer-close').focus();
-      if (name === 'center') void loadCenter();
+      if (name === 'center') void loadCenter(initial);
       if (name === 'recording' && current) {
         if (!current.snapshot?.Recording) $('record-source').value = '';
         updateRecording(current);
@@ -450,6 +456,7 @@
         return checkInvitation();
       }
       await roomAction('initial');
+      if (root.dataset.auth==='ready' && !roomsUnavailable && !current && !recovery && $('panel-center').dataset?.entry==='home') setDrawer('center',true);
     });
   }
 
@@ -1120,6 +1127,8 @@
     clearInviteLink(c);
     $('open-invites').hidden = $('invite-count').hidden = $('invite-active').hidden = true;
     $('invite-issue').disabled = true;
+    $('review-pending').hidden = true;
+    $('decision-status').textContent = '';
     $('invite-pending').replaceChildren();
     $('invite-queue-status').textContent = $('invite-status').textContent = '';
     if (opened === 'invites') setDrawer('');
@@ -1148,7 +1157,14 @@
       $('invite-expiry').textContent = '邀请有效至 ' + until + (c.link ? '' : '，可撤销后重新生成链接。');
     }
   }
+  $('review-pending').addEventListener('click',()=>{
+    if (!current?.host && !current?.self?.CoHost) return;
+    setDrawer('tracks');
+    $('approval-queue').scrollIntoView?.({block:'nearest'});
+  });
   function renderPending(c, pending) {
+    $('review-pending').hidden = !pending.length;
+    $('review-pending').textContent = pending.length + ' 人等待审批 · 查看申请';
     $('invite-count').hidden = !pending.length;
     $('invite-count').textContent = String(pending.length);
     const ids = pending.map(item => item.id).join(',');
@@ -1214,9 +1230,14 @@
     clearTimeout(c.inviteTimer);
     c.inviteVersion++;
     c.editingInvite = true;
-    $('invite-status').textContent = '正在处理…';
+    const status = $(action==='decide' ? 'decision-status' : 'invite-status');
+    status.textContent='正在处理…';
     try {
       const result = await invitePost(c, action, fields);
+      if (action==='decide' && c===current && (c.host || c.self?.CoHost)) {
+        status.textContent='已处理申请。';
+        return;
+      }
       if (c !== current || !c.host) return;
       if (action === 'issue') {
         showInviteLink(c, result);
@@ -1230,7 +1251,7 @@
         $('invite-status').textContent = '已处理申请。';
       }
     } catch (err) {
-      if (c === current) $('invite-status').textContent = [409,410].includes(err.status) ? '邀请或申请已失效。' : '操作失败，请稍后重试。';
+      if (c === current && (c.host || c.self?.CoHost)) status.textContent = [409,410].includes(err.status) ? '邀请或申请已失效。' : '操作失败，请稍后重试。';
     } finally {
       c.editingInvite = false;
       if (c === current) void refreshInvites(c);
@@ -1253,7 +1274,8 @@
     });
   }
 
-  let centerVersion = 0;
+  let centerVersion = 0, historyOffset = 0;
+  let historyRows = [];
   if (nvrMode && !admission) {
     for (const id of ['center-code','guest-code']) {
       $(id).addEventListener('submit',event=>{
@@ -1270,6 +1292,12 @@
       });
       $(id).querySelector('input')?.addEventListener?.('input',event=>event.target.setCustomValidity(''));
     }
+    $('center-prepare').addEventListener('click',()=>{setDrawer(''); $('nvr-room').focus();});
+    $('center-refresh').addEventListener('click',()=>void loadCenter());
+    $('history-filter').addEventListener('input',renderHistory);
+    $('history-recorded').addEventListener('change',renderHistory);
+    $('history-next').addEventListener('click',()=>void historyPage(historyOffset+50));
+    $('history-prev').addEventListener('click',()=>void historyPage(Math.max(0,historyOffset-50)));
     $('center-create').addEventListener('click',()=>{
       setDrawer('');
       $('room-actions').open=true;
@@ -1277,11 +1305,21 @@
     });
   }
 
-  async function loadCenter() {
+  function clearHistory() {
+    clearRecordingFiles();
+    $('panel-recording').append($('record-list'));
+    $('center-history').replaceChildren();
+  }
+  async function loadCenter(initial=false) {
     const version=++centerVersion;
     const live=$('center-live'), history=$('center-history');
+    clearHistory();
+    historyRows=[];
+    $('history-prev').disabled=$('history-next').disabled=true;
+    $('center-refresh').disabled=true;
     live.textContent=history.textContent='正在加载…';
-    await roomAction('refresh');
+    if (!initial) await roomAction('refresh');
+    $('center-refresh').disabled=false;
     if (version!==centerVersion) return;
     live.replaceChildren();
     for (const room of roomInfo.values()) {
@@ -1300,17 +1338,42 @@
       live.append(button);
     }
     if (!live.children.length) live.textContent=roomsUnavailable?'暂时无法获取房间。':'暂无进行中的会议。';
+    await historyPage(0);
+  }
+
+  async function historyPage(offset) {
+    const version=++centerVersion;
+    clearHistory();
+    historyRows=[];
+    $('history-prev').disabled=$('history-next').disabled=true;
+    $('history-page').textContent='正在加载…';
     try {
-      const rows=await roomRequest('/api/sfu/history');
+      const rows=await roomRequest('/api/sfu/history'+(offset?'?offset='+offset:''));
       if(version!==centerVersion) return;
-      history.replaceChildren();
-      if(!rows.length)history.textContent='还没有结束的会议。';
-      for(const row of rows) {
+
+      historyRows=rows;
+      historyOffset=offset;
+      $('history-prev').disabled=offset===0;
+      $('history-next').disabled=rows.length<50;
+      renderHistory();
+    } catch {
+      if(version===centerVersion) $('history-page').textContent='会议历史暂不可用，请刷新重试。';
+    }
+  }
+  function renderHistory() {
+    clearHistory();
+    const history=$('center-history');
+    const query=($('history-filter').value||'').trim().toLowerCase();
+    const rows=historyRows.filter(row=>(!$('history-recorded').checked || row.recordings?.length) &&
+      [row.title,row.room_id,new Date(row.started_at).toLocaleDateString()].join(' ').toLowerCase().includes(query));
+    $('history-page').textContent='第 '+(historyOffset/50+1)+' 页 · '+rows.length+' 场';
+    if(!rows.length)history.textContent=historyRows.length?'本页没有匹配的会议。':historyOffset?'没有更早的会议。':'还没有结束的会议。';
+    for(const row of rows) {
         const card=document.createElement('article');
         const title=document.createElement('strong'),meta=document.createElement('p');
         title.textContent=row.title || row.room_id;
         const duration=Math.max(1,Math.ceil((row.ended_at-row.started_at)/60000));
-        meta.textContent=new Date(row.started_at).toLocaleString()+' · '+duration+' 分钟 · 峰值 '+row.peak+' 人';
+        meta.textContent=new Date(row.started_at).toLocaleString()+' · '+(row.interrupted?'服务中断，时长未知':duration+' 分钟')+' · 峰值 '+row.peak+' 台设备';
         card.append(title,meta);
         for(const [i,record] of (row.recordings || []).entries()) {
           const play=document.createElement('button');
@@ -1322,10 +1385,26 @@
           });
           card.append(play);
         }
+        if (row.id) {
+          const remove=document.createElement('button');
+          remove.type='button';
+          remove.className='ghost';
+          remove.textContent='删除摘要';
+          remove.addEventListener('click',async()=>{
+            if (!window.confirm('删除「'+title.textContent+'」的会议摘要？录像文件仍会保留。')) return;
+            const version=centerVersion;
+            remove.disabled=true;
+            try {
+              await roomRequest('/api/sfu/history/'+encodeURIComponent(row.id),{method:'DELETE'});
+              if (version===centerVersion) await historyPage(historyOffset);
+            } catch {
+              remove.disabled=false;
+              if (version===centerVersion) $('history-page').textContent='删除失败，请重试。';
+            }
+          });
+          card.append(remove);
+        }
         history.append(card);
-      }
-    } catch {
-      if(version===centerVersion) history.textContent='会议历史暂不可用，请稍后重试。';
     }
   }
 

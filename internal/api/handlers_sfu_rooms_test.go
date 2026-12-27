@@ -8,6 +8,7 @@ import (
 
 	"github.com/lalmax-pro/lalmax-nvr/internal/middleware"
 	"github.com/lalmax-pro/lalmax-nvr/internal/model"
+	"github.com/lalmax-pro/lalmax-nvr/internal/storage"
 	"github.com/q191201771/lalmax/sfu"
 )
 
@@ -43,6 +44,14 @@ func (i *testRoomIssuer) IssueForRoomGeneration(_ context.Context, _ *model.User
 	i.room, i.generation = room, generation
 	return "ticket", nil
 }
+func (m *testRoomManager) MeetHistoryPage(_ context.Context, p string, offset int) ([]storage.MeetHistory, error) {
+	return []storage.MeetHistory{{Peak: offset}}, nil
+}
+func (m *testRoomManager) DeleteMeetHistory(_ context.Context, p, id string) error {
+	m.id = id
+	return nil
+}
+
 func TestSFURoomRoutes(t *testing.T) {
 	m := &testRoomManager{}
 	issuer := &testRoomIssuer{}
@@ -84,9 +93,22 @@ func TestSFURoomRoutes(t *testing.T) {
 	if rec.Code != http.StatusNoContent || m.id != "room" || m.generation != "gen" {
 		t.Fatalf("close: %d", rec.Code)
 	}
+	rec = sfuRequest(router, "GET", "/api/sfu/history?offset=50", "", "")
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"peak":50`) {
+		t.Fatal(rec.Code, rec.Body)
+	}
+	if rec = sfuRequest(router, "GET", "/api/sfu/history?offset=-1", "", ""); rec.Code != 400 {
+		t.Fatal(rec.Code)
+	}
+	if rec = sfuRequest(router, "DELETE", "/api/sfu/history/record", "", ""); rec.Code != 200 || m.id != "record" {
+		t.Fatal(rec.Code)
+	}
 	viewer := NewHandler(nil, nil, noopAuthMW(), nil, nil, "", nil, nil)
 	viewer.SetMultiUserAuthMW(middleware.InjectUser(&model.User{ID: 1, Role: model.RoleUser, Enabled: true}))
 	viewer.SetSFURoomManager(m)
+	if rec = sfuRequest(viewer.Routes(), "DELETE", "/api/sfu/history/second", "", ""); rec.Code != 403 || m.id != "record" {
+		t.Fatal(rec.Code)
+	}
 	rec = sfuRequest(viewer.Routes(), "GET", "/api/sfu/diagnostics", "", "")
 	if rec.Code != 403 {
 		t.Fatal("unexpected diagnostics access", rec.Code)

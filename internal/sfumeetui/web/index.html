@@ -174,6 +174,7 @@
           </div>
         </form>
 
+        <button type="button" id="review-pending" hidden aria-live="polite"></button>
         <div id="tiles" class="call tiles"></div>
         <div id="refresh-notice" class="notice" hidden>
           房间音轨已变化。
@@ -230,6 +231,7 @@
             <section id="approval-queue">
               <h3>入会申请</h3>
               <p id="invite-queue-status" role="status"></p>
+              <p id="decision-status" role="status"></p>
               <div id="invite-pending"></div>
             </section>
           </div>
@@ -287,16 +289,29 @@
             </dl>
           </details>
         </div>
-        <section id="panel-center" class="fields" hidden>
+        <section id="panel-center" data-entry="home" class="fields" hidden>
+          <div class="home-actions">
+            <button id="center-create" type="button" class="primary">创建会议</button>
+            <button id="center-prepare" type="button">选择房间与设备</button>
+            <button id="center-refresh" type="button">刷新</button>
+          </div>
           <form id="center-code" class="field-row">
             <input aria-label="邀请链接或邀请码" autocomplete="off" placeholder="邀请链接或邀请码" required>
             <button type="submit">核对邀请</button>
           </form>
-          <button id="center-create" type="button" class="primary">创建会议</button>
           <h3>正在进行</h3>
           <div id="center-live"></div>
           <h3>最近会议</h3>
-          <p>最近 50 场已结束会议。录像保留时间沿用 NVR 存储设置。</p>
+          <div class="home-actions">
+            <input type="search" id="history-filter" placeholder="在本页搜索标题、房间或日期" aria-label="在本页搜索会议">
+            <label class="check"><input type="checkbox" id="history-recorded">有录制记录</label>
+          </div>
+          <p>录像保留时间沿用 NVR 存储设置。删除摘要不会删除录像。</p>
+          <div class="home-actions">
+            <button type="button" id="history-prev">上一页</button>
+            <span id="history-page" role="status"></span>
+            <button type="button" id="history-next">下一页</button>
+          </div>
           <div id="center-history"></div>
         </section>
         <section id="panel-recording" class="fields" hidden>

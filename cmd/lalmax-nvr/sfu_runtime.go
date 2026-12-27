@@ -370,6 +370,14 @@ func newNVRSFURuntime(a *App) (*nvrSFURuntime, error) {
 	if err != nil {
 		return nil, err
 	}
+	if a.db != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		err := a.db.RecoverMeetHistory(ctx)
+		cancel()
+		if err != nil {
+			slog.Warn("recover Meet history", "error", err)
+		}
+	}
 	policy := &nvrSFUPolicy{history: &meetAttendance{db: a.db}, app: a, generation: room.Snapshot().Generation, rooms: rooms, invites: sfuinvite.New()}
 	roomAdmin := newNVRSFURoomAdmin(rooms, room, policy)
 	outputs := &nvrSFUOutputs{current: embedded.Server}
