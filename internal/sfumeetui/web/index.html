@@ -196,11 +196,13 @@
           </button>
         </div>
         <div id="panel-invites" class="fields" hidden>
-          <section>
-            <h3>入会申请</h3>
-            <p id="invite-queue-status" role="status"></p>
-            <div id="invite-pending"></div>
-          </section>
+          <div id="invitation-queue">
+            <section id="approval-queue">
+              <h3>入会申请</h3>
+              <p id="invite-queue-status" role="status"></p>
+              <div id="invite-pending"></div>
+            </section>
+          </div>
           <section>
             <label for="invite-minutes">邀请有效期</label>
             <div class="field-row">
@@ -243,6 +245,12 @@
           </details>
         </div>
         <div id="panel-tracks" hidden>
+          <div id="member-queue"></div>
+          <section id="roster" hidden>
+            <h3>在线成员</h3>
+            <p id="member-status" role="status"></p>
+            <div id="member-list"></div>
+          </section>
           <h3 id="tracks-title">远端轨道</h3>
           <div id="track-list" aria-live="polite"></div>
           <section id="bridge-panel" class="nvr">
@@ -265,5 +273,15 @@
       </aside>
     </div>
   </main>
+  <dialog id="moderation-dialog" aria-labelledby="moderation-title" aria-describedby="moderation-message">
+    <h2 id="moderation-title"></h2>
+    <p id="moderation-message"></p>
+    <div class="dialog-actions">
+      <button id="moderation-cancel" type="button" autofocus>取消</button>
+      <button id="leave-self" type="button" class="primary">仅自己离开</button>
+      <button id="end-meeting" type="button">结束会议</button>
+      <button id="moderation-confirm" type="button"></button>
+    </div>
+  </dialog>
 </body>
 </html>
