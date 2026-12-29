@@ -10,6 +10,8 @@ mkdir target etc var
 tar -xzf "$archive"
 tar -xzf app.tgz -C target
 test -x target/bin/lalmax-nvr
+test -x target/bin/nvr-ffmpeg
+target/bin/nvr-ffmpeg -version >/dev/null
 target/bin/lalmax-nvr -version
 
 status_stopped() {
@@ -31,7 +33,13 @@ cmd/install_init
 if wizard_nvr_password=short cmd/install_callback; then exit 1; fi
 test ! -e etc/lalmax-nvr.yaml
 pw=$(head -c 24 /dev/urandom | base64)
-wizard_nvr_password="$pw" cmd/install_callback
+if wizard_max_recording_gb=-1 wizard_nvr_password="$pw" cmd/install_callback; then exit 1; fi
+test ! -e etc/lalmax-nvr.yaml
+mkdir etc-custom
+TRIM_PKGETC="$PWD/etc-custom" wizard_max_recording_gb=250 wizard_nvr_password="$pw" cmd/install_callback
+grep -Eq '^ +max_recording_gb: 250$' etc-custom/lalmax-nvr.yaml
+wizard_max_recording_gb="" wizard_nvr_password="$pw" cmd/install_callback
+grep -Eq '^ +max_recording_gb: 100$' etc/lalmax-nvr.yaml
 if grep -Fq "$pw" etc/lalmax-nvr.yaml; then exit 1; fi
 auth="Authorization: Basic $(printf 'admin:%s' "$pw" | base64)"$'\r\n'
 status_stopped

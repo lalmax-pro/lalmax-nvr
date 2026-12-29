@@ -56,6 +56,22 @@ func TestCameraExtrasRoundTrip(t *testing.T) {
 	require.False(t, extrasHasAudioEnabled(`{"name":"cam"}`))
 }
 
+func TestRTSPRetryDefaultAndOptOut(t *testing.T) {
+	cam := config.CameraConfig{Protocol: "rtsp"}
+	applyExtrasToCamera(&cam, cameraExtras{})
+	require.Equal(t, -1, cam.PullRetryNum)
+	for _, n := range []int{-1, 0, 3} {
+		cam.PullRetryNum = n
+		raw, err := marshalCameraExtras(cam)
+		require.NoError(t, err)
+		extras, err := unmarshalCameraExtras(raw)
+		require.NoError(t, err)
+		got := config.CameraConfig{Protocol: "rtsp"}
+		applyExtrasToCamera(&got, extras)
+		require.Equal(t, n, got.PullRetryNum)
+	}
+}
+
 func TestMergeConfigFromRow(t *testing.T) {
 	require.Nil(t, mergeConfigFromRow(CameraRow{}))
 	enabled := true

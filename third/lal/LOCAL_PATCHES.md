@@ -7,6 +7,13 @@ This file records local changes made to `third/lal` for lalmax-nvr.
 
 ## Current patches
 
+### RTSP H.264 access units
+
+- A two-slice RTSP stream reproduced one-frame recordings. When an IDR continuation slice (`first_mb_in_slice > 0`) arrived as a separate sample, the recorder rejected it as an invalid random access unit and closed the segment. Reassemble the picture while the original RTP timestamp, sequence and marker are still available.
+- RTSP ingest groups H.264 slices by RTP timestamp and marker before remuxing. This keeps one picture in one AVCC sample even with mixed single NAL, STAP-A and FU-A packets. The generic unpacker keeps its per-NAL callback.
+- Files include `pkg/rtprtcp/avc_access_unit.go`, `pkg/rtprtcp/rtp_unpacker_avc_hevc.go` and `pkg/rtsp/base_in_session.go`.
+- Run `go test ./pkg/rtprtcp ./pkg/rtsp ./pkg/remux` from this module. When updating lal, also record a two-slice H.264 RTSP source and decode a complete MP4 segment to check for premature splits.
+
 ### Audio conversion and clocks
 
 - `pkg/audiopipe` uses go-audiokit v0.2.0 for G.711 to AAC-LC and AAC to Opus. It owns resampling, priming, timestamp unwrapping, gap handling and sample clocks. The default policy is disabled.

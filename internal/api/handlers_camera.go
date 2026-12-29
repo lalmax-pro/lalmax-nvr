@@ -295,6 +295,7 @@ var validProtocols = map[string]bool{
 
 func (h *Handler) handleCreateCamera(w http.ResponseWriter, r *http.Request) {
 	var body struct {
+		PullRetryNum    *int                         `json:"pull_retry_num"`
 		Name            string                       `json:"name"`
 		Protocol        string                       `json:"protocol"`
 		URL             string                       `json:"url"`
@@ -432,6 +433,16 @@ func (h *Handler) handleCreateCamera(w http.ResponseWriter, r *http.Request) {
 		cam.Enabled = *body.Enabled
 	} else {
 		cam.Enabled = true
+	}
+	if proto == "rtsp" || proto == "onvif" {
+		cam.PullRetryNum = -1
+		if body.PullRetryNum != nil {
+			if *body.PullRetryNum < -1 {
+				writeError(w, http.StatusBadRequest, "pull_retry_num must be -1 or non-negative")
+				return
+			}
+			cam.PullRetryNum = *body.PullRetryNum
+		}
 	}
 	if body.AudioEnabled != nil {
 		cam.AudioEnabled = *body.AudioEnabled

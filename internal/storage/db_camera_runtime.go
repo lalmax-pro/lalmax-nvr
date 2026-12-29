@@ -400,6 +400,7 @@ func listCameraConfigs(ctx context.Context, query func(context.Context, string, 
 				config.ApplyCameraAudioDefault(&cam)
 			}
 		} else {
+			applyExtrasToCamera(&cam, cameraExtras{})
 			config.ApplyCameraAudioDefault(&cam)
 		}
 		row := CameraRow{

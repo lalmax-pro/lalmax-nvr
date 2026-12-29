@@ -79,6 +79,10 @@ for arch in "$@"; do
     esac
     sed -e "s/^platform = .*/platform = $platform/" -e "s/^version = .*/version = $version/" \
         "$here/manifest" > "$stage/manifest"
+    tool=$(bash "$here/snapshot-tool.sh" "$arch")
+    cp "$tool/nvr-ffmpeg" "$stage/app/bin/"
+    cp "$tool/ffmpeg-LGPL-2.1.txt" "$here/snapshot-tool.sh" "$stage/app/licenses/"
+    cp "$tool/../../ffmpeg-8.1.4.tar.xz" "$stage/app/licenses/"
     CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -trimpath -buildvcs=false \
         -ldflags "-s -w -X main.appVersion=$version" \
         -o "$stage/app/bin/lalmax-nvr" ./cmd/lalmax-nvr

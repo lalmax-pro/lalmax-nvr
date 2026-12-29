@@ -185,6 +185,18 @@ func (h *Handler) fetchONVIFSnapshot(ctx context.Context, cameraID string, cam *
 }
 
 func (h *Handler) resolveSnapshotFFmpegPath() (string, error) {
+	if h.config == nil || h.config.Transcoding.FFmpegPath == "" {
+		if path := os.Getenv("NVR_SNAPSHOT_FFMPEG"); filepath.IsAbs(path) {
+			if tool, err := exec.LookPath(path); err == nil {
+				return tool, nil
+			}
+		}
+	}
+	return h.resolveFFmpegPath()
+}
+
+// Audio conversion must never use the snapshot-only build.
+func (h *Handler) resolveFFmpegPath() (string, error) {
 	name := "ffmpeg"
 	if h.config != nil && h.config.Transcoding.FFmpegPath != "" {
 		name = h.config.Transcoding.FFmpegPath

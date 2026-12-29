@@ -36,6 +36,7 @@ start() {
     running && return 0
     [[ -x "$bin" && -s "$config" ]] || fail '程序或配置缺失，请检查安装日志。'
     cd "$TRIM_PKGVAR" || fail '无法访问应用数据目录。'
+    export NVR_SNAPSHOT_FFMPEG="$TRIM_APPDEST/bin/nvr-ffmpeg"
     export NVR_DATA_DIR="$TRIM_PKGVAR/data" NVR_JT1078_DEFAULT=off
     if (echo >/dev/tcp/127.0.0.1/9090) 2>/dev/null; then
         fail '9090 端口已占用，请先停止冲突的服务。'

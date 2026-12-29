@@ -2533,13 +2533,19 @@ func (cm *CameraManager) startMediaPullLocked(ctx context.Context, cam config.Ca
 			return storage.ErrCameraStreamBindingChanged
 		}
 	}
+	// Camera-managed retries must record every new session ID. A retry
+	// hidden inside the engine would make StopCamera target the old pull.
+	retries := cam.PullRetryNum
+	if managedRTSPRetry(cam) {
+		retries = 0
+	}
 	session, err := cm.mediaEngine.StartPull(ctx, media.StartPullRequest{
 		StreamID:       stream,
 		AppName:        "live",
 		SourceURL:      sourceURL,
 		Transport:      cameraRTSPTransport(cam),
-		RetryForever:   cam.PullRetryNum < 0,
-		PullRetryNum:   cam.PullRetryNum,
+		RetryForever:   retries < 0,
+		PullRetryNum:   retries,
 		AutoStopNoView: autoStopNoView,
 	})
 	if err != nil {
