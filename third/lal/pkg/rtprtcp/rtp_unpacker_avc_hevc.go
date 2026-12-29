@@ -21,6 +21,7 @@ type RtpUnpackerAvcHevc struct {
 	payloadType base.AvPacketPt
 	clockRate   int
 	onAvPacket  OnAvPacket
+	accessUnits *avcAccessUnits
 }
 
 func NewRtpUnpackerAvcHevc(payloadType base.AvPacketPt, clockRate int, onAvPacket OnAvPacket) *RtpUnpackerAvcHevc {
@@ -58,7 +59,7 @@ func (unpacker *RtpUnpackerAvcHevc) TryUnpackOne(list *RtpPacketList) (unpackedF
 
 		list.Head.Next = first.Next
 		list.Size--
-		unpacker.onAvPacket(pkt)
+		unpacker.emit(pkt, first.Packet.Header, first.Packet.Header)
 		return true, first.Packet.Header.Seq
 
 	case PositionTypeStapa, PositionTypeAp:
@@ -103,7 +104,7 @@ func (unpacker *RtpUnpackerAvcHevc) TryUnpackOne(list *RtpPacketList) (unpackedF
 
 		list.Head.Next = first.Next
 		list.Size--
-		unpacker.onAvPacket(pkt)
+		unpacker.emit(pkt, first.Packet.Header, first.Packet.Header)
 
 		return true, first.Packet.Header.Seq
 
@@ -114,7 +115,7 @@ func (unpacker *RtpUnpackerAvcHevc) TryUnpackOne(list *RtpPacketList) (unpackedF
 			if prev == nil || p == nil {
 				return false, 0
 			}
-			if SubSeq(p.Packet.Header.Seq, prev.Packet.Header.Seq) != 1 {
+			if p.Packet.Header.Timestamp != first.Packet.Header.Timestamp || SubSeq(p.Packet.Header.Seq, prev.Packet.Header.Seq) != 1 {
 				return false, 0
 			}
 
@@ -191,7 +192,7 @@ func (unpacker *RtpUnpackerAvcHevc) TryUnpackOne(list *RtpPacketList) (unpackedF
 
 				list.Head.Next = p.Next
 				list.Size -= packetCount
-				unpacker.onAvPacket(pkt)
+				unpacker.emit(pkt, first.Packet.Header, p.Packet.Header)
 
 				return true, p.Packet.Header.Seq
 			} else {

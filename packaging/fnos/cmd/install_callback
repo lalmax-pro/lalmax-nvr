@@ -1,0 +1,29 @@
+#!/bin/bash
+set -eu -o pipefail
+umask 077
+
+config="${TRIM_PKGETC:?}/lalmax-nvr.yaml"
+data="${TRIM_PKGVAR:?}/data"
+[[ ! -e "$config" ]] || exit 0
+
+fail() {
+    echo "$1" > "${TRIM_TEMP_LOGFILE:-/dev/stderr}"
+    exit 1
+}
+
+password=${wizard_nvr_password:-}
+unset wizard_nvr_password
+export LC_ALL=C
+if (( ${#password} < 8 || ${#password} > 72 )) || [[ "$password" == *[$'\r\n']* ]]; then
+    fail '管理员密码应为 8 至 72 个 UTF-8 字节，不能包含换行。'
+fi
+
+limit=${wizard_max_recording_gb:-100}
+if [[ ! "$limit" =~ ^[1-9][0-9]{0,6}$ ]]; then
+    fail '录像容量上限应为 1 到 9999999 之间的整数，单位 GB。'
+fi
+
+mkdir -p "$TRIM_PKGETC" "$data" || fail '应用的配置或数据目录不可写。'
+printf '%s\n' "$password" | "${TRIM_APPDEST:?}/bin/lalmax-nvr" init \
+    --config "$config" --data-dir "$data" --password-stdin --disable-file-services --max-recording-gb "$limit" \
+    >/dev/null || fail '无法初始化录像机，请检查安装架构和应用目录写入权限。'

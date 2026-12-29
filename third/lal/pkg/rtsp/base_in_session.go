@@ -121,7 +121,14 @@ func (session *BaseInSession) InitWithSdp(sdpCtx sdp.LogicContext) {
 		Log.Warnf("[%s] audio unpacker not support for this type yet. logicCtx=%+v", session.UniqueKey(), session.sdpCtx)
 	}
 	if session.sdpCtx.IsVideoUnpackable() {
-		session.videoUnpacker = rtprtcp.DefaultRtpUnpackerFactory(session.sdpCtx.GetVideoPayloadTypeBase(), session.sdpCtx.VideoClockRate, unpackerItemMaxSize, session.onAvPacketUnpacked)
+		if session.sdpCtx.GetVideoPayloadTypeBase() == base.AvPacketPtAvc {
+			// lalmax-nvr: keep a multi-slice IDR in one sample. A separate
+			// continuation slice looks like an invalid keyframe to the recorder
+			// and closes the segment early. See LOCAL_PATCHES.md.
+			session.videoUnpacker = rtprtcp.NewAVCAccessUnitUnpacker(session.sdpCtx.VideoClockRate, unpackerItemMaxSize, session.onAvPacketUnpacked)
+		} else {
+			session.videoUnpacker = rtprtcp.DefaultRtpUnpackerFactory(session.sdpCtx.GetVideoPayloadTypeBase(), session.sdpCtx.VideoClockRate, unpackerItemMaxSize, session.onAvPacketUnpacked)
+		}
 	} else {
 		Log.Warnf("[%s] video unpacker not support this type yet. logicCtx=%+v", session.UniqueKey(), session.sdpCtx)
 	}

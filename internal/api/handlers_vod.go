@@ -32,7 +32,7 @@ func (h *Handler) encodedVODSource(info *merge.SegmentInfo, path string) (string
 	if !info.G711 && !info.G726 {
 		return "", "", vod.ErrUnsupportedAudio
 	}
-	ffmpeg, err := h.resolveSnapshotFFmpegPath()
+	ffmpeg, err := h.resolveFFmpegPath()
 	if err != nil {
 		return "", "", err
 	}

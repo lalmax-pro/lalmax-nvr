@@ -17,7 +17,7 @@ type cameraExtras struct {
 	SampleInterval       int                           `json:"sample_interval,omitempty"`
 	HLSMaxFPS            int                           `json:"hls_max_fps,omitempty"`
 	FrameWatchdogTimeout string                        `json:"frame_watchdog_timeout,omitempty"`
-	PullRetryNum         int                           `json:"pull_retry_num,omitempty"`
+	PullRetryNum         *int                          `json:"pull_retry_num,omitempty"`
 	DID                  string                        `json:"did,omitempty"`
 	Vendor               string                        `json:"vendor,omitempty"`
 	SourceType           string                        `json:"source_type,omitempty"`
@@ -39,7 +39,7 @@ func extrasFromCameraConfig(cam config.CameraConfig) cameraExtras {
 		SampleInterval:       cam.SampleInterval,
 		HLSMaxFPS:            cam.HLSMaxFPS,
 		FrameWatchdogTimeout: cam.FrameWatchdogTimeout,
-		PullRetryNum:         cam.PullRetryNum,
+		PullRetryNum:         &cam.PullRetryNum,
 		DID:                  cam.DID,
 		Vendor:               cam.Vendor,
 		SourceType:           cam.SourceType,
@@ -69,7 +69,12 @@ func applyExtrasToCamera(cam *config.CameraConfig, extras cameraExtras) {
 	cam.SampleInterval = extras.SampleInterval
 	cam.HLSMaxFPS = extras.HLSMaxFPS
 	cam.FrameWatchdogTimeout = extras.FrameWatchdogTimeout
-	cam.PullRetryNum = extras.PullRetryNum
+	if extras.PullRetryNum != nil {
+		cam.PullRetryNum = *extras.PullRetryNum
+	} else if cam.Protocol == "rtsp" || cam.Protocol == "onvif" {
+		// Earlier versions omitted the retry field on API-created cameras.
+		cam.PullRetryNum = -1
+	}
 	cam.DID = extras.DID
 	cam.Vendor = extras.Vendor
 	cam.SourceType = extras.SourceType

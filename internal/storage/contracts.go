@@ -162,6 +162,8 @@ type WebDAVRepository interface {
 
 // CleanupRepository exposes retention cleanup and recovery operations.
 type CleanupRepository interface {
+	RecordingBytes(ctx context.Context) (int64, error)
+	DeleteQuotaRecording(ctx context.Context, rec model.Recording, unlink func() error) (bool, error)
 	CountRecordings(ctx context.Context) (int, error)
 	ListCameras(ctx context.Context) ([]CameraRow, error)
 	ListExpiredRecordingsByCamera(ctx context.Context, cameraID string, retentionDays int) ([]model.Recording, error)

@@ -411,10 +411,12 @@ export async function setupApi(
   password: string,
   language?: string,
   dataDir?: string,
+  maxRecordingGB?: number,
 ): Promise<SetupResponse> {
-  const body: Record<string, string> = { username, password };
+  const body: Record<string, string | number> = { username, password };
   if (language) body.language = language;
   if (dataDir) body.data_dir = dataDir;
+  if (maxRecordingGB !== undefined) body.max_recording_gb = maxRecordingGB;
 
   const response = await fetch('/api/setup', {
     method: 'POST',

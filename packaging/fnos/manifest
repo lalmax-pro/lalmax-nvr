@@ -1,0 +1,14 @@
+appname = lalmax-nvr
+version = 1.0.7-5
+display_name = lalmax-nvr
+desc = <b>把飞牛 NAS 变成多路网络录像机</b><br>录像保存在 NAS 上，在浏览器中即可查看家中、店铺或办公室的实时画面和历史录像。<br><br><b>预览与抓图　</b>支持 RTSP 接入和 ONVIF 设备发现，可同时预览多路画面并抓图。<br><b>录像与回放　</b>按需设置全天或分时录像，按时间轴回看、导出片段或锁定重要录像。<br><b>循环存储　　</b>新装时容量留空默认 100 GB，超限后优先清理最旧的未锁定录像。<br><br><b>首次使用　　</b>用 admin 和安装时设置的密码登录，添加摄像头后启用录像计划。
+platform = x86
+source = thirdparty
+maintainer = lalmax-pro
+maintainer_url = https://github.com/lalmax-pro/lalmax-nvr
+distributor = lalmax-pro
+desktop_uidir = ui
+desktop_applaunchname = lalmax-nvr.Application
+ctl_stop = true
+service_port = 9090
+checkport = true

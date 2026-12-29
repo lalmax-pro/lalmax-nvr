@@ -891,6 +891,13 @@ func patchLalmaxConfig(path string, rtmpEnabled, srtEnabled bool, rtmpAddr, srtA
 	return os.Rename(tmp, path)
 }
 
+// Allow packaged deployments to opt out of opening vehicle ingest ports on
+// first launch. An explicit section in the user's JSON always takes priority.
+func defaultJT1078Config() map[string]any {
+	enabled := os.Getenv("NVR_JT1078_DEFAULT") != "off"
+	return map[string]any{"enable": enabled, "addr": ":1078", "udp_enable": enabled}
+}
+
 // ensureJT1078Config adds a default jt1078_config section when the existing
 // lalmax JSON does not already have one. User-defined values are left intact.
 func ensureJT1078Config(path string) error {
@@ -914,7 +921,7 @@ func ensureJT1078Config(path string) error {
 		return nil
 	}
 
-	patchedJT, err := json.Marshal(map[string]any{"enable": true, "addr": ":1078", "udp_enable": true})
+	patchedJT, err := json.Marshal(defaultJT1078Config())
 	if err != nil {
 		return fmt.Errorf("marshal jt1078 config: %w", err)
 	}
@@ -1200,7 +1207,7 @@ func embeddedConfigJSON(cfg EmbeddedLalmaxConfig) ([]byte, error) {
 				"enable_https":     false,
 			},
 			"srt_config":    map[string]any{"enable": cfg.SRTEnabled, "addr": srtAddr},
-			"jt1078_config": map[string]any{"enable": true, "addr": ":1078", "udp_enable": true},
+			"jt1078_config": defaultJT1078Config(),
 			"rtc_config": map[string]any{
 				"enable":           true,
 				"ice_udp_mux_port": 4888,

@@ -10,6 +10,7 @@
 
   let username = $state('admin');
   let dataDir = $state('');
+  let maxRecordingGB = $state<number | undefined>();
   let password = $state('');
   let confirmPassword = $state('');
   let showPassword = $state(false);
@@ -148,6 +149,11 @@
   }
 
   async function handleSubmit() {
+    const limit = maxRecordingGB ?? 100;
+    if (!Number.isInteger(limit) || limit < 1 || limit > 9999999) {
+      error = t('setup.limitError');
+      return;
+    }
     validateDataDir();
     validateUsername();
     validatePassword();
@@ -159,7 +165,7 @@
 
     try {
       setLang(language);
-      const res = await setupApi(username, password, language, dataDir.trim());
+      const res = await setupApi(username, password, language, dataDir.trim(), limit);
 
       // Decode token to get credentials and store them
       const decoded = atob(res.token);
@@ -255,6 +261,13 @@
         {#if errors.dataDir}
           <p class="th-color-danger text-xs mt-1">{errors.dataDir}</p>
         {/if}
+      </div>
+
+      <div>
+        <label for="setup-recording-limit" class="input-label">{t('setup.recordingLimit')}</label>
+        <input id="setup-recording-limit" type="number" class="input" min="1" max="9999999"
+          step="1" bind:value={maxRecordingGB} disabled={loading} aria-describedby="setup-limit-hint" />
+        <p id="setup-limit-hint" class="text-xs th-text-tertiary mt-1">{t('setup.limitHint')}</p>
       </div>
 
       <!-- Username -->

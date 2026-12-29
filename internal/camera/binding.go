@@ -203,6 +203,8 @@ func (cm *CameraManager) applyBoundRecorderHeld(ctx context.Context, cameraID st
 func (cm *CameraManager) RunBindingReconciler(ctx context.Context) {
 	ticker := time.NewTicker(bindingRetryTick)
 	defer ticker.Stop()
+	relay := time.NewTicker(5 * time.Second)
+	defer relay.Stop()
 	audit := time.NewTicker(30 * time.Second)
 	defer audit.Stop()
 	cm.auditBindings(ctx)
@@ -210,6 +212,8 @@ func (cm *CameraManager) RunBindingReconciler(ctx context.Context) {
 		select {
 		case <-ctx.Done():
 			return
+		case <-relay.C:
+			cm.reconcileRTSPPulls(ctx)
 		case <-audit.C:
 			cm.auditBindings(ctx)
 		case now := <-ticker.C:

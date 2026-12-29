@@ -1,0 +1,54 @@
+name: fnOS native test packages
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Package version (X.Y.Z or X.Y.Z-N, defaults to packaging/fnos/manifest)
+        type: string
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: 0.16.0
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y imagemagick rsync
+          cd "$RUNNER_TEMP"
+          curl --fail --location --retry 3 https://static2.fnnas.com/fnpack/fnpack-1.3.4-linux-amd64 -o fnpack
+          echo 'f1c8579c161b4dea79cbe193343a32a52b238a77312c73ade7672880408a0269  fnpack' | sha256sum --check
+          chmod +x fnpack
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+      - name: Build unsigned packages without developer credentials
+        env:
+          VERSION: ${{ inputs.version }}
+        run: ./packaging/fnos/build.sh --nosign
+      - name: Check hashes and exercise the x86 package
+        run: |
+          (cd dist/fnos && sha256sum -c *.sha256)
+          docker run --rm --network none --cap-drop ALL --user 1000:1000 \
+            -v "$PWD/dist/fnos:/packages:ro" -v "$PWD/packaging/fnos/smoke.sh:/smoke.sh:ro" \
+            debian:bookworm-slim bash -c 'bash /smoke.sh /packages/*-x86-unsigned.fpk'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fnos-unsigned
+          path: dist/fnos/
+          if-no-files-found: error

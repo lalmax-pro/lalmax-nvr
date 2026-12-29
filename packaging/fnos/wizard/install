@@ -1,0 +1,32 @@
+[
+  {
+    "stepTitle": "设置管理员与录像容量",
+    "items": [
+      {
+        "type": "tips",
+        "helpText": "账号为 admin，独立于飞牛账号。请在可信局域网内通过 HTTP 9090 端口访问。配置、数据库与录像保存到应用私有存储，默认保留录像 30 天，磁盘使用率达到 95% 时会触发清理。保留原配置重装时沿用原密码。"
+      },
+      {
+        "type": "password",
+        "field": "wizard_nvr_password",
+        "label": "管理员密码",
+        "rules": [
+          { "required": true, "message": "请输入管理员密码" },
+          { "pattern": "^.{8,72}$", "message": "请输入至少 8 个字符，最多 72 个 UTF-8 字节" }
+        ]
+      },
+      {
+        "type": "text",
+        "field": "wizard_max_recording_gb",
+        "label": "录像容量上限（GB，留空默认 100 GB）",
+        "rules": [
+          { "pattern": "^([1-9][0-9]{0,6})?$", "message": "请填写 1 到 9999999 之间的整数，或留空使用 100 GB" }
+        ]
+      },
+      {
+        "type": "tips",
+        "helpText": "所有摄像头共用额度。每 30 秒检查一次，超限时从最早结束的录像开始删除。锁定录像占用额度但不会被覆盖，归档录像单独保留。保留原配置重装时沿用原上限。"
+      }
+    ]
+  }
+]

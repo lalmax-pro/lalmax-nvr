@@ -19,10 +19,11 @@ import (
 
 // setupRequest is the JSON body for POST /api/setup.
 type setupRequest struct {
-	Username string `json:"username"`
-	Password string `json:"password"`
-	Language string `json:"language,omitempty"`
-	DataDir  string `json:"data_dir,omitempty"`
+	MaxRecordingGB int64  `json:"max_recording_gb,omitempty"`
+	Username       string `json:"username"`
+	Password       string `json:"password"`
+	Language       string `json:"language,omitempty"`
+	DataDir        string `json:"data_dir,omitempty"`
 }
 
 // validateSetupDataDir validates and prepares a server-side data directory.
@@ -86,6 +87,11 @@ func (h *Handler) handleSetup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if err := config.ValidateRecordingLimit(req.MaxRecordingGB); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
 	// Validate username
 	if strings.TrimSpace(req.Username) == "" {
 		writeError(w, http.StatusBadRequest, "username is required")
@@ -123,7 +129,7 @@ func (h *Handler) handleSetup(w http.ResponseWriter, r *http.Request) {
 		Storage: config.StorageConfig{RootDir: dataDir, SegmentDuration: "30s"},
 		Auth:    config.AuthConfig{Username: req.Username, PasswordHash: hash},
 		Cameras: []config.CameraConfig{},
-		Cleanup: config.CleanupConfig{RetentionDays: 30, CheckInterval: "1h", DiskThresholdPercent: 95},
+		Cleanup: config.CleanupConfig{MaxRecordingGB: req.MaxRecordingGB, RetentionDays: 30, CheckInterval: "1h", DiskThresholdPercent: 95},
 		FTP:     config.FTPConfig{Port: 2121, PassivePortRange: "2122-2140"},
 		WebDAV:  config.WebDAVConfig{PathPrefix: "/dav"},
 		Observability: config.ObservabilityConfig{
@@ -166,6 +172,7 @@ func (h *Handler) handleSetup(w http.ResponseWriter, r *http.Request) {
 	h.config.Auth.Username = req.Username
 	h.config.Auth.PasswordHash = hash
 	h.config.Storage.RootDir = dataDir
+	h.config.Cleanup.MaxRecordingGB = req.MaxRecordingGB
 
 	// Create super_admin user in the users table
 	now := time.Now().UTC()

@@ -160,7 +160,7 @@ webdav:
 | `audio_enabled` | YAML 加载时支持的 H.264/H.265 设备默认开启；JPEG/MJPEG 强制不支持 |
 | `sample_interval/hls_max_fps` | MJPEG 采样和 HLS 帧率相关控制 |
 | `frame_watchdog_timeout` | 可选帧看门狗时长 |
-| `pull_retry_num` | `-1` 持续、0 不额外重试、正数为限定次数；具体来源默认可能不同 |
+| `pull_retry_num` | `-1` 持续重试，`0` 不额外重试，正数为限定次数。API 新建 RTSP 或 ONVIF 摄像头时默认 `-1`，手动停止后不会自动重连 |
 | `merge` / `health_overrides` | 设备级非零覆盖 |
 | `adaptive.timelapse_interval` | 自适应平静期 IDR 间隔，默认 30s，有效实现限制 5s–10m |
 | `timelapse` | 可选延时摄影：interval、output_fps、video_codec、delete_original |
@@ -173,6 +173,7 @@ webdav:
 | 字段 | 默认值 | 启动/行为约束 |
 |------|--------|---------------|
 | `cleanup.retention_days` | 30 | `1–3650`；0 会回退默认，不表示永久 |
+| `cleanup.max_recording_gb` | 旧配置省略或 0 时关闭，飞牛和 Web 首次安装留空使用 100 GB | 所有摄像头共用，单位为十进制 GB。启动时和运行中约每 30 秒按结束时间清理超额录像。锁定录像计入容量但不会被覆盖，归档和未完成录像不计入。修改后重启生效。 |
 | `cleanup.check_interval` | `1h` | 清理周期 |
 | `cleanup.disk_threshold_percent` | 95 | `50–99`；超过阈值触发最早录像清理 |
 | `merge.enabled` | false | 合并总开关 |

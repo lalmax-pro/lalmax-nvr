@@ -1,0 +1,67 @@
+#!/bin/bash
+set -u
+umask 077
+unset wizard_nvr_password
+
+bin="${TRIM_APPDEST:?}/bin/lalmax-nvr"
+config="${TRIM_PKGETC:?}/lalmax-nvr.yaml"
+pidfile="${TRIM_PKGVAR:?}/lalmax-nvr.pid"
+log="$TRIM_PKGVAR/lalmax-nvr.log"
+
+fail() {
+    echo "$1" > "${TRIM_TEMP_LOGFILE:-/dev/stderr}"
+    exit 1
+}
+
+# Never stop a different process if Linux has reused a stale PID.
+running() {
+    [[ -s "$pidfile" ]] || return 1
+    read -r pid < "$pidfile" || return 1
+    [[ "$pid" =~ ^[1-9][0-9]*$ && "/proc/$pid/exe" -ef "$bin" ]]
+}
+
+stop() {
+    if running; then
+        kill -TERM "$pid" 2>/dev/null || ! running || fail '无法停止录像机进程。'
+        for ((i=0; i<60; i++)); do
+            running || break
+            sleep 1
+        done
+        ! running || fail '录像机正在结束写盘，请稍后再次停止。'
+    fi
+    rm -f "$pidfile"
+}
+
+start() {
+    running && return 0
+    [[ -x "$bin" && -s "$config" ]] || fail '程序或配置缺失，请检查安装日志。'
+    cd "$TRIM_PKGVAR" || fail '无法访问应用数据目录。'
+    export NVR_SNAPSHOT_FFMPEG="$TRIM_APPDEST/bin/nvr-ffmpeg"
+    export NVR_DATA_DIR="$TRIM_PKGVAR/data" NVR_JT1078_DEFAULT=off
+    if (echo >/dev/tcp/127.0.0.1/9090) 2>/dev/null; then
+        fail '9090 端口已占用，请先停止冲突的服务。'
+    fi
+    nohup "$bin" -config "$config" </dev/null >>"$log" 2>&1 9>&- &
+    pid=$!
+    if ! echo "$pid" > "$pidfile"; then
+        kill -TERM "$pid"
+        fail '无法写入录像机进程号。'
+    fi
+    for ((i=0; i<30; i++)); do
+        sleep 1
+        running || break
+        "$bin" health --ready >/dev/null 2>&1 && running && return 0
+    done
+    stop
+    fail "录像机未就绪，请检查磁盘空间、媒体端口和日志 $log"
+}
+
+case "${1:-}" in
+    status) running || exit 3 ;;
+    start|stop)
+        exec 9>"$TRIM_PKGVAR/lalmax-nvr.lock" || fail '无法写入应用运行目录。'
+        flock -w 10 9 || fail '录像机正在启停，请稍后重试。'
+        "$1"
+        ;;
+    *) exit 1 ;;
+esac

@@ -577,6 +577,7 @@ func (h *Handler) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 	values := map[string]any{
 		"media": map[string]any{"audio_transcode": h.config.Media.AudioTranscode},
 		"cleanup": map[string]any{
+			"max_recording_gb":       h.config.Cleanup.MaxRecordingGB,
 			"retention_days":         h.config.Cleanup.RetentionDays,
 			"check_interval":         h.config.Cleanup.CheckInterval,
 			"disk_threshold_percent": h.config.Cleanup.DiskThresholdPercent,
