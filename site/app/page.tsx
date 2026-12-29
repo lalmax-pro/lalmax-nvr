@@ -359,6 +359,8 @@ export default function Home() {
         </a>
         <a href={wikiUrl} target="_blank" rel="noreferrer">技术知识库</a>
         <a href={`${basePath}/docs/`}>API 文档</a>
+        <a href={`${basePath}/terms/`}>用户协议</a>
+        <a href={`${basePath}/privacy/`}>隐私政策</a>
         <span>Built on the lal / lalmax media stack</span>
         <span>© {new Date().getFullYear()} lalmax-nvr</span>
       </footer>
