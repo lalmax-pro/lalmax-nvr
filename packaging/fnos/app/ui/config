@@ -1,0 +1,13 @@
+{
+  ".url": {
+    "lalmax-nvr.Application": {
+      "title": "lalmax-nvr",
+      "icon": "images/icon_{0}.png",
+      "type": "url",
+      "protocol": "http",
+      "port": "9090",
+      "url": "/",
+      "allUsers": false
+    }
+  }
+}

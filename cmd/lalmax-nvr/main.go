@@ -169,8 +169,11 @@ func dockerStorageDir() string {
 
 func cmdHealth() {
 	addr := ":9090"
+	path := "/api/health"
 	for i := 2; i < len(os.Args); i++ {
 		switch os.Args[i] {
+		case "--ready":
+			path = "/api/readyz"
 		case "--addr":
 			i++
 			if i < len(os.Args) {
@@ -191,7 +194,8 @@ func cmdHealth() {
 			}
 		}
 	}
-	resp, err := http.Get("http://localhost" + addr + "/api/health")
+	client := http.Client{Timeout: 3 * time.Second}
+	resp, err := client.Get("http://localhost" + addr + path)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Health check failed: %v\n", err)
 		os.Exit(1)
@@ -206,9 +210,13 @@ func cmdHealth() {
 
 func cmdInit() {
 	var password, dataDir, listenAddr, cfgPath, username string
-	var force bool
+	var force, passwordStdin, disableFileServices bool
 	for i := 2; i < len(os.Args); i++ {
 		switch os.Args[i] {
+		case "--password-stdin":
+			passwordStdin = true
+		case "--disable-file-services":
+			disableFileServices = true
 		case "--password":
 			i++
 			if i < len(os.Args) {
@@ -250,17 +258,23 @@ func cmdInit() {
 	if username == "" {
 		username = "admin"
 	}
+	if passwordStdin && password != "" {
+		fmt.Fprintln(os.Stderr, "Error: use only one password source")
+		os.Exit(1)
+	}
 	if password == "" {
-		stat, _ := os.Stdin.Stat()
-		if (stat.Mode() & os.ModeCharDevice) != 0 {
-			fmt.Print("Enter password: ")
+		stat, err := os.Stdin.Stat()
+		if passwordStdin || (err == nil && stat.Mode()&os.ModeCharDevice != 0) {
+			if !passwordStdin {
+				fmt.Print("Enter password: ")
+			}
 			scanner := bufio.NewScanner(os.Stdin)
 			if scanner.Scan() {
 				password = scanner.Text()
 			}
 		}
 		if password == "" {
-			fmt.Fprintln(os.Stderr, "Error: password is required (use --password or provide via terminal)")
+			fmt.Fprintln(os.Stderr, "Error: password is required (use --password, --password-stdin or provide via terminal)")
 			os.Exit(1)
 		}
 	}
@@ -291,6 +305,10 @@ func cmdInit() {
 		WebDAV:        config.WebDAVConfig{PathPrefix: "/dav"},
 		Observability: config.ObservabilityConfig{LogLevel: "info", LogFormat: "text"},
 		Version:       "1.0",
+	}
+	if disableFileServices {
+		cfg.FTP.Enabled = new(bool)
+		cfg.WebDAV.Enabled = new(bool)
 	}
 	if err := config.Save(cfgPath, &cfg); err != nil {
 		fmt.Fprintf(os.Stderr, "Error saving config: %v\n", err)

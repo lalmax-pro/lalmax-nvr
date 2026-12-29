@@ -166,6 +166,16 @@ func TestEmbeddedRTSPAnonymousOptOutOverridesExistingConfig(t *testing.T) {
 	require.Equal(t, "previous", rtsp["username"], "keep unrelated custom configuration")
 }
 
+func TestEmbeddedConfigJSON_DisableDefaultJT1078(t *testing.T) {
+	t.Setenv("NVR_JT1078_DEFAULT", "off")
+	raw, err := embeddedConfigJSON(EmbeddedLalmaxConfig{})
+	require.NoError(t, err)
+	var parsed map[string]any
+	require.NoError(t, json.Unmarshal(raw, &parsed))
+	jt := parsed["lalmax"].(map[string]any)["jt1078_config"]
+	require.Equal(t, map[string]any{"enable": false, "udp_enable": false, "addr": ":1078"}, jt)
+}
+
 func TestEmbeddedConfigJSON_IncludesJT1078(t *testing.T) {
 	raw, err := embeddedConfigJSON(EmbeddedLalmaxConfig{
 		RTMPPort:    1935,

@@ -27,7 +27,13 @@ func TestMain(m *testing.M) {
 
 func runCLI(t *testing.T, args ...string) (string, error) {
 	t.Helper()
+	return runCLIInput(t, "", args...)
+}
+
+func runCLIInput(t *testing.T, input string, args ...string) (string, error) {
+	t.Helper()
 	cmd := exec.Command(os.Args[0], "-test.run=^$")
+	cmd.Stdin = strings.NewReader(input)
 	cmd.Env = append(os.Environ(),
 		"LALMAX_NVR_TEST_CLI=1",
 		"LALMAX_NVR_TEST_CLI_ARGS="+strings.Join(args, "\x1f"),
@@ -78,6 +84,25 @@ func TestCLIInitValidationAndForce(t *testing.T) {
 	require.NotEmpty(t, cfg.Auth.PasswordHash)
 }
 
+func TestCLIInitStdin(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "nvr.yaml")
+	password := "test $ & special characters"
+	args := []string{"init", "--config", path, "--data-dir", dir, "--password-stdin", "--disable-file-services"}
+	_, err := runCLIInput(t, "", args...)
+	require.Error(t, err)
+	require.NoFileExists(t, path)
+	out, err := runCLIInput(t, password+"\n", args...)
+	require.NoError(t, err, out)
+	require.NotContains(t, out, password)
+	cfg, err := config.Load(path)
+	require.NoError(t, err)
+	require.Empty(t, cfg.Auth.Password)
+	require.NoError(t, bcrypt.CompareHashAndPassword([]byte(cfg.Auth.PasswordHash), []byte(password)))
+	require.False(t, *cfg.FTP.Enabled)
+	require.False(t, *cfg.WebDAV.Enabled)
+}
+
 func TestCLIHealthAndEncryptConfig(t *testing.T) {
 	ok := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/api/health" {
@@ -99,6 +124,9 @@ func TestCLIHealthAndEncryptConfig(t *testing.T) {
 
 	out, err := runCLI(t, "health", "--addr", ":"+portOK)
 	require.NoError(t, err, out)
+	out, err = runCLI(t, "health", "--ready", "--addr", ":"+portOK)
+	require.Error(t, err)
+	require.Contains(t, out, "HTTP 404")
 	out, err = runCLI(t, "health", "--addr", ":"+portFail)
 	require.Error(t, err)
 	require.Contains(t, out, "HTTP 503")

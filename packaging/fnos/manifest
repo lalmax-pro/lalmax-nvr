@@ -1,0 +1,14 @@
+appname = lalmax-nvr
+version = 1.0.7-1
+display_name = lalmax-nvr
+desc = 网络视频录像机。接入局域网 RTSP 摄像头，在浏览器中预览多路画面、设置录像计划并按时间轴回放。请使用安装时设定的 admin 密码登录。
+platform = x86
+source = thirdparty
+maintainer = lalmax-pro
+maintainer_url = https://github.com/lalmax-pro/lalmax-nvr
+distributor = lalmax-pro
+desktop_uidir = ui
+desktop_applaunchname = lalmax-nvr.Application
+ctl_stop = true
+service_port = 9090
+checkport = true
