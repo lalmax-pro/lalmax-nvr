@@ -8,6 +8,8 @@ import (
 
 	"github.com/lalmax-pro/lalmax-nvr/internal/config"
 	"github.com/lalmax-pro/lalmax-nvr/internal/media"
+	"github.com/lalmax-pro/lalmax-nvr/internal/model"
+	"github.com/lalmax-pro/lalmax-nvr/internal/recorder"
 	"github.com/stretchr/testify/require"
 )
 
@@ -54,4 +56,18 @@ func TestRTSPRetryOwnedPull(t *testing.T) {
 	require.Equal(t, []string{"local:2"}, e.stopPulls)
 	cm.reconcileRTSPPulls(ctx)
 	require.Len(t, e.startPulls, 2, "operator stop must persist")
+}
+
+func TestHealthStatusesDistinguishRetryFromStop(t *testing.T) {
+	cam := config.CameraConfig{ID: "cam", Enabled: true, Protocol: "rtsp", Encoding: "h264", StreamID: "bound", PullRetryNum: -1}
+	cm := cam2NewManager(&config.Config{Cameras: []config.CameraConfig{cam}})
+	cm.SetGroupWriter(recorder.NewGroupWriter(nil, nil, nil, nil, 0))
+	cm.pullSessions.Store([2]string{cam.ID, "old"}, "stale")
+	require.Equal(t, model.StatusStopped, cm.HealthStatuses()[cam.ID])
+	key := [2]string{cam.ID, cam.StreamID}
+	cm.pullSessions.Store(key, "active")
+	require.Equal(t, model.StatusReconnecting, cm.HealthStatuses()[cam.ID])
+	require.NotContains(t, cm.Status(), cam.ID)
+	cm.pullSessions.Delete(key)
+	require.Equal(t, model.StatusStopped, cm.HealthStatuses()[cam.ID])
 }

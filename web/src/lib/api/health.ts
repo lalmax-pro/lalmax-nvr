@@ -30,9 +30,10 @@ export interface HealthEvent {
 // Camera health status
 export interface CameraHealth {
   camera_id: string;
-  status: HealthStatus;
-  last_event?: HealthEvent;
-  updated_at: string;
+  latest_status: HealthStatus | 'recording' | 'reconnecting' | 'offline' | 'paused' | 'stopped';
+  latest_event?: string;
+  latest_message?: string;
+  last_event_at?: string;
 }
 
 // API response for health status

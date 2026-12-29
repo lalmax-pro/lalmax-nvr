@@ -367,7 +367,7 @@ func TestHealth_CameraAggregation_EmptyHealth(t *testing.T) {
 	require.Empty(t, body.Cameras.Details)
 }
 
-func TestHealth_CameraAggregation_OfflineStatus(t *testing.T) {
+func TestHealth_CameraAggregation_UnknownAndDisabledAreNotOffline(t *testing.T) {
 	t.Parallel()
 	mgr := &mockHealthManager{
 		allHealth: map[string]*model.CameraHealth{
@@ -377,6 +377,9 @@ func TestHealth_CameraAggregation_OfflineStatus(t *testing.T) {
 	}
 	h := setupHealthHandler(t, mgr)
 
+	// Parallel API tests share a process. Isolate the camera aggregation
+	// from the independent process-wide goroutine alarm.
+	h.goroutineCount = func() int { return 1 }
 	rr := doRequest(t, h.Routes(), "GET", "/api/health/details", nil, "", "")
 	require.Equal(t, http.StatusOK, rr.Code)
 
@@ -387,7 +390,10 @@ func TestHealth_CameraAggregation_OfflineStatus(t *testing.T) {
 	require.Equal(t, 0, body.Cameras.Recording)
 	require.Equal(t, 0, body.Cameras.Reconnecting)
 	require.Equal(t, 0, body.Cameras.Error)
-	require.Equal(t, 2, body.Cameras.Offline)
+	require.Zero(t, body.Cameras.Offline)
+	require.Equal(t, 1, body.Cameras.Unknown)
+	require.Equal(t, 1, body.Cameras.Stopped)
+	require.Equal(t, "ok", body.Status)
 }
 
 // --- /api/health/cameras endpoint tests ---
@@ -659,4 +665,41 @@ func TestStability_Camera_RequiresAuth(t *testing.T) {
 	// With auth → 200
 	rr = doRequest(t, h.Routes(), "GET", "/api/health/stability/cam1", nil, "admin", "password123")
 	require.Equal(t, http.StatusOK, rr.Code)
+}
+
+func TestHealth_EffectiveCameraHealth(t *testing.T) {
+	for _, tc := range []struct {
+		monitor string
+		runtime model.RecorderStatus
+		want    string
+	}{
+		{"", model.StatusRecording, "healthy"},
+		{"unknown", model.StatusRecording, "healthy"},
+		{"warning", model.StatusRecording, "warning"},
+		{"error", model.StatusRecording, "error"},
+		{"", model.StatusReconnecting, "reconnecting"},
+		{"", model.StatusOffline, "offline"},
+		{"", model.StatusPaused, "paused"},
+		{"", model.StatusStopped, "stopped"},
+		{"", "", "unknown"},
+	} {
+		obs := &model.CameraHealth{CameraID: "id", LatestStatus: tc.monitor, LatestEvent: "event"}
+		got := effectiveCameraHealth("id", true, obs, tc.runtime)
+		require.Equal(t, tc.want, got.LatestStatus)
+		require.Equal(t, tc.monitor, obs.LatestStatus)
+		require.Equal(t, "event", got.LatestEvent)
+	}
+	require.Equal(t, "stopped", effectiveCameraHealth("id", false, nil, model.StatusRecording).LatestStatus)
+}
+
+func TestHealth_WithoutMonitorUsesConfiguredCameras(t *testing.T) {
+	h := setupHealthHandler(t, nil)
+	require.NoError(t, h.db.UpsertCamera(t.Context(), "id", "cam", "rtsp", "h264", "rtsp://127.0.0.1/live", "", "", true, "", "", ""))
+	for _, route := range []string{"/api/health/status", "/api/health/cameras", "/api/cameras/id/health"} {
+		rr := doRequest(t, h.Routes(), "GET", route, nil, "", "")
+		require.Equal(t, 200, rr.Code)
+		require.Contains(t, rr.Body.String(), `"latest_status":"unknown"`)
+	}
+	rr := doRequest(t, h.Routes(), "GET", "/api/cameras/missing/health", nil, "", "")
+	require.Equal(t, 404, rr.Code)
 }

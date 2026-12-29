@@ -22,17 +22,37 @@ type HealthManager interface {
 	GetCameraHealth(cameraID string) *model.CameraHealth
 }
 
-// handleGetHealthStatus returns the current health status for all monitored cameras.
 func (h *Handler) handleGetHealthStatus(w http.ResponseWriter, r *http.Request) {
-	if h.healthMgr == nil {
-		writeJSON(w, http.StatusOK, map[string]*model.CameraHealth{})
-		return
+	writeJSON(w, http.StatusOK, h.cameraHealthWithConfiguredCameras(r))
+}
+
+func (h *Handler) cameraRuntimeHealth() map[string]model.RecorderStatus {
+	if h.camMgr == nil {
+		return nil
 	}
-	health := h.healthMgr.GetAllHealth()
-	if health == nil {
-		health = map[string]*model.CameraHealth{}
+	return h.camMgr.HealthStatuses()
+}
+
+// GroupWriter subscriptions bypass the per-recorder health hooks. Fall back
+// to runtime observations without hiding real alerts or mutating monitor data.
+func effectiveCameraHealth(id string, enabled bool, observed *model.CameraHealth, runtime model.RecorderStatus) *model.CameraHealth {
+	result := model.CameraHealth{CameraID: id}
+	if observed != nil {
+		result = *observed
 	}
-	writeJSON(w, http.StatusOK, health)
+	switch {
+	case !enabled:
+		result.LatestStatus = string(model.StatusStopped)
+	case result.LatestStatus != "" && result.LatestStatus != string(model.HealthStatusUnknown):
+		return &result
+	case runtime == model.StatusRecording:
+		result.LatestStatus = string(model.HealthStatusHealthy)
+	case runtime != "":
+		result.LatestStatus = string(runtime)
+	default:
+		result.LatestStatus = string(model.HealthStatusUnknown)
+	}
+	return &result
 }
 
 // handleGetHealthEvents returns paginated health events from the database.
@@ -87,12 +107,22 @@ func (h *Handler) handleGetCameraHealth(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	if h.healthMgr == nil {
-		writeError(w, http.StatusNotFound, "camera not found")
-		return
+	var health *model.CameraHealth
+	if h.healthMgr != nil {
+		health = h.healthMgr.GetCameraHealth(cameraID)
 	}
-
-	health := h.healthMgr.GetCameraHealth(cameraID)
+	if h.db != nil {
+		cam, err := h.db.GetCamera(r.Context(), cameraID)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "failed to load camera")
+			return
+		}
+		if cam != nil && !cam.Archived {
+			health = effectiveCameraHealth(cameraID, cam.Enabled, health, h.cameraRuntimeHealth()[cameraID])
+		} else if health == nil || health.LatestStatus == string(model.HealthStatusUnknown) || cam != nil {
+			health = nil
+		}
+	}
 	if health == nil {
 		writeError(w, http.StatusNotFound, "camera not found")
 		return
