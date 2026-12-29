@@ -282,3 +282,17 @@ func TestEmbeddedLalmax_ApplyHLSConfig_PatchesFileWithoutRestart(t *testing.T) {
 	require.Contains(t, string(data), `"enable": false`)
 	require.False(t, emb.cfg.HLSEnabled)
 }
+
+func TestEmbeddedConfigJSON_DefaultLiveGOPCache(t *testing.T) {
+	raw, err := embeddedConfigJSON(EmbeddedLalmaxConfig{})
+	require.NoError(t, err)
+	var cfg struct {
+		Lalmax struct {
+			Logic struct {
+				GOPs int `json:"gop_cache_num"`
+			} `json:"logic_config"`
+		} `json:"lalmax"`
+	}
+	require.NoError(t, json.Unmarshal(raw, &cfg))
+	require.Equal(t, 1, cfg.Lalmax.Logic.GOPs)
+}

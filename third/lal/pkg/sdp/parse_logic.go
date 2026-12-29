@@ -52,6 +52,11 @@ func (lc *LogicContext) IsPayloadTypeOrigin(t int) bool {
 }
 
 func (lc *LogicContext) IsAudioUnpackable() bool {
+	// lalmax-nvr: absent audio has payload type zero, also the PCMU identifier.
+	// Do not make video-only RTSP streams wait for an audio queue to fill.
+	if !lc.hasAudio {
+		return false
+	}
 	return (lc.audioPayloadTypeBase == base.AvPacketPtAac && lc.Asc != nil) || (lc.audioPayloadTypeBase == base.AvPacketPtG711A) || (lc.audioPayloadTypeBase == base.AvPacketPtG711U) || (lc.audioPayloadTypeBase == base.AvPacketPtOpus)
 }
 
