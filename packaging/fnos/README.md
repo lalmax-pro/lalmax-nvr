@@ -27,14 +27,16 @@
 
 抓图工具通过 [snapshot-tool.sh](snapshot-tool.sh) 从官方 FFmpeg 8.1.4 源码构建。首次构建需要 Zig 0.16.0、GNU Make、curl、tar 和 xz，脚本下载源码并验证 SHA-256。缓存目录默认为 `$HOME/.cache/lalmax-nvr/fnos`，可用 `FN_TOOL_CACHE` 指定目录，用 `FN_JOBS` 调整编译并发数。包内 `licenses/` 包含对应的源码归档、构建脚本和 LGPL 2.1 许可文本。
 
-从仓库根目录执行。使用项目指定的 Go 和 Node 版本，准备 npm、rsync、shasum、macOS 的 sips 或 Linux 的 ImageMagick convert，以及[官方 fnpack](https://developer.fnnas.com/docs/cli/fnpack/) 1.3.4。可用 `FNPACK` 指定可执行文件路径。首次或锁文件变化后执行 `npm --prefix web ci`。
+从仓库根目录执行。使用项目指定的 Go 和 Node 版本，准备 npm、rsync、shasum 和[官方 fnpack](https://developer.fnnas.com/docs/cli/fnpack/) 1.3.4。可用 `FNPACK` 指定可执行文件路径。首次或锁文件变化后执行 `npm --prefix web ci`。
+
+应用中心和桌面共用 [64 像素图标](ICON.PNG) 和 [256 像素图标](ICON_256.PNG)。升级后如果仍显示旧图标，刷新飞牛桌面即可重新加载。应用介绍见 [manifest](manifest)，推流和播放协议的默认开关见[媒体源指南](../../docs/zh/media-sources.md)。
 
 ```bash
 # 证书目录在仓库外，含 developer.key 和 developer.crt
 FN_CERT_DIR=/path/to/certificates ./packaging/fnos/build.sh
 
 # 已经用 fnpack 导入证书时，可省略 FN_CERT_DIR
-VERSION=1.0.7-5 ./packaging/fnos/build.sh amd64
+VERSION=1.0.7-8 ./packaging/fnos/build.sh amd64
 
 # 无签名本地调试包，不能送审
 ./packaging/fnos/build.sh --nosign arm64
@@ -52,7 +54,7 @@ VERSION=1.0.7-5 ./packaging/fnos/build.sh amd64
 
 ```bash
 python3 packaging/fnos/verify_fpk.py /path/to/developer.crt \
-  dist/fnos/lalmax-nvr-1.0.7-5-{x86,arm}.fpk
+  dist/fnos/lalmax-nvr-1.0.7-8-{x86,arm}.fpk
 ```
 
 本地验签不检查飞牛平台的证书吊销状态或应用归属。`--nosign` 调试构建（含手动触发的 [GitHub Actions](../../.github/workflows/fnos.yml)）跳过验签，仍生成整包摘要。
@@ -64,7 +66,7 @@ python3 packaging/fnos/verify_fpk.py /path/to/developer.crt \
 ```bash
 docker run --rm --platform linux/amd64 --network none --cap-drop ALL --user 1000:1000 \
   -v "$PWD/dist/fnos:/packages:ro" -v "$PWD/packaging/fnos/smoke.sh:/smoke.sh:ro" \
-  debian:bookworm-slim bash /smoke.sh /packages/lalmax-nvr-1.0.7-5-x86.fpk
+  debian:bookworm-slim bash /smoke.sh /packages/lalmax-nvr-1.0.7-8-x86.fpk
 ```
 
 ARM64 测试时将平台改成 `linux/arm64` 并使用对应文件。脚本检查拒绝短密码和非法容量、留空和自定义容量、初始化、桌面入口对应的 HTTP 首页、登录、就绪、重复启动、过期 PID、停止、升级钩子与重启。实际签名信任、向导显示、卷权限、覆盖升级和录像回放仍需在飞牛设备上验收。参见[飞牛应用签名](https://developer.fnnas.com/docs/quick-started/app-signing/)和[手动安装测试](https://developer.fnnas.com/docs/quick-started/test-application/)。

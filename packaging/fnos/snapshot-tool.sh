@@ -30,10 +30,14 @@ trap 'rm -rf "$work"' EXIT
     echo "$sha  $cache/$archive" | shasum -a 256 -c -
     tar xf "$cache/$archive"
     cd "ffmpeg-$version"
+    # The x86 musl build produced striped JPEGs when scaling YUV420.
+    # Keep the portable path on x86, where even broken images decoded.
+    asm=--disable-x86asm
+    if [[ "$cpu" == x86_64 ]]; then asm=--disable-asm; fi
     ./configure --target-os=linux --arch="$cpu" --enable-cross-compile \
         --cc="zig cc -target $cpu-linux-musl" --ar="zig ar" --ranlib="zig ranlib" \
         --extra-ldflags=-static --disable-stripping --disable-debug --disable-doc \
-        --disable-x86asm --disable-autodetect --disable-everything --disable-ffplay --disable-ffprobe \
+        "$asm" --disable-autodetect --disable-everything --disable-ffplay --disable-ffprobe \
         --enable-ffmpeg --enable-protocol=pipe,tcp,udp,rtp,http,rtmp \
         --enable-demuxer=h264,hevc,rtsp,rtp,sdp,flv,mjpeg --enable-parser=h264,hevc,mjpeg \
         --enable-decoder=h264,hevc,mjpeg --enable-encoder=mjpeg --enable-muxer=image2pipe \

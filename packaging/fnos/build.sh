@@ -52,14 +52,8 @@ cp LICENSE "$stage/app/licenses/lalmax-nvr.txt"
 for module in third/lal third/lalmax internal/g726/predictor internal/voip internal/xiaomi/tutk; do
     cp "$module/LICENSE" "$stage/app/licenses/${module##*/}.txt"
 done
-for size in 64 256; do
-    icon="$stage/app/ui/images/icon_$size.png"
-    if command -v sips >/dev/null; then
-        sips -z "$size" "$size" web/public/lalmax-nvr-logo.png --out "$icon" >/dev/null
-    else
-        convert web/public/lalmax-nvr-logo.png -resize "${size}x${size}" "$icon"
-    fi
-done
+cp "$here/ICON.PNG" "$stage/app/ui/images/icon_64.png"
+cp "$here/ICON_256.PNG" "$stage/app/ui/images/icon_256.png"
 cp "$stage/app/ui/images/icon_64.png" "$stage/ICON.PNG"
 cp "$stage/app/ui/images/icon_256.png" "$stage/ICON_256.PNG"
 
