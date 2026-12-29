@@ -60,7 +60,7 @@ Override example: `CONFIG_FILE=./lalmax-nvr.dev.yaml ./scripts/unix/start.sh`.
 From the repository root, use Python 3 without third-party packages:
 
 ```bash
-python3 scripts/check_docs.py                 # check repository-local Markdown links
+python3 scripts/check_docs.py                 # check README, docs, agent guide and skill links
 python3 scripts/build_wiki.py --output tmp/wiki  # generate GitHub Wiki pages locally
 ```
 

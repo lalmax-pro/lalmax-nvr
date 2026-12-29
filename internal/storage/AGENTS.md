@@ -1,44 +1,30 @@
-# lalmax-nvr — Storage Package
+# lalmax-nvr — Storage
 
-## OVERVIEW
+## Queries and migrations
 
-SQLite metadata (DB) + file operations (Manager). All recording/camera CRUD, UTC timestamp handling, atomic file lifecycle.
+- [db.go](db.go) opens SQLite, PostgreSQL and MySQL. Check both fresh schema creation and upgrades in `Init`. Use the helpers in [dialect.go](dialect.go) for SQL translation and placeholder handling. Exercise the relevant driver when changing dialect-specific behavior.
+- Follow repository contracts in [contracts.go](contracts.go) and [contracts_api.go](contracts_api.go) to the matching `db_*.go`. For new camera fields check [CameraRow](db_camera.go), selects, scans, inserts, updates and [config conversion](camera_extras.go). Preserve nullable overrides such as `MergeEnabled`.
+- Keep timestamps in UTC through `timeToDB`, `parseTime` and `scanTime`. Retain support for existing database formats.
+- [db_recording_plan.go](db_recording_plan.go) keys plans by stream. [db_recording.go](db_recording.go) handles recording queries. Keep filters aligned between list and count. Invalidate [the generation cache](recordings_cache.go) after successful recording mutations. Check the cache key when adding filters.
 
-## STRUCTURE
+## Cross-driver migration
 
-```
-db.go                  # DB struct — SQLite WAL mode, recordings/cameras CRUD, time format handling
-db_recording_plan.go   # Stream-keyed recording_plans + weekly windows
-db_test.go             # DB tests — time parsing, CRUD operations, query builder
-manager.go             # Manager struct — file create/write/close with temp→atomic rename
-manager_test.go        # Manager tests — segment lifecycle, disk usage, crash recovery
-```
+- [MigrateTo](database_migration.go) holds the exclusive `dbMu` lock from source validation through cutover. Avoid helpers that reacquire the source lock. Keep target initialization and marker creation separate from the data transaction.
+- Check [retry eligibility](database_migration_test.go) before clearing anything. Only the matching marker and tables drawn from the source are allowed on a nonempty target. Preserve the marker when clearing rows. Test conversions with nulls, booleans and [binary snapshots](events_ai_alarm_test.go) in addition to per-table counts.
+- Reset PostgreSQL sequences before commit. Commit the target before the [configuration callback](../api/handlers_database_migration.go). Only after it succeeds should the live handle, driver and path change, the old handle retire and the recordings cache be invalidated.
 
-## WHERE TO LOOK
+Use the [migration workflow](../../.agents/skills/lalmax-nvr-db-migration/SKILL.md)
+for local tests and failed cutover diagnosis.
 
-| Task | Location | Notes |
-|------|----------|-------|
-| Change DB schema | `db.go` `Init()` | CREATE IF NOT EXISTS migrations |
-| Fix time handling | `timeToDB()` / `parseTime()` / `scanTime()` | UTC storage, 5+ legacy format backward compat |
-| Add camera field | `CameraRow` struct + `createCamerasTable()` | Add column + update SELECT/INSERT/UPDATE |
-| Query recordings | `ListRecordings()` | Dynamic query builder with filters, sorting, pagination |
-| File operations | `manager.go` | `CreateSegment(temp)` / `WriteFrame()` / `CloseSegment(temp→final)` |
-| Crash recovery | `CleanupTempFiles()` | Removes orphaned temp files from previous crash |
-| Disk usage | `GetDiskUsage()` | `fsusage.Statfs()` on root dir |
-| Per-camera merge config | `GetMergeConfig()` / `SaveMergeConfig()` | JSON column in cameras table |
+## File and index recovery
 
-## CONVENTIONS
+[manager.go](manager.go) owns temporary and final paths. For an indexed live
+segment, [CommitRecording](recording_commit.go) writes exact metadata under
+`.recording-index` before publishing the closed media and indexing it. A nil DB
+selects file-only behavior. See [the lifecycle guide](../../docs/recording-lifecycle.md).
 
-- **SQLite pragmas**: WAL mode, NORMAL sync, 5s busy timeout, 2MB cache — tuned for SD card on RPi
-- **Timestamps**: All stored as UTC strings `2006-01-02 15:04:05.999999999`. `parseTime()` handles 5+ legacy formats
-- **Atomic writes**: `CreateSegment()` creates temp file → `CloseSegment()` renames to final path. Prevents partial files on crash
-- **Dynamic query builder**: `ListRecordings()` builds SQL from filter params. Uses `WHERE 1=1` base + conditional `AND` clauses
-- **Recordings query cache**: in-process generation cache for `ListRecordings` / `CountRecordingsWithFilter`. Invalidate via `invalidateRecordingsCache()` after every recordings write; do not cache merge/timeline queries
-- **Nullable fields**: `CameraRow.MergeEnabled` uses `*bool` (nil = use global). Scanned with `NullBool` helper
-- **Error handling**: Non-fatal errors log warning and continue (e.g., file deletion after DB delete)
-
-## ANTI-PATTERNS
-
-- **DO NOT** use `time.Time.String()` for DB storage — contains monotonic clock, incompatible with SQLite `datetime()`
-- **DO NOT** treat `retention_days: 0` as "keep forever" — code treats 0 as unconfigured, defaults to 30
-- **DO NOT** forget to add `t.Helper()` in test helper functions
+Run `RecoverPendingRecordings` before temporary-file cleanup. Preserve the
+intent and payload together on retryable failures. Replaying an already indexed
+segment must leave one row and must not re-emit live completion events.
+Use [recording_commit_test.go](recording_commit_test.go) for failure injection.
+Merge append recovery has a [separate journal](../merge/append.go).

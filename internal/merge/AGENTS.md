@@ -1,44 +1,18 @@
-# lalmax-nvr — Segment Merge Package
+# lalmax-nvr — Segment merge
 
-## OVERVIEW
+## Choose the merge path
 
-Periodic MP4/MJPEG segment merging to reduce file count. Streaming merge (1MB fixed buffer) — never loads full files into memory.
+- [manager.go](manager.go) runs periodic `RunOnce` passes with per-camera config, age, batch and disk limits. `MergeArchivedCamera` must stay scoped to archived rows during a concurrent restore.
+- [rolling.go](rolling.go) debounces completion events. `MergeHour` uses the configured UTC window and can consume newly finalized segments immediately. Check both paths when changing selection.
+- In [manager.go](manager.go), trace `groupByStreamFormat`, `mergeKey` and `adjacent`. Preserve stream and source identity, binding, continuity, codec parameters, timescales and audio configuration. The same camera and codec can still represent incompatible recordings.
 
-## STRUCTURE
+## Preserve playable output
 
-```
-manager.go       # MergeManager — periodic merge loop, camera grouping, disk space checks
-mp4merge.go      # MergeMP4Segments() — placeholder moov, limitedWriter, in-place header patching
-parser.go        # ParseSegment() — extracts sample tables, codec params, keyframe flags from MP4
-mjpegmerge.go    # MergeMJPEGSegments() — directory-based JPEG file moves
-*_test.go        # Tests for each component
-```
+- [parser.go](parser.go) reads sample metadata. [mp4merge.go](mp4merge.go) streams samples through a bounded buffer, patches the mdat size and writes moov last so later appends can extend mdat. Preserve one-based sample description indexes.
+- [append.go](append.go) extends compatible files in place. Keep the journal until the file and database agree. `reconcileMergeJournal` checks whether consumed rows remain to decide whether to restore the old file and hidden sources.
+- [mjpegmerge.go](mjpegmerge.go) handles JPEG directories separately. Preserve source data on failed replacements.
 
-## WHERE TO LOOK
-
-| Task | Location | Notes |
-|------|----------|-------|
-| Change merge interval/params | `config/config.go` `MergeConfig` | CheckInterval, WindowSize, BatchLimit, MinSegmentAge, MinSegmentsToMerge |
-| Fix MP4 merge logic | `mp4merge.go` | Two-pass: placeholder moov → stream samples → patch headers |
-| Fix segment parsing | `parser.go` | Reads moov/stbl boxes, skips mdat. Uses abema/go-mp4 |
-| Fix MJPEG merge | `mjpegmerge.go` | Moves JPEG files from segment dirs into merged dir |
-| Add merge trigger | `manager.go` `RunOnce()` | Called periodically by `Run()`, can be called directly |
-
-## CONVENTIONS
-
-- **Streaming merge**: Fixed 1MB buffer (`mergeBufferSize = 1 << 20`). Sample data never fully loaded
-- **Grouping**: Segments grouped by codec + SPS/PPS (H.264) or VPS/SPS/PPS (H.265) byte equality. Incompatible groups skipped
-- **Disk space check**: Requires 1.1x estimated merged size free. Skips camera if insufficient
-- **Batch limits**: `BatchLimit` (default 200) prevents runaway merges per pass
-- **Min segment age**: `MinSegmentAge` (default 10m) prevents merging segments still being written
-- **Atomic output**: Uses `store.CreateSegment()`/`CloseSegment()` for temp→final rename
-- **DB transactions**: Inserts merged recording, batch-deletes originals in transaction
-- **Placeholder moov**: Writes moov with dummy data first, calculates real size, rewrites with limitedWriter to prevent overflow
-
-## ANTI-PATTERNS
-
-- **DO NOT** load full MP4 files into memory — use streaming copy with fixed buffer
-- **DO NOT** merge segments with different SPS/PPS — will produce unplayable output
-- **DO NOT** construct stsc entries without `SampleDescriptionIndex: 1` — merge builds new moov from scratch, same rule as MP4Muxer applies
-- **DO NOT** merge segments younger than `MinSegmentAge` — recorder may still be writing
-- **DO NOT** assume merge always succeeds — disk full, permission errors, corrupt segments all handled gracefully with warnings
+For window, codec change and gap regressions start with [rolling_test.go](rolling_test.go).
+For interrupted appends check [cov_append_test.go](cov_append_test.go) and
+[cov_manager_test.go](cov_manager_test.go). To resume playback after replacement,
+follow [merge receipts](../storage/db_merge_resume.go) from the original row ID.
