@@ -463,6 +463,8 @@ img { max-width: 100%; }
   gap: 12px;
 }
 .footer .brand { font-size: 15px; }
+.footer a { color: var(--text-muted); }
+.footer a:hover { color: var(--accent); }
 
 /* ---------- API docs ---------- */
 .docs-shell {

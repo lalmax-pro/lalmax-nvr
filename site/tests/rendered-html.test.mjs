@@ -64,3 +64,19 @@ test("publishes the diagrams and API reference", { skip: worker }, async () => {
     assert.deepEqual(await readFile(output(file)), await readFile(new URL(source, import.meta.url)));
   }
 });
+
+test("publishes both policies under the configured base path", { skip: worker }, async () => {
+  const home = await render();
+  for (const [route, title, other] of [["terms", "用户协议", "privacy"], ["privacy", "隐私政策", "terms"]]) {
+    assert.ok(home.includes(`href="${prefix}/${route}/"`));
+    const page = await readFile(output(`${route}/index.html`), "utf8");
+    assert.ok(page.includes(`<h1>${title}</h1>`));
+    assert.ok(page.includes(`href="${prefix}/${other}/"`));
+    assert.ok(page.includes(`href="${prefix}/"`));
+    assert.match(page, /mailto:zkevindev@gmail\.com/);
+    assert.doesNotMatch(page, /送审草稿|尚未生效|拟免费/);
+    for (const [, id] of page.matchAll(/href="#([^"]+)"/g)) {
+      assert.ok(page.includes(`id="${id}"`));
+    }
+  }
+});

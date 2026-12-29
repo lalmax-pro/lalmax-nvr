@@ -3,6 +3,8 @@
 本目录包含 lalmax-nvr 的产品首页和 OpenAPI 文档站点。GitHub Pages 部署地址：
 
 - 产品首页：https://lalmax-pro.github.io/lalmax-nvr/
+- 用户协议：https://lalmax-pro.github.io/lalmax-nvr/terms/
+- 隐私政策：https://lalmax-pro.github.io/lalmax-nvr/privacy/
 - OpenAPI：https://lalmax-pro.github.io/lalmax-nvr/docs/
 - 技术知识库：https://github.com/lalmax-pro/lalmax-nvr/wiki
 
