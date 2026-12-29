@@ -4,6 +4,7 @@ import (
 	"context"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/lalmax-pro/lalmax-nvr/internal/config"
@@ -138,6 +139,89 @@ func TestManagerOnCameraAdded(t *testing.T) {
 	if !freezeExists {
 		t.Error("expected camera to be tracked in freeze detector")
 	}
+}
+
+func TestManagerFreezeRecoveryThroughStreamHub(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		cfg := newTestManagerConfig()
+		cfg.Alerts.Cooldown = "0s" // Don't let deduplication hide duplicate recoveries.
+		cfg.Layer2_5.FreezeTimeout = "2s"
+		store := &mockStorage{}
+		m := NewManager(cfg, store)
+		rec := newMockRecorderWithHub()
+		const id = "cam-1"
+		rec.hub.SetCameraID(id)
+		m.OnCameraAdded(id, rec, nil)
+		defer m.OnCameraRemoved(id, rec)
+		if err := m.Start(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		defer m.Stop()
+
+		frame := makeH264Frame(t, 5, 500)
+		rec.hub.Broadcast(1, frame, true)
+		synctest.Wait()
+		for cycle := 0; cycle < 2; cycle++ {
+			time.Sleep(3 * time.Second) // Virtual time, below the manager's 10s tick.
+			m.freeze.Check()
+			m.freeze.Check()
+			if got := m.GetCameraHealth(id).LatestStatus; got != string(model.HealthStatusError) {
+				t.Fatalf("cycle %d: expected frozen camera, got %q", cycle, got)
+			}
+
+			rec.hub.Broadcast(int64(2+2*cycle), frame, true)
+			rec.hub.Broadcast(int64(3+2*cycle), frame, true)
+			synctest.Wait()
+			events := store.insertedEvents(t)
+			if len(events) != 2*(cycle+1) {
+				t.Fatalf("cycle %d: expected one detection and recovery per freeze, got %+v", cycle, events)
+			}
+			detected, recovered := events[2*cycle], events[2*cycle+1]
+			if detected.EventType != string(model.HealthEventFreezeDetected) ||
+				recovered.EventType != string(model.HealthEventFreezeRecovered) || recovered.CameraID != id ||
+				recovered.Status != string(model.HealthStatusHealthy) {
+				t.Fatalf("unexpected freeze events: %+v, %+v", detected, recovered)
+			}
+			if got := m.GetCameraHealth(id).LatestStatus; got != string(model.HealthStatusHealthy) {
+				t.Fatalf("cycle %d: expected healthy camera after frames resumed, got %q", cycle, got)
+			}
+		}
+	})
+}
+
+func TestManagerFreezeRecoveryIsolatedByCamera(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		store := &mockStorage{}
+		m := NewManager(newTestManagerConfig(), store)
+		for _, id := range []string{"a", "b", "paused"} {
+			m.freeze.SetRecording(id, true)
+		}
+		time.Sleep(11 * time.Second)
+		m.freeze.Check()
+		m.freeze.SetRecording("paused", false)
+		m.freeze.SetRecording("other", true)
+		time.Sleep(11 * time.Second)
+
+		// Queue multiple frame arrivals before the loop can consume its one wakeup.
+		for _, id := range []string{"a", "b", "paused"} {
+			m.freeze.OnFrame(id)(1, nil)
+		}
+		if err := m.Start(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		defer m.Stop()
+		synctest.Wait()
+
+		events := store.insertedEvents(t)
+		if len(events) != 5 {
+			t.Fatalf("expected three detections and two recoveries, got %+v", events)
+		}
+		for _, id := range []string{"a", "b"} {
+			if got := m.GetCameraHealth(id).LatestStatus; got != string(model.HealthStatusHealthy) {
+				t.Errorf("camera %s missed recovery: %q", id, got)
+			}
+		}
+	})
 }
 
 func TestManagerOnCameraAddedNoHub(t *testing.T) {

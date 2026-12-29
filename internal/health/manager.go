@@ -127,6 +127,8 @@ func (m *Manager) run(ctx context.Context) {
 		select {
 		case <-ctx.Done():
 			return
+		case <-m.freeze.resumed:
+			m.freeze.check(true)
 		case <-ticker.C:
 			m.conn.Check()
 			m.collector.CheckAndReset()
