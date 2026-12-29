@@ -31,7 +31,7 @@ func TestHandleSetup_Success(t *testing.T) {
 	t.Parallel()
 	h, cfgPath := setupTestHandlerForSetup(t)
 
-	body := setupRequest{Username: "admin", Password: "testpassword123"}
+	body := setupRequest{Username: "admin", Password: "testpassword123", MaxRecordingGB: 250}
 	b, _ := json.Marshal(body)
 
 	req := httptest.NewRequest(http.MethodPost, "/api/setup", bytes.NewReader(b))
@@ -53,9 +53,27 @@ func TestHandleSetup_Success(t *testing.T) {
 	require.Equal(t, "admin", saved.Auth.Username)
 	require.NotEmpty(t, saved.Auth.PasswordHash)
 
+	require.EqualValues(t, 250, saved.Cleanup.MaxRecordingGB)
+
 	// Verify in-memory config updated
 	require.Equal(t, "admin", h.config.Auth.Username)
 	require.NotEmpty(t, h.config.Auth.PasswordHash)
+}
+
+func TestHandleSetup_InvalidRecordingLimit(t *testing.T) {
+	h, path := setupTestHandlerForSetup(t)
+	before, err := os.ReadFile(path)
+	require.NoError(t, err)
+	for _, limit := range []int64{-1, config.MaxRecordingGB + 1} {
+		b, err := json.Marshal(setupRequest{Username: "admin", Password: "testpassword123", MaxRecordingGB: limit})
+		require.NoError(t, err)
+		rec := httptest.NewRecorder()
+		h.handleSetup(rec, httptest.NewRequest(http.MethodPost, "/api/setup", bytes.NewReader(b)))
+		require.Equal(t, http.StatusBadRequest, rec.Code)
+		after, err := os.ReadFile(path)
+		require.NoError(t, err)
+		require.Equal(t, before, after)
+	}
 }
 
 func TestHandleSetup_AlreadyConfigured(t *testing.T) {

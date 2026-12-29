@@ -529,8 +529,47 @@ func (d *DB) ListExpiredArchivedRecordingsByCamera(ctx context.Context, cameraID
 	return res, nil
 }
 
+// RecordingBytes includes locked footage, but not archives or active writers.
+func (d *DB) RecordingBytes(ctx context.Context) (int64, error) {
+	var size int64
+	err := d.queryRowContext(ctx, `SELECT COALESCE(SUM(file_size), 0) FROM recordings
+		WHERE ended_at IS NOT NULL AND archived=0 AND file_size>0`).Scan(&size)
+	return size, err
+}
+
+// DeleteQuotaRecording rechecks eligibility and takes a write lock before
+// unlinking. The temporary lock is never committed: either the row is removed
+// or rollback restores it unchanged. A stale candidate is left untouched.
+func (d *DB) DeleteQuotaRecording(ctx context.Context, rec model.Recording, unlink func() error) (bool, error) {
+	tx, err := d.beginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	result, err := tx.ExecContext(ctx, `UPDATE recordings SET locked=1
+		WHERE id=? AND file_path=? AND file_size=? AND ended_at IS NOT NULL
+		AND archived=0 AND COALESCE(locked,0)=0`, rec.ID, rec.FilePath, rec.FileSize)
+	if err != nil {
+		return false, err
+	}
+	if n, err := result.RowsAffected(); err != nil || n == 0 {
+		return false, err
+	}
+	if err := unlink(); err != nil {
+		return false, err
+	}
+	if _, err := tx.ExecContext(ctx, "DELETE FROM recordings WHERE id=?", rec.ID); err != nil {
+		return false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	d.invalidateRecordingsCache()
+	return true, nil
+}
+
 func (d *DB) ListOldestRecordings(ctx context.Context, limit int) ([]model.Recording, error) {
-	sqlstr := `SELECT ` + recordingSelectCols + ` FROM recordings WHERE ended_at IS NOT NULL AND archived=0 AND COALESCE(locked,0)=0 ORDER BY ended_at ASC LIMIT ?;`
+	sqlstr := `SELECT ` + recordingSelectCols + ` FROM recordings WHERE ended_at IS NOT NULL AND archived=0 AND COALESCE(locked,0)=0 ORDER BY ended_at ASC, id ASC LIMIT ?;`
 	rows, err := d.queryContext(ctx, sqlstr, limit)
 	if err != nil {
 		return nil, err

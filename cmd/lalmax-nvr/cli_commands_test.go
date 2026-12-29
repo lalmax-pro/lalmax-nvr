@@ -88,7 +88,7 @@ func TestCLIInitStdin(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "nvr.yaml")
 	password := "test $ & special characters"
-	args := []string{"init", "--config", path, "--data-dir", dir, "--password-stdin", "--disable-file-services"}
+	args := []string{"init", "--config", path, "--data-dir", dir, "--password-stdin", "--disable-file-services", "--max-recording-gb", "250"}
 	_, err := runCLIInput(t, "", args...)
 	require.Error(t, err)
 	require.NoFileExists(t, path)
@@ -99,6 +99,7 @@ func TestCLIInitStdin(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, cfg.Auth.Password)
 	require.NoError(t, bcrypt.CompareHashAndPassword([]byte(cfg.Auth.PasswordHash), []byte(password)))
+	require.EqualValues(t, 250, cfg.Cleanup.MaxRecordingGB)
 	require.False(t, *cfg.FTP.Enabled)
 	require.False(t, *cfg.WebDAV.Enabled)
 }

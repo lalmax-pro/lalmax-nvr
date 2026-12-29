@@ -667,6 +667,22 @@ func TestValidateRetentionDaysTooHigh(t *testing.T) {
 	require.Contains(t, err.Error(), "retention_days")
 }
 
+func TestValidateRecordingQuota(t *testing.T) {
+	cfg := &Config{}
+	cfg.ApplyDefaults()
+	require.Zero(t, cfg.Cleanup.MaxRecordingGB)
+	for _, n := range []int64{-1, MaxRecordingGB + 1} {
+		cfg.Cleanup.MaxRecordingGB = n
+		require.ErrorContains(t, Validate(cfg), "max_recording_gb")
+	}
+	cfg.Cleanup.MaxRecordingGB = 100
+	path := filepath.Join(t.TempDir(), "quota.yaml")
+	require.NoError(t, Save(path, cfg))
+	got, err := Load(path)
+	require.NoError(t, err)
+	require.EqualValues(t, 100, got.Cleanup.MaxRecordingGB)
+}
+
 func TestValidateDiskThresholdTooLow(t *testing.T) {
 	cfg := &Config{Cleanup: CleanupConfig{DiskThresholdPercent: 40}}
 	cfg.ApplyDefaults()

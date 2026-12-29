@@ -321,6 +321,12 @@ cameras:
 
 ## Cleanup Configuration
 
+### `cleanup.max_recording_gb`
+
+Set a shared limit in decimal GB with `init --max-recording-gb 250` or this YAML field. An omitted setting or zero disables quota cleanup for existing configurations. Leaving the field blank during fnOS or web setup selects 100 GB. Restart after changing the configuration.
+
+At startup and about every 30 seconds the service sums completed, indexed recordings across cameras. When above the limit, it removes the oldest eligible recordings by end time until the total fits. Locked recordings count but are protected. Archived and unfinished recordings are excluded. Allow headroom for active writes and locked files. Age and disk pressure rules still apply independently.
+
 ### `cleanup.retention_days`
 - **Type**: integer
 - **Default**: 30

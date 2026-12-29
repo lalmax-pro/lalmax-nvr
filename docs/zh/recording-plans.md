@@ -134,6 +134,7 @@ merge:
 | 机制 | 规则 |
 |------|------|
 | 时间保留 | 对设备录像按设备 `retention_days`；0/未设置回退全局 `cleanup.retention_days`，不是永久保留 |
+| 容量覆盖 | `cleanup.max_recording_gb` 限制所有已结束的非归档录像总量，超过后从最早结束的未锁定录像开始整段删除。锁定录像计入容量。 |
 | 磁盘阈值 | 使用率超过 `cleanup.disk_threshold_percent` 时，从最早的可删除录像开始清理，直到回到阈值或无可删除候选 |
 | 锁定 | `locked=true` 的录像不参与常规保留/磁盘清理，删除接口返回冲突；必须先解锁 |
 | 归档 | 归档保留期单独处理；归档的 `archive_retention_days=0` 表示永久保留，与活动设备的 0 语义不同 |

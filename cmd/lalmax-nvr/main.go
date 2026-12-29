@@ -16,6 +16,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -210,11 +211,24 @@ func cmdHealth() {
 
 func cmdInit() {
 	var password, dataDir, listenAddr, cfgPath, username string
+	var maxRecordingGB int64
 	var force, passwordStdin, disableFileServices bool
 	for i := 2; i < len(os.Args); i++ {
 		switch os.Args[i] {
 		case "--password-stdin":
 			passwordStdin = true
+		case "--max-recording-gb":
+			i++
+			if i >= len(os.Args) {
+				fmt.Fprintln(os.Stderr, "Error: --max-recording-gb requires a value")
+				os.Exit(1)
+			}
+			gb, err := strconv.ParseInt(os.Args[i], 10, 64)
+			if err != nil || config.ValidateRecordingLimit(gb) != nil {
+				fmt.Fprintf(os.Stderr, "Error: --max-recording-gb must be an integer from 0 to %d\n", config.MaxRecordingGB)
+				os.Exit(1)
+			}
+			maxRecordingGB = gb
 		case "--disable-file-services":
 			disableFileServices = true
 		case "--password":
@@ -306,6 +320,7 @@ func cmdInit() {
 		Observability: config.ObservabilityConfig{LogLevel: "info", LogFormat: "text"},
 		Version:       "1.0",
 	}
+	cfg.Cleanup.MaxRecordingGB = maxRecordingGB
 	if disableFileServices {
 		cfg.FTP.Enabled = new(bool)
 		cfg.WebDAV.Enabled = new(bool)

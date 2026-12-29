@@ -382,7 +382,18 @@ func IsValidRTSPTransport(transport string) bool {
 	}
 }
 
+// MaxRecordingGB uses decimal GB, as displayed by the installation wizard.
+const MaxRecordingGB = 9_999_999
+
+func ValidateRecordingLimit(gb int64) error {
+	if gb < 0 || gb > MaxRecordingGB {
+		return fmt.Errorf("cleanup.max_recording_gb must be between 0 and %d", MaxRecordingGB)
+	}
+	return nil
+}
+
 type CleanupConfig struct {
+	MaxRecordingGB       int64  `yaml:"max_recording_gb,omitempty"`  // 0 disables the size limit
 	RetentionDays        int    `yaml:"retention_days"`         // default 30
 	CheckInterval        string `yaml:"check_interval"`         // default "1h"
 	DiskThresholdPercent int    `yaml:"disk_threshold_percent"` // default 95
@@ -1064,6 +1075,9 @@ func Validate(cfg *Config) error {
 	// Validate retention_days
 	if cfg.Cleanup.RetentionDays < 1 || cfg.Cleanup.RetentionDays > 3650 {
 		return fmt.Errorf("cleanup.retention_days must be between 1 and 3650, got %d", cfg.Cleanup.RetentionDays)
+	}
+	if err := ValidateRecordingLimit(cfg.Cleanup.MaxRecordingGB); err != nil {
+		return err
 	}
 	// Validate disk_threshold_percent
 	if cfg.Cleanup.DiskThresholdPercent < 50 || cfg.Cleanup.DiskThresholdPercent > 99 {

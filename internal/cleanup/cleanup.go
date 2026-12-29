@@ -25,7 +25,8 @@ const orphanCameraBudgetPerPass = 32
 var logger = slog.Default().With("component", "cleanup")
 
 // CleanupManager handles periodic cleanup of old recordings.
-// It supports two cleanup strategies:
+// It supports three cleanup strategies:
+//   - Recording quota: keep indexed recordings within the configured byte budget
 //   - Time-based: delete recordings older than retention period
 //   - Disk-threshold: delete oldest recordings when disk usage exceeds threshold
 type CleanupManager struct {
@@ -33,6 +34,7 @@ type CleanupManager struct {
 	store           *storage.Manager
 	retention       time.Duration
 	diskThreshold   int // percent
+	maxRecordingBytes int64
 	interval        time.Duration
 	metrics         *metrics.Metrics
 	healthEnabled   bool
@@ -49,6 +51,9 @@ func NewCleanupManager(db storage.CleanupRepository, store *storage.Manager, cfg
 	if len(opts) > 0 {
 		m = opts[0]
 	}
+	if err := config.ValidateRecordingLimit(cfg.MaxRecordingGB); err != nil {
+		return nil, err
+	}
 	interval, err := time.ParseDuration(cfg.CheckInterval)
 	if err != nil {
 		return nil, err
@@ -62,6 +67,7 @@ func NewCleanupManager(db storage.CleanupRepository, store *storage.Manager, cfg
 		store:         store,
 		retention:     time.Duration(cfg.RetentionDays) * 24 * time.Hour,
 		diskThreshold: cfg.DiskThresholdPercent,
+		maxRecordingBytes: cfg.MaxRecordingGB * 1_000_000_000,
 		interval:      interval,
 		metrics:       m,
 	}, nil
@@ -89,6 +95,14 @@ func (cm *CleanupManager) Run(ctx context.Context) {
 	ticker := time.NewTicker(cm.interval)
 	defer ticker.Stop()
 
+	// Keep capacity checks independent of the hourly recovery and orphan scans.
+	var quotaTick <-chan time.Time
+	if cm.maxRecordingBytes > 0 && cm.interval > 30*time.Second {
+		quota := time.NewTicker(30 * time.Second)
+		defer quota.Stop()
+		quotaTick = quota.C
+	}
+
 	if err := cm.RunOnce(ctx); err != nil {
 		logger.Warn("initial cleanup pass incomplete", "error", err)
 	}
@@ -96,6 +110,10 @@ func (cm *CleanupManager) Run(ctx context.Context) {
 		select {
 		case <-ctx.Done():
 			return
+		case <-quotaTick:
+			if err := cm.quotaCleanup(ctx); err != nil {
+				logger.Warn("recording quota cleanup incomplete", "error", err)
+			}
 		case <-ticker.C:
 			if err := cm.RunOnce(ctx); err != nil {
 				logger.Warn("periodic cleanup pass incomplete", "error", err)
@@ -118,6 +136,9 @@ func (cm *CleanupManager) RunOnce(ctx context.Context) error {
 		problems = append(problems, fmt.Errorf("time-based cleanup: %w", err))
 	}
 	cm.archivedRetentionCleanup(ctx)
+	if err := cm.quotaCleanup(ctx); err != nil {
+		problems = append(problems, fmt.Errorf("recording quota cleanup: %w", err))
+	}
 	if err := cm.diskThresholdCleanup(ctx); err != nil {
 		logger.Error("disk-threshold cleanup error", "error", err)
 		problems = append(problems, fmt.Errorf("disk-threshold cleanup: %w", err))

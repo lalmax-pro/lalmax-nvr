@@ -58,6 +58,12 @@ func (f *s2FakeRepo) ListExpiredRecordingsByCamera(ctx context.Context, cameraID
 	return nil, nil
 }
 
+func (f *s2FakeRepo) RecordingBytes(context.Context) (int64, error) { return 0, nil }
+
+func (f *s2FakeRepo) DeleteQuotaRecording(context.Context, model.Recording, func() error) (bool, error) {
+	return false, nil
+}
+
 func (f *s2FakeRepo) ListOldestRecordings(ctx context.Context, limit int) ([]model.Recording, error) {
 	if f.listOldest != nil {
 		return f.listOldest(ctx, limit)
