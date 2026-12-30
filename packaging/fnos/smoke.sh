@@ -20,6 +20,40 @@ status_stopped() {
     [[ "$rc" == 3 ]]
 }
 
+# Run in the disposable network namespace. A successful IPv4 connection alone
+# is insufficient: Linux can accept it on a dual-stack IPv6 socket.
+check_listeners() {
+    local table state port hex
+    for table in tcp udp; do
+        local ports=(4888)
+        state=07 # UDP UNCONN
+        if [[ $table == tcp ]]; then
+            ports+=(9090 12090 18080 15544)
+            state=0A # TCP LISTEN
+        fi
+        for port in "${ports[@]}"; do
+            printf -v hex '%04X' "$port"
+            if ! grep -Eq "^[[:space:]]*[0-9]+: [[:xdigit:]]+:$hex [^ ]+ $state " "/proc/net/$table"; then
+                echo "Missing IPv4 listener: $port/$table" >&2
+                return 1
+            fi
+        done
+        if [[ -e /proc/net/${table}6 ]]; then
+            if ! awk -v state="$state" '$4 == state { print "Unexpected IPv6 listener:", FILENAME, $2; failed=1 } END { exit failed }' "/proc/net/${table}6"; then
+                return 1
+            fi
+        fi
+    done
+    # Reject any non-loopback bind, even if a second listener uses loopback.
+    local flv_port
+    printf -v flv_port '%04X' 18080
+    awk -v port="$flv_port" '$4 == "0A" && $2 ~ (":" port "$") && $2 != "0100007F:" port {
+        print "Unexpected external lal HTTP listener:", $2
+        exit 1
+    }' /proc/net/tcp || return 1
+    echo "IPv4 listeners OK: TCP 9090 12090 15544 4888, UDP 4888. TCP 18080 loopback only. No IPv6 listeners."
+}
+
 http_status() {
     local method=$1 path=$2 auth=${3:-}
     exec 8<>/dev/tcp/127.0.0.1/9090
@@ -50,6 +84,7 @@ cmd/main stop
 trap 'cmd/main stop || true' EXIT
 cmd/main start || { cat "$TRIM_TEMP_LOGFILE"; exit 1; }
 cmd/main status
+check_listeners
 pid=$(cat var/lalmax-nvr.pid)
 cmd/main start
 [[ $(cat var/lalmax-nvr.pid) == "$pid" ]]
@@ -69,6 +104,7 @@ cmd/upgrade_callback
 cmd/install_callback
 sha256sum -c snapshot
 cmd/main start
+check_listeners
 [[ $(http_status POST /api/auth/login "$auth") == 200 ]]
 cmd/main stop
 status_stopped

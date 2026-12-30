@@ -20,10 +20,6 @@ import (
 
 // TODO(chef): [refactor] 考虑移入naza中 202211
 
-const (
-	NetworkTcp = "tcp"
-)
-
 type LocalAddrCtx struct {
 	IsHttps  bool
 	Addr     string
@@ -66,7 +62,7 @@ type Handler func(http.ResponseWriter, *http.Request)
 //		注意，多次调用，允许使用相同的地址绑定不同的`pattern`。
 //		LocalAddrCtx.CertFile ...
 //		LocalAddrCtx.KeyFile ...
-//		LocalAddrCtx.Network 如果为空默认为NetworkTcp="tcp"。
+//		LocalAddrCtx.Network 如果为空默认为NetworkTcp。
 //
 // @param pattern: 必须以`/`开始，并以`/`结束。
 //
@@ -170,6 +166,16 @@ func (s *HttpServerManager) Dispose() error {
 
 // 为传入的`Addr`地址创建http或https监听
 func listen(ctx LocalAddrCtx) (net.Listener, error) {
+	// Apply the fnOS restriction at bind time, including existing configurations
+	// and protocol-specific addresses that override default_http.
+	if localMediaHTTP {
+		_, port, err := net.SplitHostPort(ctx.Addr)
+		if err != nil {
+			return nil, err
+		}
+		ctx.Addr = net.JoinHostPort("127.0.0.1", port)
+		ctx.Network = NetworkTcp
+	}
 	if ctx.Network == "" {
 		ctx.Network = NetworkTcp
 	}

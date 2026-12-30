@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"fmt"
+	"net"
 	"net/http"
 	"sync"
 	"time"
@@ -192,7 +193,7 @@ func NewLalMaxServer(conf *config.Config, opts ...LalMaxServerOption) (*LalMaxSe
 		option.OnStreamNotFound = func(app, stream, schema string) {
 			notifyHub.NotifyStreamNotFound(ZlmOnStreamNotFoundPayload{
 				MediaServerID: conf.ServerId,
-				App: app, Stream: stream, Schema: schema,
+				App:           app, Stream: stream, Schema: schema,
 				Vhost: "__defaultVhost__",
 			})
 		}
@@ -377,7 +378,12 @@ func (s *LalMaxServer) Start(ctx context.Context) error {
 		s.httpServer = &http.Server{Addr: s.conf.HttpConfig.ListenAddr, Handler: s.router}
 		go func(server *http.Server) {
 			nazalog.Infof("lalmax http listen. addr=%s", server.Addr)
-			if err := server.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+			// ListenAndServe always uses "tcp", including on IPv6-enabled NAS hosts.
+			ln, err := net.Listen(base.NetworkTcp, server.Addr)
+			if err == nil {
+				err = server.Serve(ln)
+			}
+			if err != nil && err != http.ErrServerClosed {
 				nazalog.Infof("lalmax http stop. addr=%s err=%v", server.Addr, err)
 			}
 		}(s.httpServer)

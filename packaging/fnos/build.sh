@@ -77,7 +77,7 @@ for arch in "$@"; do
     cp "$tool/nvr-ffmpeg" "$stage/app/bin/"
     cp "$tool/ffmpeg-LGPL-2.1.txt" "$here/snapshot-tool.sh" "$stage/app/licenses/"
     cp "$tool/../../ffmpeg-8.1.4.tar.xz" "$stage/app/licenses/"
-    CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -trimpath -buildvcs=false \
+    CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -tags fnos_ipv4 -trimpath -buildvcs=false \
         -ldflags "-s -w -X main.appVersion=$version" \
         -o "$stage/app/bin/lalmax-nvr" ./cmd/lalmax-nvr
     (cd "$stage" && "$fnpack" build ${sign[@]+"${sign[@]}"})

@@ -185,7 +185,7 @@ func NewRtcServer(config config.RtcConfig, lal logic.ILalServer) (*RtcServer, er
 	if config.ICEUDPMuxPort != 0 {
 		var udplistener *net.UDPConn
 
-		udplistener, err := net.ListenUDP("udp", &net.UDPAddr{
+		udplistener, err := net.ListenUDP(base.NetworkUdp, &net.UDPAddr{
 			IP:   listenIP,
 			Port: config.ICEUDPMuxPort,
 		})
@@ -203,7 +203,7 @@ func NewRtcServer(config config.RtcConfig, lal logic.ILalServer) (*RtcServer, er
 	if config.ICETCPMuxPort != 0 {
 		var tcplistener *net.TCPListener
 
-		tcplistener, err := net.ListenTCP("tcp", &net.TCPAddr{
+		tcplistener, err := net.ListenTCP(base.NetworkTcp, &net.TCPAddr{
 			IP:   listenIP,
 			Port: config.ICETCPMuxPort,
 		})

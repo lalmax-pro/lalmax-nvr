@@ -11,6 +11,8 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/q191201771/lal/pkg/base"
+
 	"github.com/lalmax-pro/lalmax-nvr/internal/config"
 	"github.com/lalmax-pro/lalmax-nvr/internal/media"
 	"github.com/lalmax-pro/lalmax-nvr/internal/merge"
@@ -50,7 +52,7 @@ func (a *App) Run(parent context.Context) (runErr error) {
 		return nil
 	}
 	// Reserve the HTTP listener before launching any runtime workers.
-	listener, err := (&net.ListenConfig{}).Listen(parent, "tcp", a.httpServer.Addr)
+	listener, err := (&net.ListenConfig{}).Listen(parent, base.NetworkTcp, a.httpServer.Addr)
 	if err != nil {
 		if parent.Err() != nil {
 			return nil

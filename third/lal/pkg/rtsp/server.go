@@ -13,6 +13,8 @@ import (
 	"errors"
 	"net"
 	"sync"
+
+	"github.com/q191201771/lal/pkg/base"
 )
 
 type IServerObserver interface {
@@ -101,7 +103,7 @@ func (s *Server) installListener(ln net.Listener) error {
 }
 
 func (s *Server) Listen() error {
-	ln, err := net.Listen("tcp", s.addr)
+	ln, err := net.Listen(base.NetworkTcp, s.addr)
 	if err != nil {
 		return err
 	}
@@ -120,7 +122,7 @@ func (s *Server) ListenWithTLS(certFile, keyFile string) error {
 		return err
 	}
 	tlsConfig := &tls.Config{Certificates: []tls.Certificate{cert}}
-	ln, err := tls.Listen("tcp", s.addr, tlsConfig)
+	ln, err := tls.Listen(base.NetworkTcp, s.addr, tlsConfig)
 	if err != nil {
 		return err
 	}

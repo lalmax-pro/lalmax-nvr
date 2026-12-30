@@ -9,7 +9,23 @@
 
 服务使用独立包用户。初始化通过标准输入向 `init` 传递密码，配置中保存 bcrypt 哈希。配置在 `$TRIM_PKGETC/lalmax-nvr.yaml`，数据库和录像在 `$TRIM_PKGVAR/data`，日志在 `$TRIM_PKGVAR/lalmax-nvr.log`。备份时停服并同时保留配置、加密密钥、数据库和录像。当前使用应用私有存储，未接入 NAS 共享目录选择器。
 
-主端口为 9090/TCP。内嵌引擎还会使用 12090、15544、18080 和 WebRTC 的 4888/TCP、UDP，安装前检查冲突。新装默认关闭 FTP、WebDAV 和 JT1078。启动检查使用 `health --ready`，存储使用率达到 95% 或内嵌媒体服务未就绪会导致启动检查失败。应用启动脚本依赖 Bash、flock、nohup 和 Linux /proc。
+### 网络访问
+
+飞牛原生包从 1.1.1 起通过 `fnos_ipv4` 构建标签将以下默认监听限定为 IPv4。新装和从旧版升级都在创建套接字时生效，不需要改写旧版通配地址。其他构建保留原行为。
+
+| 服务 | 仅 IPv4 监听的端口 |
+| --- | --- |
+| 管理页和 API | 9090/TCP |
+| 内嵌 lalmax HTTP 服务 | 12090/TCP |
+| 内嵌 lal HTTP 服务 | 18080/TCP（从 1.1.2 起仅限 127.0.0.1） |
+| RTSP | 15544/TCP |
+| WebRTC ICE | 4888/TCP、4888/UDP |
+
+从 1.1.2 起，飞牛版只允许 NAS 本机连接内嵌 lal 的 HTTP 服务。旧配置中的通配地址和各协议单独指定的监听地址也会在绑定时收紧，端口号保持不变。原来直连 18080 的局域网客户端须改用 9090 上经过认证的 NVR 播放接口。HTTP-FLV、WS-FLV 和 HLS 等仍可由 NVR 代理。此限制依赖本机进程可信，勿用反向代理转发 18080。
+
+请用 NAS 的局域网 IPv4 地址访问。旧配置若明确指定 IPv6 地址，请先改为可用的 IPv4 地址。上述端口没有 IPv6 开关。其他 IPv4 通配监听仍覆盖所有 IPv4 网卡，请限制防火墙来源，避免公网端口转发或反向代理暴露管理接口和视频流。单独启用其他协议前，请检查其监听范围。
+
+安装前检查端口冲突。新装默认关闭 FTP、WebDAV 和 JT1078。启动检查使用 `health --ready`，存储使用率达到 95% 或内嵌媒体服务未就绪会导致启动检查失败。应用启动脚本依赖 Bash、flock、nohup 和 Linux /proc。
 
 包内的 `bin/nvr-ffmpeg` 仅供视频流抓图使用，已配置的 `transcoding.ffmpeg_path` 优先。转码和媒体探测仍需另行准备完整的 FFmpeg、FFprobe 或 GStreamer。测试范围不包含飞牛统一网关和单点登录。
 
@@ -36,7 +52,7 @@
 FN_CERT_DIR=/path/to/certificates ./packaging/fnos/build.sh
 
 # 已经用 fnpack 导入证书时，可省略 FN_CERT_DIR
-VERSION=1.0.7-8 ./packaging/fnos/build.sh amd64
+VERSION=1.1.2 ./packaging/fnos/build.sh amd64
 
 # 无签名本地调试包，不能送审
 ./packaging/fnos/build.sh --nosign arm64
