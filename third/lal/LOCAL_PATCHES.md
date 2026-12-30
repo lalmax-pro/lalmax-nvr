@@ -7,6 +7,12 @@ This file records local changes made to `third/lal` for lalmax-nvr.
 
 ## Current patches
 
+### fnOS IPv4 listeners
+
+In the fnOS build, the native lal HTTP manager binds only to IPv4 loopback. This keeps FLV, WebSocket and shared HTTP media handlers behind the NVR proxy for network clients. The bind override preserves each port and also covers saved configurations and per-protocol overrides. Local processes remain trusted. See `pkg/base/listen_fnos_test.go`.
+
+The HTTP manager and RTSP server share the listen networks in `pkg/base/listen_*.go`. The fnOS package selects IPv4 even with pre-existing wildcard addresses. Other builds retain Go’s default family selection. Test with `go test -tags fnos_ipv4 ./pkg/base ./pkg/rtsp` and repeat without the tag.
+
 ### Video-only RTSP startup
 
 - SDP without an audio media line leaves its payload type at zero, which also identifies PCMU. Check for the media line before accepting the audio codec in `pkg/sdp/parse_logic.go`.

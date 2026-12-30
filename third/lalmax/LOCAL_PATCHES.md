@@ -7,6 +7,10 @@ This file records local changes made to `third/lalmax` for lalmax-nvr.
 
 ## Current patches
 
+### fnOS IPv4 listeners
+
+Use the shared lal listen networks for the embedded HTTP server and both ICE muxes. A wildcard address alone does not prevent IPv6 listeners. Run `go test -tags fnos_ipv4 ./rtc ./server` and repeat without the tag. The packaged socket checks live in `packaging/fnos/smoke.sh` at the repository root.
+
 ### Optional audio conversion
 
 - HTTP-fMP4 and fMP4 HLS adapt G.711 through the local lal AAC bridge. Keep a common clock for both tracks and preserve AAC sample counts across fragments.

@@ -1,8 +1,8 @@
 appname = lalmax-nvr
-version = 1.0.7-8
+version = 1.1.2
 display_name = lalmax-nvr
-desc = <b>lalmax-nvr 网络视频录像机</b>　在 NAS 上集中录像，支持多路预览和抓图。<br><b>设备接入　</b>支持 RTSP、MJPEG 和 ONVIF 发现，可启用国标 GB28181 和车载 JT1078。<br><b>接收推流　</b>支持 WHIP，可按需开启 RTMP 和 SRT 推流。<br><b>实时播放　</b>支持 WebRTC（WHEP）、fMP4、HTTP-FLV、WS-FLV，可开启 HLS 和 LL-HLS。<br><b>录像回放　</b>设置全天或分时录像，按时间轴回看、导出片段，锁定重要录像。<br><b>循环存储　</b>新装时容量留空默认 100 GB，超限后优先清理最旧的未锁定录像。<br><b>首次使用　</b>在可信局域网用 admin 和安装密码登录，添加摄像头后启用录像计划。<br><b>使用支持　</b>免费开源。问题反馈请访问 github.com/lalmax-pro/lalmax-nvr/issues
-changelog = 更新飞牛应用中心和桌面图标，加入 lalmax-nvr 字标，方便在应用列表中识别。
+desc = <b>lalmax-nvr 网络视频录像机</b>　在 NAS 上集中录像，支持多路预览和抓图。<br><b>设备接入　</b>支持 RTSP、MJPEG 和 ONVIF 发现，可启用国标 GB28181 和车载 JT1078。<br><b>接收推流　</b>支持 WHIP，可按需开启 RTMP 和 SRT 推流。<br><b>实时播放　</b>支持 WebRTC（WHEP）、fMP4、HTTP-FLV、WS-FLV，可开启 HLS 和 LL-HLS。<br><b>录像回放　</b>设置全天或分时录像，按时间轴回看、导出片段，锁定重要录像。<br><b>循环存储　</b>新装时容量留空默认 100 GB，超限后优先清理最旧的未锁定录像。<br><b>首次使用　</b>请在可信 IPv4 局域网用 admin 和安装密码登录，勿将服务端口映射到公网。<br><b>使用支持　</b>免费开源。问题反馈请访问 github.com/lalmax-pro/lalmax-nvr/issues
+changelog = 飞牛版将内嵌 lal 的 18080 端口限制为本机访问，阻止局域网匿名直连。请通过 9090 登录后播放。默认管理和媒体端口仅监听 IPv4，新装和升级均生效。
 os_min_version = 1.2.1202
 platform = x86
 source = thirdparty
