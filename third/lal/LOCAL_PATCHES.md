@@ -7,6 +7,11 @@ This file records local changes made to `third/lal` for lalmax-nvr.
 
 ## Current patches
 
+### Video-only RTSP startup
+
+- SDP without an audio media line leaves its payload type at zero, which also identifies PCMU. Check for the media line before accepting the audio codec in `pkg/sdp/parse_logic.go`.
+- An unnecessary audio/video queue delayed a 12 fps video-only stream by up to 128 frames. Confirm that real static and explicit PCMU audio remain available with `go test ./pkg/sdp ./pkg/rtsp ./pkg/rtprtcp ./pkg/remux` in this module.
+
 ### RTSP H.264 access units
 
 - A two-slice RTSP stream reproduced one-frame recordings. When an IDR continuation slice (`first_mb_in_slice > 0`) arrived as a separate sample, the recorder rejected it as an invalid random access unit and closed the segment. Reassemble the picture while the original RTP timestamp, sequence and marker are still available.

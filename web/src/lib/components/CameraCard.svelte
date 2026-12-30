@@ -95,9 +95,9 @@
   );
 
   function getHealthColor(status?: string): string {
-    if (status === 'healthy') return 'bg-emerald-400';
-    if (status === 'warning') return 'bg-amber-400';
-    if (status === 'error') return 'bg-red-500';
+    if (status === 'healthy' || status === 'recording') return 'bg-emerald-400';
+    if (status === 'warning' || status === 'reconnecting') return 'bg-amber-400';
+    if (status === 'error' || status === 'offline') return 'bg-red-500';
     return 'bg-gray-400';
   }
 
@@ -252,13 +252,13 @@
       </div>
       <div class="shrink-0 flex items-center gap-1.5">
         {#if health}
-          <div class="relative group" title={health.last_event?.message || health.status}>
-            <span class="inline-block h-2.5 w-2.5 rounded-full {getHealthColor(health.status)}"></span>
+          <div class="relative group" title={health.latest_message || health.latest_status}>
+            <span class="inline-block h-2.5 w-2.5 rounded-full {getHealthColor(health.latest_status)}"></span>
             <div class="absolute bottom-full left-1/2 -translate-x-1/2 mb-2 hidden group-hover:block z-10">
               <div class="bg-gray-900 text-white text-xs rounded py-1 px-2 whitespace-nowrap shadow-lg">
-                <div class="font-medium capitalize">{health.status}</div>
-                {#if health.last_event}
-                  <div class="text-gray-400">{health.last_event.message}</div>
+                <div class="font-medium capitalize">{health.latest_status}</div>
+                {#if health.latest_message}
+                  <div class="text-gray-400">{health.latest_message}</div>
                 {/if}
               </div>
             </div>

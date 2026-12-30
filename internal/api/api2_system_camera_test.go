@@ -3151,7 +3151,7 @@ func TestApi2SysHealthDetailsOfflineMajority(t *testing.T) {
 	h, _, _, _ := api2sysNewHandler(t)
 	h.healthMgr = api2sysHealthMgr{all: map[string]*model.CameraHealth{
 		"cam-1": {CameraID: "cam-1", LatestStatus: "offline"},
-		"cam-2": {CameraID: "cam-2", LatestStatus: "unknown"},
+		"cam-2": {CameraID: "cam-2", LatestStatus: "offline"},
 		"cam-3": {CameraID: "cam-3", LatestStatus: "healthy"},
 	}}
 	rr := doRequest(t, h.Routes(), "GET", "/api/health/details", nil, "", "")

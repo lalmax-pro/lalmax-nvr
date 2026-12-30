@@ -1533,6 +1533,16 @@ func stopDetachedRecorder(cameraID string, rec model.Recorder) error {
 
 // Status returns the status of all managed recorders, including record tasks.
 func (cm *CameraManager) Status() map[string]model.RecorderStatus {
+	return cm.recorderStatuses(false)
+}
+
+// HealthStatuses also reports managed RTSP pulls between group subscriptions.
+// Keep these observations out of the scheduler's recorder ownership checks.
+func (cm *CameraManager) HealthStatuses() map[string]model.RecorderStatus {
+	return cm.recorderStatuses(true)
+}
+
+func (cm *CameraManager) recorderStatuses(forHealth bool) map[string]model.RecorderStatus {
 	cm.mu.RLock()
 	recs := make(map[string]model.Recorder, len(cm.recorders))
 	paused := make(map[string]bool, len(cm.pausedRecorders))
@@ -1591,6 +1601,15 @@ func (cm *CameraManager) Status() map[string]model.RecorderStatus {
 			}
 			attached, writing := writer.State(cam.ID)
 			if !attached {
+				// StopCamera releases the pull. A missing group alone does not
+				// mean a disabled or manually stopped camera is offline.
+				if forHealth && cam.Enabled && managedRTSPRetry(cam) {
+					if _, owned := cm.pullSessions.Load([2]string{cam.ID, config.IngestStreamID(cam)}); owned {
+						result[cam.ID] = model.StatusReconnecting
+					} else if _, known := result[cam.ID]; !known {
+						result[cam.ID] = model.StatusStopped
+					}
+				}
 				continue
 			}
 			if paused[cam.ID] || !writing {

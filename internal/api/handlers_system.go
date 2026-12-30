@@ -309,13 +309,14 @@ func (h *Handler) handleHealthDetails(w http.ResponseWriter, r *http.Request) {
 	camHealth := h.aggregateCameraHealth(r)
 	resp.Cameras = camHealth
 	if camHealth != nil {
-		if camHealth.Error > 0 {
+		if camHealth.Error > 0 || camHealth.Warning > 0 {
 			hasWarning = true // any camera in error = degraded
 		}
 		if camHealth.Reconnecting > 0 {
 			hasWarning = true // any reconnecting = degraded
 		}
-		if camHealth.Total > 0 && camHealth.Offline > camHealth.Total/2 {
+		monitored := camHealth.Total - camHealth.Unknown - camHealth.Stopped - camHealth.Paused
+		if camHealth.Offline > monitored/2 {
 			hasError = true // majority offline = error
 		}
 	}
@@ -368,8 +369,16 @@ func (h *Handler) aggregateCameraHealth(r *http.Request) *CameraHealthSummary {
 			summary.Reconnecting++
 		case "error", "unhealthy":
 			summary.Error++
-		default:
+		case "offline":
 			summary.Offline++
+		case "stopped", "disabled":
+			summary.Stopped++
+		case "paused":
+			summary.Paused++
+		case "warning":
+			summary.Warning++
+		default:
+			summary.Unknown++
 		}
 	}
 
@@ -399,18 +408,9 @@ func (h *Handler) cameraHealthWithConfiguredCameras(r *http.Request) map[string]
 	if err != nil {
 		return health
 	}
+	runtime := h.cameraRuntimeHealth()
 	for _, cam := range cameras {
-		if _, ok := health[cam.ID]; ok {
-			continue
-		}
-		status := string(model.HealthStatusUnknown)
-		if !cam.Enabled {
-			status = string(model.StatusStopped)
-		}
-		health[cam.ID] = &model.CameraHealth{
-			CameraID:     cam.ID,
-			LatestStatus: status,
-		}
+		health[cam.ID] = effectiveCameraHealth(cam.ID, cam.Enabled, health[cam.ID], runtime[cam.ID])
 	}
 	return health
 }

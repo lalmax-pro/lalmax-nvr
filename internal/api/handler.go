@@ -89,6 +89,10 @@ type CameraHealthSummary struct {
 	Reconnecting int                  `json:"reconnecting"`
 	Error        int                  `json:"error"`
 	Offline      int                  `json:"offline"`
+	Stopped      int                  `json:"stopped"`
+	Paused       int                  `json:"paused"`
+	Unknown      int                  `json:"unknown"`
+	Warning      int                  `json:"warning"`
 	Details      []CameraHealthDetail `json:"details"`
 }
 

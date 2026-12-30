@@ -61,6 +61,14 @@ function defaultProps(camera: Camera) {
 describe('CameraCard', () => {
   afterEach(() => cleanup());
 
+  it('shows the health API latest status and message', () => {
+    const { getByTitle, getByText } = render(CameraCard, {
+      props: { ...defaultProps(makeCamera()), health: { camera_id: 'test', latest_status: 'warning', latest_message: 'Low FPS' } },
+    });
+    expect(getByTitle('Low FPS').querySelector('.bg-amber-400')).toBeTruthy();
+    expect(getByText('warning')).toBeTruthy();
+  });
+
   it('shows camera name', () => {
     const { getByText } = render(CameraCard, { props: defaultProps(makeCamera()) });
     expect(getByText('Test Camera')).toBeTruthy();
