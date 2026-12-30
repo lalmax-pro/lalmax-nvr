@@ -186,9 +186,11 @@ export function cameraStreamID(camera: { id: string; stream_id?: string }): stri
   return camera.stream_id || camera.id;
 }
 
-export function streamMediaURL(streamId: string, protocol: 'flv' | 'hls' | 'll-hls' | 'fmp4' | 'ws' | 'webrtc'): string {
+export function streamMediaURL(streamId: string, protocol: 'flv' | 'ws-flv' | 'hls' | 'll-hls' | 'fmp4' | 'ws' | 'webrtc'): string {
   const id = encodeURIComponent(streamId);
   switch (protocol) {
+    case 'ws-flv':
+      return `${location.protocol === 'https:' ? 'wss:' : 'ws:'}//${location.host}/api/streams/${id}/stream.flv`;
     case 'flv':
       return `/api/streams/${id}/stream.flv`;
     case 'hls':

@@ -84,13 +84,16 @@ func (h *Handler) handleGetUser(w http.ResponseWriter, r *http.Request) {
 
 // handleCreateUser handles POST /api/users
 func (h *Handler) handleCreateUser(w http.ResponseWriter, r *http.Request) {
+	h.userMu.Lock()
+	defer h.userMu.Unlock()
 	var req createUserRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
-	if strings.TrimSpace(req.Username) == "" {
-		writeError(w, http.StatusBadRequest, "username is required")
+	req.Username = strings.TrimSpace(req.Username)
+	if req.Username == "" || strings.Contains(req.Username, ":") {
+		writeError(w, http.StatusBadRequest, "username is required and cannot contain a colon")
 		return
 	}
 	if len(req.Password) < 8 {
@@ -136,7 +139,23 @@ func (h *Handler) handleCreateUser(w http.ResponseWriter, r *http.Request) {
 		u.DisplayName = u.Username
 	}
 
-	if err := h.db.CreateUser(r.Context(), u); err != nil {
+	actor := middleware.ContextUser(r)
+	if actor != nil && actor.ID == 0 && h.config != nil && actor.Username != "" {
+		// Only a successful config login has this synthetic ID in multi-user mode.
+		if actor.Username != h.config.Auth.Username || h.config.Auth.PasswordHash == "" {
+			writeError(w, http.StatusConflict, "administrator configuration unavailable")
+			return
+		}
+		if strings.EqualFold(actor.Username, u.Username) {
+			writeError(w, http.StatusConflict, "username already exists")
+			return
+		}
+		admin := &model.User{Username: actor.Username, DisplayName: actor.Username, PasswordHash: h.config.Auth.PasswordHash, Role: model.RoleSuperAdmin, Enabled: true, CreatedAt: now, UpdatedAt: now}
+		err = h.db.CreateInitialUsers(r.Context(), admin, u)
+	} else {
+		err = h.db.CreateUser(r.Context(), u)
+	}
+	if err != nil {
 		writeError(w, http.StatusInternalServerError, fmt.Sprintf("failed to create user: %v", err))
 		return
 	}
@@ -147,6 +166,8 @@ func (h *Handler) handleCreateUser(w http.ResponseWriter, r *http.Request) {
 
 // handleUpdateUser handles PUT /api/users/{id}
 func (h *Handler) handleUpdateUser(w http.ResponseWriter, r *http.Request) {
+	h.userMu.Lock()
+	defer h.userMu.Unlock()
 	id, err := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "invalid user id")
@@ -162,6 +183,7 @@ func (h *Handler) handleUpdateUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	wasAdmin := u.Role == model.RoleSuperAdmin && u.Enabled
 	var req updateUserRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid request body")
@@ -198,6 +220,9 @@ func (h *Handler) handleUpdateUser(w http.ResponseWriter, r *http.Request) {
 		u.Enabled = *req.Enabled
 	}
 
+	if wasAdmin && (!u.Enabled || u.Role != model.RoleSuperAdmin) && !h.allowAdminRemoval(w, r, id) {
+		return
+	}
 	if err := h.db.UpdateUser(r.Context(), u); err != nil {
 		writeError(w, http.StatusInternalServerError, fmt.Sprintf("failed to update user: %v", err))
 		return
@@ -209,6 +234,8 @@ func (h *Handler) handleUpdateUser(w http.ResponseWriter, r *http.Request) {
 
 // handleDeleteUser handles DELETE /api/users/{id}
 func (h *Handler) handleDeleteUser(w http.ResponseWriter, r *http.Request) {
+	h.userMu.Lock()
+	defer h.userMu.Unlock()
 	id, err := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "invalid user id")
@@ -231,17 +258,8 @@ func (h *Handler) handleDeleteUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if u.Role == model.RoleSuperAdmin {
-		hasOther, err := h.db.HasSuperAdmin(r.Context())
-		if err != nil {
-			writeError(w, http.StatusInternalServerError, fmt.Sprintf("failed to check admin count: %v", err))
-			return
-		}
-		count, _ := h.db.CountUsers(r.Context())
-		if hasOther && count <= 1 {
-			writeError(w, http.StatusBadRequest, "cannot delete the last super admin")
-			return
-		}
+	if u.Role == model.RoleSuperAdmin && u.Enabled && !h.allowAdminRemoval(w, r, id) {
+		return
 	}
 
 	if err := h.db.DeleteUser(r.Context(), id); err != nil {
@@ -251,4 +269,18 @@ func (h *Handler) handleDeleteUser(w http.ResponseWriter, r *http.Request) {
 	h.logOperation(r, "user.delete", "user", strconv.FormatInt(id, 10), "success", "user deleted", map[string]any{"username": u.Username})
 
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+}
+
+// Called while holding userMu so two admins cannot remove each other concurrently.
+func (h *Handler) allowAdminRemoval(w http.ResponseWriter, r *http.Request, id int64) bool {
+	other, err := h.db.HasOtherEnabledAdmin(r.Context(), id)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to check administrators")
+		return false
+	}
+	if !other {
+		writeError(w, http.StatusBadRequest, "cannot remove the last enabled super admin")
+		return false
+	}
+	return true
 }

@@ -1,8 +1,35 @@
 import { cleanup, fireEvent, render } from '@testing-library/svelte';
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, expect, it, vi } from 'vitest';
 import Timeline from '$lib/components/Timeline.svelte';
 
+// jsdom has no layout engine. Drive the same resize callback used by Svelte.
+let notifyResize: () => void;
+vi.stubGlobal('ResizeObserver', class {
+  constructor(callback: typeof notifyResize) { notifyResize = callback; }
+  observe() {}
+  disconnect() {}
+});
+afterAll(() => vi.unstubAllGlobals());
 afterEach(cleanup);
+
+it('reduces hour labels on a phone and restores them after resizing', async () => {
+  const view = render(Timeline, {
+    recordings: [], windowStart: '2026-09-03T00:00:00Z',
+    windowEnd: '2026-09-04T00:00:00Z', onSelect: vi.fn(),
+  });
+  const ruler = view.getByRole('slider').previousElementSibling!;
+  const labels = () => Array.from(ruler.children, el => el.textContent);
+  const wide = labels();
+  expect(wide).toHaveLength(13);
+  const width = vi.spyOn(ruler, 'clientWidth', 'get').mockReturnValue(343);
+  notifyResize();
+  await vi.waitFor(() => expect(labels()).toEqual(wide.filter((_, i) => i % 2 === 0)));
+  width.mockReturnValue(900);
+  notifyResize();
+  await vi.waitFor(() => expect(labels()).toEqual(wide));
+  width.mockRestore();
+});
+
 it('clips a previous-day recording and seeks relative to the selected midnight', async () => {
   const midnight = new Date(2026, 8, 3).getTime();
   const iso = (sec: number) => new Date(midnight + sec * 1000).toISOString();

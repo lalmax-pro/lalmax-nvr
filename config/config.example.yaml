@@ -270,7 +270,7 @@ mqtt:
 
 # Sub-stream preview idle stop (seconds, default 60)
 # streaming:
-#   default_protocol: "webrtc"           # webrtc | flv | ws-flv | hls | ll-hls
+#   default_protocol: "webrtc"           # webrtc | wasm | fmp4 | flv | ws-flv | hls | ll-hls
 #   auto_stop_no_view_sec: 300           # Stop idle publisher after 5m; 0 currently defaults to 300
 #   preview_auto_stop_sec: 60
 #   webrtc:

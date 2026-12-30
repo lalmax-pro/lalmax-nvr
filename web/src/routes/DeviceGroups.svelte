@@ -119,11 +119,12 @@
     if (protocol === 'webrtc') return '';
     if (protocol === 'hls') return streamMediaURL(streamId, 'hls');
     if (protocol === 'll-hls') return streamMediaURL(streamId, 'll-hls');
-    if (protocol === 'flv') return streamMediaURL(streamId, 'flv');
+    if (protocol === 'flv' || protocol === 'ws-flv') return streamMediaURL(streamId, protocol);
     return '';
   }
 
   function getGroupPlayerURL(stream: StreamInfo, protocol: GroupPlaybackProtocol): string {
+    if (protocol === 'ws-flv') return getProxyPlayURL(stream.stream_id, protocol);
     return getPlayURL(stream, protocol) || getProxyPlayURL(stream.stream_id, protocol);
   }
 

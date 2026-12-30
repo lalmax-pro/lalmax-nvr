@@ -24,6 +24,7 @@
   import PtzControl from '../components/PtzControl.svelte';
   import VideoPlayer from '../components/VideoPlayer.svelte';
   import WebRTCPlayer from '../components/WebRTCPlayer.svelte';
+  import VodPlayer from '$lib/components/VodPlayer.svelte';
   import FlvPlayer from '../components/FlvPlayer.svelte';
   // WasmPlayer is lazy-loaded to keep main bundle small (~180 KB WebCodecs/AI deps)
   import { getStreamingSettings } from '$lib/api/settings';
@@ -258,7 +259,8 @@
   let alarmFlash = $state<Record<string, number>>({});
   let tourOn = $state(false);
   let tourIndex = $state(0);
-  let instantReplayId = $state<string | null>(null);
+  let replayDialog: HTMLDialogElement;
+  let replay = $state<{ cameraId: string; start: string; end: string } | null>(null);
 
   let streamPlayURLs = $state<Record<string, Record<string, string>>>({});
 
@@ -621,6 +623,11 @@
   }
 
   function getCameraPlayURL(cameraId: string, protocol: string, fallback = ''): string {
+    // Engine URLs can use separate ports. Keep browser HTTP playback and
+    // credentials on the NVR origin and let it resolve substream availability.
+    if (protocol === 'flv' || protocol === 'ws-flv' || protocol === 'fmp4') {
+      return streamMediaURL(streamIdFor(cameraId), protocol) + '?quality=sub';
+    }
     const cameraUrls = streamPlayURLs[cameraId] || {};
     return cameraUrls[protocol] || fallback;
   }
@@ -682,15 +689,11 @@
 
   function streamPageURL(stream: StreamInfo, mode: CameraMode): string {
     const streamId = stream.stream_id;
-    if (mode === 'flv') return getStreamPlayURL(stream, 'flv', streamMediaURL(streamId, 'flv'));
-    if (mode === 'ws-flv') {
-      return getStreamPlayURL(stream, 'ws-flv', '');
-    }
+    if (mode === 'flv' || mode === 'ws-flv' || mode === 'fmp4') return streamMediaURL(streamId, mode);
     if (mode === 'wasm') return getStreamPlayURL(stream, 'wasm', streamMediaURL(streamId, 'ws'));
     // Use the same same-origin WHEP proxy as StreamDetail, avoiding
     // advertised upstream hosts that a browser cannot reach directly.
     if (mode === 'webrtc') return streamMediaURL(streamId, 'webrtc');
-    if (mode === 'fmp4') return getStreamPlayURL(stream, 'fmp4', streamMediaURL(streamId, 'fmp4'));
     const protocol = defaultProtocol === 'll-hls' ? 'll-hls' : 'hls';
     const fallback = protocol === 'll-hls'
       ? streamMediaURL(streamId, 'll-hls')
@@ -786,13 +789,10 @@
   });
 
   function startInstantReplay(cameraId: string) {
-    instantReplayId = cameraId;
-  }
-
-  function instantReplayUrl(cameraId: string): string {
-    const end = new Date();
-    const start = new Date(end.getTime() - 30 * 1000);
-    return `/api/cameras/${encodeURIComponent(cameraId)}/playback/playlist.m3u8?start=${encodeURIComponent(start.toISOString())}&end=${encodeURIComponent(end.toISOString())}`;
+    // Snapshot the window once. Status polls must not move an active replay.
+    const now = Date.now();
+    replay = { cameraId, start: new Date(now - 30_000).toISOString(), end: new Date(now).toISOString() };
+    replayDialog.showModal();
   }
 
 
@@ -854,7 +854,7 @@
     slotAssignments = saved.slots;
     pendingGridLayout = gridLayout;
     pendingSlotAssignments = [...slotAssignments];
-    // WS-FLV requires a server-provided play URL. Other modes have stable route fallbacks.
+    // Browser FLV and WebRTC routes do not depend on engine URL discovery.
     loading = false;
     let catalogRefreshTicks = 0;
     streamStatusTimer = window.setInterval(() => {
@@ -1249,7 +1249,7 @@
               <FlvPlayer
                 cameraId={camera.id}
                 cameraName={cameraTitle(camera)}
-                streamUrl={getCameraPlayURL(camera.id, mode, mode === 'flv' ? streamMediaURL(streamIdFor(camera.id), 'flv') : '')}
+                streamUrl={getCameraPlayURL(camera.id, mode)}
                 protocol={mode === 'ws-flv' ? 'ws-flv' : 'flv'}
                 expanded={expandedCameraId === camera.id}
                 {tabVisible}
@@ -1287,7 +1287,7 @@
                 <FMP4Player
                   cameraId={camera.id}
                   cameraName={cameraTitle(camera)}
-                  streamUrl={getCameraPlayURL(camera.id, 'fmp4', streamMediaURL(streamIdFor(camera.id), 'fmp4'))}
+                  streamUrl={getCameraPlayURL(camera.id, 'fmp4')}
                   expanded={expandedCameraId === camera.id}
                   tabVisible={tabVisible}
                 />
@@ -1329,24 +1329,12 @@
               </div>
             {/if}
 
-            {#if instantReplayId === camera.id}
-              <div class="absolute inset-0 z-20 bg-black flex flex-col">
-                <div class="flex items-center justify-between px-2 py-1 th-bg-secondary text-xs">
-                  <span>{t('dashboard.instantReplay')}</span>
-                  <button class="btn btn-ghost btn-sm" onclick={(e) => { e.stopPropagation(); instantReplayId = null; }}>{t('common.close')}</button>
-                </div>
-                <video class="w-full flex-1 object-contain bg-black" controls autoplay src={instantReplayUrl(camera.id)}>
-                  <track kind="captions" />
-                </video>
-              </div>
-            {/if}
-
             <button
-              class="absolute bottom-2 right-2 z-10 btn btn-ghost btn-sm bg-black/50 text-white opacity-0 group-hover:opacity-100"
+              class="replay-button absolute bottom-1 right-2 z-10 grid place-items-center rounded-lg bg-black/60 text-white opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
               onclick={(e) => { e.stopPropagation(); startInstantReplay(camera.id); }}
               title={t('dashboard.instantReplay')}
             >
-              <Play size={12} />
+              <Play size={16} />
             </button>
 
             <!-- Streaming protocol badge -->
@@ -1503,7 +1491,28 @@
   </section>
 </div>
 
+<dialog bind:this={replayDialog} class="replay-dialog th-bg-secondary th-text-primary rounded-xl" aria-labelledby="replay-title" onclose={() => { replay = null; }}>
+  {#if replay}
+    <div class="flex items-center justify-between px-3 py-1 text-sm">
+      <h2 id="replay-title" class="text-base font-semibold">{t('dashboard.instantReplay')}</h2>
+      <button class="btn btn-ghost" onclick={() => replayDialog.close()}>{t('common.close')}</button>
+    </div>
+    <VodPlayer cameraId={replay.cameraId} start={replay.start} end={replay.end} instant />
+  {/if}
+</dialog>
+
 <style>
+  .replay-dialog {
+    margin: auto;
+    width: min(90vw, 60rem);
+    max-height: 95dvh;
+  }
+  .replay-dialog::backdrop { background: rgb(0 0 0 / 65%); }
+  .replay-button { width: 2.25rem; height: 2.25rem; }
+  @media (hover: none), (any-pointer: coarse) {
+    .replay-button { opacity: 1; }
+  }
+
   .monitor-grid {
     /* Share the available height, including gaps, without intrinsic video sizing. */
     grid-auto-rows: minmax(0, 1fr);

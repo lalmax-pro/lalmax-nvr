@@ -1240,7 +1240,7 @@
               {#if cameras.length === 0}
                 <div class="p-8 text-center th-text-muted">{t('stats.noCameras')}</div>
               {:else}
-                <table class="table">
+                <table class="table table-responsive camera-table">
                   <thead>
                     <tr>
                       <th>{t('stats.tableName')}</th>
@@ -1253,20 +1253,22 @@
                   <tbody>
                     {#each cameras as camera}
                       <tr class="transition-all duration-200 hover:th-bg-hover">
-                        <td class="font-medium th-text-primary">
-                          <span class="inline-block w-2 h-2 rounded-full mr-2 {camera.enabled ? 'bg-[var(--color-success)]' : 'bg-[var(--color-danger)]'}"></span>
-                          {cameraDisplayName(gbNames, camera)}
+                        <td data-label={t('stats.tableName')} class="font-medium th-text-primary">
+                          <span>
+                            <span class="inline-block w-2 h-2 rounded-full mr-2 {camera.enabled ? 'bg-[var(--color-success)]' : 'bg-[var(--color-danger)]'}"></span>
+                            {cameraDisplayName(gbNames, camera)}
+                          </span>
                         </td>
-                        <td class="th-text-muted font-mono text-sm">{camera.id}</td>
-                        <td><span class="badge badge-neutral">{camera.protocol}</span></td>
-                        <td>
+                        <td data-label={t('stats.tableId')} class="th-text-muted font-mono text-sm">{camera.id}</td>
+                        <td data-label={t('stats.tableProtocol')}><span class="badge badge-neutral">{camera.protocol}</span></td>
+                        <td data-label={t('stats.tableStatus')}>
                           {#if camera.enabled}
                             <span class="badge badge-success">{t('stats.enabled')}</span>
                           {:else}
                             <span class="badge badge-error">{t('stats.disabled')}</span>
                           {/if}
                         </td>
-                        <td class="th-text-muted text-sm whitespace-nowrap">
+                        <td data-label={t('stats.tableCreatedAt')} class="th-text-muted text-sm whitespace-nowrap">
                           {camera.created_at ? new Date(camera.created_at).toLocaleString() : '--'}
                         </td>
                       </tr>
@@ -1472,3 +1474,17 @@
     {/if}
   </main>
 </div>
+
+<style>
+  .camera-table td { white-space: nowrap; }
+  @media (max-width: 767px) {
+    .camera-table, .camera-table tbody { display: block; }
+    .camera-table td {
+      text-align: right;
+      white-space: normal;
+      overflow-wrap: anywhere;
+    }
+    .camera-table td::before { flex-shrink: 0; }
+    .camera-table tr:last-child { margin-bottom: 0; }
+  }
+</style>

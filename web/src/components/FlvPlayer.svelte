@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { isAppMediaURL } from '$lib/media-origin';
   import { onDestroy, getContext } from 'svelte';
   import { selectFlvStreamURL } from '$lib/flv-playback';
   import { t } from '$lib/i18n';
@@ -203,28 +204,15 @@
   function buildFlvUrl(): string {
     const authHeader = getAuthHeader();
     const fallbackUrl = protocol === 'ws-flv'
-      ? `${location.protocol === 'https:' ? 'wss:' : 'ws:'}//${location.host}/live/${cameraId}.flv`
+      ? `${location.protocol === 'https:' ? 'wss:' : 'ws:'}//${location.host}/api/cameras/${encodeURIComponent(cameraId)}/stream.flv`
       : `/api/cameras/${cameraId}/stream.flv`;
     const baseUrl = selectFlvStreamURL(streamUrl, fallbackUrl);
     const isWebSocket = baseUrl.startsWith('ws://') || baseUrl.startsWith('wss://');
-    if (!isWebSocket || !authHeader) return baseUrl;
+    if (!isWebSocket || !authHeader || !isAppMediaURL(baseUrl)) return baseUrl;
 
     const token = authHeader.replace(/^Basic\s+/i, '');
     const separator = baseUrl.includes('?') ? '&' : '?';
     return `${baseUrl}${separator}token=${encodeURIComponent(token)}`;
-  }
-
-  function shouldSendAuthHeader(url: string): boolean {
-    const authHeader = getAuthHeader();
-    if (!authHeader) return false;
-    if (url.startsWith('/')) return true;
-
-    try {
-      const parsed = new URL(url, location.href);
-      return parsed.origin === location.origin;
-    } catch {
-      return false;
-    }
   }
 
   function destroyPlayer() {
@@ -337,7 +325,7 @@
       const url = buildFlvUrl();
       const isWebSocket = url.startsWith('ws://') || url.startsWith('wss://');
       const authHeader = getAuthHeader();
-      const sendAuthHeader = !isWebSocket && shouldSendAuthHeader(url);
+      const sendAuthHeader = !isWebSocket && isAppMediaURL(url);
       console.info('[FlvPlayer] init start', {
         cameraId,
         cameraName,
@@ -353,8 +341,7 @@
         type: 'flv',
         isLive: true,
         url,
-        hasAudio: true,
-        hasVideo: true,
+        // Let mpegts.js read FLV track flags. Forcing audio stalls video-only cameras.
         cors: false,
       }, {
         headers: sendAuthHeader && authHeader ? { Authorization: authHeader } : undefined,
@@ -660,7 +647,7 @@
     >
       <div class="flex items-center gap-2">
         <span class="text-white text-sm font-medium truncate">{cameraName || cameraId}</span>
-        <span class="text-white/50 text-xs">HTTP-FLV</span>
+        <span class="text-white/50 text-xs">{protocol === 'ws-flv' ? 'WS-FLV' : 'HTTP-FLV'}</span>
       </div>
     </div>
   {/if}

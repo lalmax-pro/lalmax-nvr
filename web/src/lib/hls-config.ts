@@ -4,6 +4,7 @@
  * Conservative buffer sizes for 512MB RAM. enableWorker disabled for Web Worker compat.
  */
 
+import { isAppMediaURL } from '$lib/media-origin';
 import { getCredentials } from '$lib/api';
 import type Hls from 'hls.js';
 
@@ -78,7 +79,7 @@ export function createHlsConfig(protocol: string = 'hls', requestOptions: HlsReq
       },
     },
     xhrSetup: (xhr: XMLHttpRequest, url: string) => {
-      const creds = requestOptions.appAuth === false ? null : getCredentials();
+      const creds = requestOptions.appAuth !== false && isAppMediaURL(url) ? getCredentials() : null;
       if (creds) {
         if (!xhr.readyState) {
           xhr.open('GET', url, true);
@@ -91,7 +92,7 @@ export function createHlsConfig(protocol: string = 'hls', requestOptions: HlsReq
     },
     // HLS.js 1.6+ uses fetch by default; xhrSetup alone doesn't add auth to fetch requests.
     fetchSetup: (context, initParams) => {
-      const creds = requestOptions.appAuth === false ? null : getCredentials();
+      const creds = requestOptions.appAuth !== false && isAppMediaURL(context.url) ? getCredentials() : null;
       const headers = new Headers(initParams.headers);
       if (creds) {
         headers.set('Authorization', 'Basic ' + btoa(`${creds.username}:${creds.password}`));

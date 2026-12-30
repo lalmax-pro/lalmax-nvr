@@ -94,9 +94,19 @@
   let refreshQualityStats: (() => void) | null = null;
   let qualityStatsInFlight = false;
 
-  function releaseWhep(url: string) {
+  async function releaseWhep(url: string) {
     const auth = getAuthHeader();
-    void fetch(url, { method: 'DELETE', headers: auth ? { Authorization: auth } : {} }).catch(() => {});
+    if (new URL(url).origin !== location.origin) return;
+    const abort = new AbortController();
+    const timeout = setTimeout(() => abort.abort(), 1500);
+    try {
+      await fetch(url, { method: 'DELETE', keepalive: true, signal: abort.signal,
+        headers: auth ? { Authorization: auth } : {} });
+    } catch {
+      // Closing the peer also frees the subscriber if the server is unreachable.
+    } finally {
+      clearTimeout(timeout);
+    }
   }
 
   function whepSessionLocation(response: Response, camera: string): string | null {
@@ -389,18 +399,15 @@ let destroyed = false;
 
     if (disconnectGraceTimer) { clearTimeout(disconnectGraceTimer); disconnectGraceTimer = null; }
 
-    // Release the server-side WHEP subscriber before discarding the connection.
-    if (sessionUrl) {
-      releaseWhep(sessionUrl);
-      sessionUrl = null;
-    }
-
-    if (pc) {
-      try {
-        pc.close();
-      } catch (e) { console.warn('WebRTC close error:', e); }
-      pc = null;
-    }
+    // Closing ICE first can cause lalmax to remove the subscriber before
+    // DELETE arrives. Detach immediately and close only this attempt's peer.
+    const oldPeer = pc;
+    const oldSession = sessionUrl;
+    pc = null;
+    sessionUrl = null;
+    const closePeer = () => oldPeer?.close();
+    if (oldSession) void releaseWhep(oldSession).finally(closePeer);
+    else closePeer();
     // Avoid treating the last frame of an old peer as proof that the next
     // connection is rendering. A captured freeze frame is handled separately.
     if (videoEl) videoEl.srcObject = null;
@@ -638,7 +645,7 @@ let destroyed = false;
       }
       const createdSession = whepSessionLocation(response, cameraId);
       if (!isCurrent(peerConnection)) {
-        if (createdSession) releaseWhep(createdSession);
+        if (createdSession) void releaseWhep(createdSession);
         return;
       }
       sessionUrl = createdSession;

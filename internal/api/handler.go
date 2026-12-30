@@ -157,6 +157,7 @@ type snapshotCache struct {
 // Handler holds dependencies for the REST API handlers.
 
 type Handler struct {
+	userMu                sync.Mutex // Serialize account changes, including last-admin checks.
 	homeKit               *homekit.Manager
 	sfuBridges            SFUBridgeRegistry
 	sfuRooms              SFURoomManager
@@ -172,6 +173,7 @@ type Handler struct {
 	derivedRecorder       *recorder.TaskManager
 	transcodeProbe        *transcode.ProbeService
 	homeAssistantMu       sync.Mutex
+	dashboardWHEPKey      []byte
 	homeAssistantWHEPKey  []byte
 	voipSettingsMu        sync.Mutex
 	gbSettingsMu          sync.Mutex
@@ -321,6 +323,7 @@ func NewHandler(db storage.APIRepository, store *storage.Manager, authMW func(ht
 			return onvif.NewClient(endpoint, username, password)
 		},
 		transcodeProbe:       transcode.NewProbeService(nil),
+		dashboardWHEPKey:     []byte(rand.Text()),
 		homeAssistantWHEPKey: []byte(rand.Text()),
 		sfuWHEPKey:           []byte(rand.Text()),
 		eventHub:             event.NewLiveHub(),
@@ -1377,18 +1380,6 @@ func isHopByHopHeader(k string) bool {
 	default:
 		return false
 	}
-}
-
-func encodeUpstreamSessionLocation(raw string) string {
-	return base64.RawURLEncoding.EncodeToString([]byte(raw))
-}
-
-func decodeUpstreamSessionLocation(token string) (string, error) {
-	b, err := base64.RawURLEncoding.DecodeString(token)
-	if err != nil {
-		return "", err
-	}
-	return string(b), nil
 }
 
 func (h *Handler) applyHLSAvailability(protocols []ProtocolDetail) []ProtocolDetail {
