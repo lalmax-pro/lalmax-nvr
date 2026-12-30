@@ -1071,12 +1071,13 @@ func TestStreamingDefaultProtocolInvalid(t *testing.T) {
 	require.Contains(t, err.Error(), "streaming.default_protocol")
 }
 
-func TestStreamingDefaultProtocolWSFLVValid(t *testing.T) {
-	cfg := &Config{Streaming: StreamingConfig{DefaultProtocol: "ws-flv"}}
-	cfg.ApplyDefaults()
-	cfg.Streaming.DefaultProtocol = "ws-flv"
-	err := Validate(cfg)
-	require.NoError(t, err)
+func TestStreamingDefaultProtocolBrowserPlayers(t *testing.T) {
+	for _, protocol := range []string{"ws-flv", "flv", "wasm", "fmp4", "webrtc"} {
+		cfg := &Config{Streaming: StreamingConfig{DefaultProtocol: protocol}}
+		cfg.ApplyDefaults()
+		require.Equal(t, protocol, cfg.Streaming.DefaultProtocol)
+		require.NoError(t, Validate(cfg), protocol)
+	}
 }
 
 func TestWebRTCMaxViewersTooLow(t *testing.T) {

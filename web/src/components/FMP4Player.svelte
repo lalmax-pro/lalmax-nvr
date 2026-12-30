@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { isAppMediaURL } from '$lib/media-origin';
   import { onDestroy, getContext } from 'svelte';
   import { t } from '$lib/i18n';
   import { Maximize, Minimize, AlertCircle, RefreshCw, Volume2, VolumeX } from 'lucide-svelte';
@@ -248,7 +249,7 @@
 
       const headers: Record<string, string> = {};
       const authHeader = getAuthHeader();
-      if (authHeader) {
+      if (authHeader && isAppMediaURL(url)) {
         headers['Authorization'] = authHeader;
       }
 

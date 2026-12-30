@@ -272,9 +272,9 @@
   }
 
   function getStreamPlayURL(protocol: StreamingProtocol): string {
-    if (streamPlayURLs[protocol]) return streamPlayURLs[protocol];
     const streamId = camera ? cameraStreamID(camera) : cameraId;
-    if (protocol === 'flv') return streamMediaURL(streamId, 'flv');
+    if (protocol === 'flv' || protocol === 'ws-flv') return streamMediaURL(streamId, protocol);
+    if (streamPlayURLs[protocol]) return streamPlayURLs[protocol];
     if (protocol === 'hls') return streamMediaURL(streamId, 'hls');
     if (protocol === 'll-hls') return streamMediaURL(streamId, 'll-hls');
     return '';
@@ -351,12 +351,12 @@
       </div>
     {:else if camera}
       <!-- Header -->
-      <div class="flex items-center gap-3 mb-4">
+      <div class="live-header flex flex-wrap items-center gap-2 mb-4">
         <button onclick={goBack} class="btn btn-ghost btn-sm flex items-center gap-1">
           <ArrowLeft size={16} />
           {t('nav.cameras')}
         </button>
-        <h2 class="text-xl font-bold th-text-primary truncate">
+        <h2 class="text-xl font-bold th-text-primary truncate min-w-0 flex-1">
           {displayCameraName}
         </h2>
         <span class="badge badge-neutral">{protocolsMap.get(camera.protocol)?.label || camera.protocol}</span>
@@ -372,35 +372,36 @@
         {/if}
 
         {#if isHlsSupported(camera)}
-          <div class="flex-1"></div>
-          <ProtocolSwitcher
-            cameraId={camera.id}
-            cameraEncoding={camera.encoding || camera.stream_encoding || ''}
-            selected={streamingProtocol}
-            onchange={handleProtocolChange}
-            onprotocolsloaded={handleProtocolsLoaded}
-          />
-          {#if streamPlayURLs['rtsp'] || streamPlayURLs['webrtc']}
-            <button
-              class="btn btn-ghost btn-sm flex items-center gap-1"
-              title="显示 RTSP 和 WebRTC 地址"
-              aria-expanded={showURLs}
-              onclick={() => { showURLs = !showURLs; }}
-            >
-              <Eye size={16} />
-              URL
-            </button>
-          {/if}
-          <button class="btn btn-sm {drawingZone ? 'btn-primary' : 'btn-ghost'}" onclick={() => { drawingZone = !drawingZone; zoneDraft = []; }}>
-            {t('ai.drawZone')}
-          </button>
-          <button onclick={toggleFullscreen} class="btn btn-ghost btn-sm flex items-center gap-1">
-            {#if isFullscreen}
-              <Minimize size={16} />
-            {:else}
-              <Maximize size={16} />
+          <div class="live-actions flex flex-wrap items-center gap-1">
+            <ProtocolSwitcher
+              cameraId={camera.id}
+              cameraEncoding={camera.encoding || camera.stream_encoding || ''}
+              selected={streamingProtocol}
+              onchange={handleProtocolChange}
+              onprotocolsloaded={handleProtocolsLoaded}
+            />
+            {#if streamPlayURLs['rtsp'] || streamPlayURLs['webrtc']}
+              <button
+                class="btn btn-ghost btn-sm flex items-center gap-1"
+                title="显示 RTSP 和 WebRTC 地址"
+                aria-expanded={showURLs}
+                onclick={() => { showURLs = !showURLs; }}
+              >
+                <Eye size={16} />
+                URL
+              </button>
             {/if}
-          </button>
+            <button class="btn btn-sm {drawingZone ? 'btn-primary' : 'btn-ghost'}" onclick={() => { drawingZone = !drawingZone; zoneDraft = []; }}>
+              {t('ai.drawZone')}
+            </button>
+            <button onclick={toggleFullscreen} title={t(isFullscreen ? 'live.exitFullscreen' : 'live.fullscreen')} class="btn btn-ghost btn-sm flex items-center gap-1">
+              {#if isFullscreen}
+                <Minimize size={16} />
+              {:else}
+                <Maximize size={16} />
+              {/if}
+            </button>
+          </div>
         {/if}
       </div>
       {#if showURLs && (streamPlayURLs['rtsp'] || streamPlayURLs['webrtc'])}
@@ -679,6 +680,12 @@
 </div>
 
 <style>
+  .live-header { container-type: inline-size; position: relative; z-index: 30; }
+  .live-header .btn { white-space: nowrap; }
+  @container (max-width: 42rem) {
+    .live-actions { flex-basis: 100%; }
+    .live-actions .btn { padding-inline: 0.5rem; }
+  }
   /* Responsive layout */
   .live-layout {
     display: flex;

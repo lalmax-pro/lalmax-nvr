@@ -62,7 +62,7 @@ export interface WHIPConfig {
 }
 
 export interface StreamingConfig {
-  default_protocol: string; // webrtc | flv | ws-flv | hls | ll-hls
+  default_protocol: string; // webrtc | wasm | fmp4 | flv | ws-flv | hls | ll-hls
   auto_stop_no_view_sec?: number; // seconds to wait before stopping stream when no viewers (default 300)
   webrtc: WebRTCConfig;
   flv: FLVStreamingConfig;

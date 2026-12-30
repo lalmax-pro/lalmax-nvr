@@ -369,7 +369,7 @@
 
   function getPlayerURL(protocol: string): string {
     if (!stream) return '';
-    if (protocol === 'flv') return streamMediaURL(stream.stream_id, 'flv');
+    if (protocol === 'flv' || protocol === 'ws-flv') return streamMediaURL(stream.stream_id, protocol);
     if (protocol === 'hls') return streamMediaURL(stream.stream_id, 'hls');
     if (protocol === 'll-hls') return streamMediaURL(stream.stream_id, 'll-hls');
     if (protocol === 'fmp4') return streamMediaURL(stream.stream_id, 'fmp4');

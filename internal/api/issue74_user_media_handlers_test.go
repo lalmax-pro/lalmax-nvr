@@ -104,11 +104,11 @@ func (r *um74Repo) DeleteUser(ctx context.Context, id int64) error {
 	return r.APIRepository.DeleteUser(ctx, id)
 }
 
-func (r *um74Repo) HasSuperAdmin(ctx context.Context) (bool, error) {
+func (r *um74Repo) HasOtherEnabledAdmin(ctx context.Context, id int64) (bool, error) {
 	if r.hasAdminErr != nil {
 		return false, r.hasAdminErr
 	}
-	return r.APIRepository.HasSuperAdmin(ctx)
+	return r.APIRepository.HasOtherEnabledAdmin(ctx, id)
 }
 
 func (r *um74Repo) ListRecordings(ctx context.Context, filter model.RecordingFilter) ([]model.Recording, error) {
@@ -530,8 +530,12 @@ func TestIssue74UserHandlersDeleteGuards(t *testing.T) {
 	rr = doRequest(t, routes, "DELETE", "/api/users/"+itoa64(admin.ID), nil, "", "")
 	require.Equal(t, http.StatusBadRequest, rr.Code, rr.Body.String())
 
-	// Adding any other user allows deleting the admin.
+	// Only another enabled administrator permits removal.
 	member := um74SeedUser(t, db, "member", model.RoleUser, true)
+	um74SeedUser(t, db, "disabled", model.RoleSuperAdmin, false)
+	rr = doRequest(t, routes, "DELETE", "/api/users/"+itoa64(admin.ID), nil, "", "")
+	require.Equal(t, http.StatusBadRequest, rr.Code)
+	um74SeedUser(t, db, "another", model.RoleSuperAdmin, true)
 	rr = doRequest(t, routes, "DELETE", "/api/users/"+itoa64(admin.ID), nil, "", "")
 	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
 	rr = doRequest(t, routes, "DELETE", "/api/users/"+itoa64(member.ID), nil, "", "")

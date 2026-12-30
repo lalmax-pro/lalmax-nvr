@@ -17,11 +17,12 @@
     seekRecordingId?: string;
     seekSequence?: number;
     embedded?: boolean;
+    instant?: boolean;
     playbackRate?: number;
     onWallTime?: (wallMs: number) => void;
   }
 
-  let { cameraId, start, end, scope, seekWallMs, seekRecordingId, seekSequence, embedded = false, playbackRate = 1, onWallTime }: Props = $props();
+  let { cameraId, start, end, scope, seekWallMs, seekRecordingId, seekSequence, embedded = false, instant = false, playbackRate = 1, onWallTime }: Props = $props();
 
   let videoEl: HTMLVideoElement | undefined = $state();
   let hls: Hls | null = null;
@@ -161,10 +162,12 @@
   });
 </script>
 
-<div class="overflow-hidden {embedded ? 'player-fill' : 'card border th-border'}">
-  <div class="px-4 py-2 th-bg-secondary {embedded ? '' : 'border-b th-border'} text-sm th-text-secondary">
-    {t('recordings.continuousPlaying')}
-  </div>
+<div class="overflow-hidden {instant ? 'bg-black' : embedded ? 'player-fill' : 'card border th-border'}">
+  {#if !instant}
+    <div class="px-4 py-2 th-bg-secondary {embedded ? '' : 'border-b th-border'} text-sm th-text-secondary">
+      {t('recordings.continuousPlaying')}
+    </div>
+  {/if}
   {#if unavailable}
     <div role="alert" class="px-4 py-2 th-color-danger">{t('recordings.fileUnavailable')}</div>
   {/if}
@@ -176,6 +179,8 @@
         bind:this={videoEl}
         class={embedded ? 'w-full h-full object-contain bg-black' : 'w-full max-h-[60vh] bg-black'}
         controls
+        playsinline
+        muted={instant}
         onloadedmetadata={applySeek}
         oncanplay={applySeek}
         ontimeupdate={() => {

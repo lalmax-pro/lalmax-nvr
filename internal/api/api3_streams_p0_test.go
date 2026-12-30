@@ -395,7 +395,6 @@ func TestApi3HandlerHelpersAndSetters(t *testing.T) {
 	// Hop-by-hop helpers.
 	require.True(t, isHopByHopHeader("Transfer-Encoding"))
 	require.False(t, isHopByHopHeader("Content-Type"))
-	require.Equal(t, "cam/x", decodeUpstreamSessionLocationOrFail(t, "cam/x"))
 
 	// Capabilities endpoint covers enabled/disabled ingest reporting.
 	capCfg := &config.Config{}
@@ -417,13 +416,6 @@ func TestApi3HandlerHelpersAndSetters(t *testing.T) {
 	fallback := NewHandler(nil, nil, noopAuthMW(), &config.Config{}, nil, "", nil, nil)
 	fallback.SetMultiUserAuthMW(nil)
 	_ = fallback.Routes()
-}
-
-func decodeUpstreamSessionLocationOrFail(t *testing.T, raw string) string {
-	t.Helper()
-	decoded, err := decodeUpstreamSessionLocation(encodeUpstreamSessionLocation(raw))
-	require.NoError(t, err)
-	return decoded
 }
 
 // --- stream CRUD and management endpoints ---

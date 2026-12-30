@@ -61,6 +61,38 @@ func (d *DB) GetUserByID(ctx context.Context, id int64) (*model.User, error) {
 	return u, nil
 }
 
+// CreateInitialUsers switches config-only installs to database authentication.
+// Never publish a nonempty users table without the original administrator.
+func (d *DB) CreateInitialUsers(ctx context.Context, admin, user *model.User) error {
+	if !admin.Enabled || admin.Role != model.RoleSuperAdmin || admin.PasswordHash == "" || admin.Username == "" {
+		return fmt.Errorf("invalid initial administrator")
+	}
+	tx, err := d.beginTx(ctx, &sql.TxOptions{Isolation: sql.LevelSerializable})
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var n int
+	if err := tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM users").Scan(&n); err != nil {
+		return err
+	}
+	if n != 0 {
+		return fmt.Errorf("users already initialized")
+	}
+	for _, u := range []*model.User{admin, user} {
+		if _, err := tx.ExecContext(ctx, insertUserSQL, u.Username, u.PasswordHash, string(u.Role), u.DisplayName, 1, timeToDB(u.CreatedAt), timeToDB(u.UpdatedAt)); err != nil {
+			return err
+		}
+	}
+	if err := tx.QueryRowContext(ctx, "SELECT id FROM users WHERE username=?", user.Username).Scan(&user.ID); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+const insertUserSQL = `INSERT INTO users (username, password_hash, role, display_name, enabled, created_at, updated_at)
+ VALUES (?, ?, ?, ?, ?, ?, ?)`
+
 func (d *DB) CreateUser(ctx context.Context, u *model.User) error {
 	enabled := 0
 	if u.Enabled {
@@ -69,9 +101,7 @@ func (d *DB) CreateUser(ctx context.Context, u *model.User) error {
 	if u.DisplayName == "" {
 		u.DisplayName = u.Username
 	}
-	id, err := d.insertID(ctx,
-		`INSERT INTO users (username, password_hash, role, display_name, enabled, created_at, updated_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?)`,
+	id, err := d.insertID(ctx, insertUserSQL,
 		u.Username, u.PasswordHash, string(u.Role), u.DisplayName, enabled,
 		timeToDB(u.CreatedAt), timeToDB(u.UpdatedAt))
 	if err != nil {
@@ -103,7 +133,16 @@ func (d *DB) UpdateUserPassword(ctx context.Context, id int64, passwordHash stri
 }
 
 func (d *DB) DeleteUser(ctx context.Context, id int64) error {
-	result, err := d.execContext(ctx, `DELETE FROM users WHERE id = ?`, id)
+	tx, err := d.beginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	// Layouts are keyed by username and must not pass to a future owner.
+	if _, err := tx.ExecContext(ctx, "DELETE FROM user_preferences WHERE username IN (SELECT username FROM users WHERE id=?)", id); err != nil {
+		return err
+	}
+	result, err := tx.ExecContext(ctx, `DELETE FROM users WHERE id = ?`, id)
 	if err != nil {
 		return err
 	}
@@ -111,7 +150,7 @@ func (d *DB) DeleteUser(ctx context.Context, id int64) error {
 	if n == 0 {
 		return fmt.Errorf("user not found")
 	}
-	return nil
+	return tx.Commit()
 }
 
 func (d *DB) ListUsers(ctx context.Context) ([]*model.User, error) {
@@ -142,7 +181,11 @@ func (d *DB) CountUsers(ctx context.Context) (int, error) {
 }
 
 func (d *DB) HasSuperAdmin(ctx context.Context) (bool, error) {
+	return d.HasOtherEnabledAdmin(ctx, 0)
+}
+
+func (d *DB) HasOtherEnabledAdmin(ctx context.Context, exceptID int64) (bool, error) {
 	var count int
-	err := d.queryRowContext(ctx, `SELECT COUNT(*) FROM users WHERE role = 'super_admin'`).Scan(&count)
+	err := d.queryRowContext(ctx, `SELECT COUNT(*) FROM users WHERE role = 'super_admin' AND enabled = 1 AND id <> ?`, exceptID).Scan(&count)
 	return count > 0, err
 }

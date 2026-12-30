@@ -216,7 +216,8 @@ type UserManagementRepository interface {
 	DeleteUser(ctx context.Context, id int64) error
 	GetUserByID(ctx context.Context, id int64) (*model.User, error)
 	GetUserByUsername(ctx context.Context, username string) (*model.User, error)
-	HasSuperAdmin(ctx context.Context) (bool, error)
+	HasOtherEnabledAdmin(ctx context.Context, exceptID int64) (bool, error)
+	CreateInitialUsers(ctx context.Context, admin, user *model.User) error
 	ListUsers(ctx context.Context) ([]*model.User, error)
 	UpdateUser(ctx context.Context, u *model.User) error
 }

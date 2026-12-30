@@ -69,6 +69,17 @@
     }
   });
 
+  let rulerWidth = $state(0);
+
+  function measureRuler(node: HTMLElement) {
+    const measure = () => { rulerWidth = node.clientWidth; };
+    measure();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(node);
+    return { destroy: () => observer.disconnect() };
+  }
+
   function getHourLabels(): string[] {
     const labels: string[] = [];
     const range = viewEnd - viewStart;
@@ -80,7 +91,11 @@
     else if (range <= 12) step = 1; // 1 hour intervals
     else step = 2; // 2 hour intervals
     
-    const intervals = Math.max(1, Math.ceil(range / step));
+    // Keep both endpoints, reducing tick density before labels can widen the page.
+    let intervals = Math.max(1, Math.ceil(range / step));
+    while (rulerWidth && intervals > 1 && (intervals + 1) * 48 > rulerWidth) {
+      intervals = Math.floor(intervals / 2);
+    }
     for (let i = 0; i <= intervals; i++) {
       labels.push(localHourLabel(origin, viewStart + range * i / intervals));
     }
@@ -308,7 +323,7 @@
 
 <div class="timeline-container">
   <!-- Hour markers -->
-  <div class="flex justify-between px-1 mb-1 select-none">
+  <div class="flex justify-between px-1 mb-1 select-none overflow-hidden" use:measureRuler>
     {#each getHourLabels() as label}
       <span class="text-xs th-text-tertiary font-mono">{label}</span>
     {/each}

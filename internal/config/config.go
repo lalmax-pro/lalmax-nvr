@@ -599,7 +599,7 @@ type IPTVConfig struct {
 
 // StreamingConfig controls streaming protocol options (WebRTC, FLV, etc.)
 type StreamingConfig struct {
-	DefaultProtocol string       `yaml:"default_protocol"` // webrtc | flv | ws-flv | hls | ll-hls (default "webrtc")
+	DefaultProtocol string       `yaml:"default_protocol"` // webrtc | wasm | fmp4 | flv | ws-flv | hls | ll-hls (default "webrtc")
 	WebRTC          WebRTCConfig `yaml:"webrtc"`
 	FLV             FLVConfig    `yaml:"flv"`
 	// AutoStopNoViewSec is the seconds to wait before stopping a stream pull when no viewers.
@@ -1259,8 +1259,10 @@ func Validate(cfg *Config) error {
 	}
 
 	// Validate streaming configuration
-	if cfg.Streaming.DefaultProtocol != "webrtc" && cfg.Streaming.DefaultProtocol != "flv" && cfg.Streaming.DefaultProtocol != "ws-flv" && cfg.Streaming.DefaultProtocol != "hls" && cfg.Streaming.DefaultProtocol != "ll-hls" {
-		return fmt.Errorf("streaming.default_protocol invalid: %s (must be webrtc/flv/ws-flv/hls/ll-hls)", cfg.Streaming.DefaultProtocol)
+	switch cfg.Streaming.DefaultProtocol {
+	case "webrtc", "wasm", "fmp4", "flv", "ws-flv", "hls", "ll-hls":
+	default:
+		return fmt.Errorf("streaming.default_protocol invalid: %s (must be webrtc/wasm/fmp4/flv/ws-flv/hls/ll-hls)", cfg.Streaming.DefaultProtocol)
 	}
 	if cfg.Streaming.WebRTC.MaxViewers < 1 || cfg.Streaming.WebRTC.MaxViewers > 10 {
 		return fmt.Errorf("streaming.webrtc.max_viewers must be between 1 and 10, got %d", cfg.Streaming.WebRTC.MaxViewers)
